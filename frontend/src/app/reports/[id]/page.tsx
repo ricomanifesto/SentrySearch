@@ -19,9 +19,14 @@ import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } 
 import { portableCitations } from '@/lib/portable-markdown';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
 import { formatTaxonomyLabel, getQualityLabel } from '@/lib/report-query';
-import { getReportSectionLinks, splitReportContent } from '@/lib/report-content';
+import { getReportSectionLinks, splitReportContent, type ReportContentParts, type ReportSectionLink } from '@/lib/report-content';
 import { getReviewAttentionSummary } from '@/lib/review-attention';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';
+import {
+  createDeleteDialogState,
+  deleteDialogReducer,
+  resolveReportDetailViewState,
+} from '@/lib/report-detail-machine';
 import { AuthGuard } from '@/components/AuthGuard';
 import { ReportNarrative } from '@/components/report/ReportNarrative';
 import { SourceEvidence } from '@/components/report/SourceEvidence';
@@ -449,6 +454,9 @@ export default function ReportDetailPage() {
   );
 }
 
+const EMPTY_CONTENT_PARTS: ReportContentParts = { narrative: '', appendices: '' };
+const EMPTY_SECTION_LINKS: ReportSectionLink[] = [];
+
 function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }) {
   const params = useParams();
   const router = useRouter();
@@ -469,10 +477,18 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     ),
   });
   const report = fixtureReport ?? fetchedReport;
-  const isGenerating = report?.status === 'generating';
-  const isFailed = report?.status === 'failed';
+  const viewState = resolveReportDetailViewState({ isLoading, error, report });
+  const isGenerating = viewState.kind === 'generating';
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
-  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = React.useState(false);
+  const [deleteDialog, dispatchDelete] = React.useReducer(
+    deleteDialogReducer,
+    undefined,
+    createDeleteDialogState,
+  );
+  const [openedAppendixReportId, setOpenedAppendixReportId] = React.useState<string | null>(null);
+  const [openedThreatDataReportId, setOpenedThreatDataReportId] = React.useState<string | null>(null);
+  const appendixOpen = openedAppendixReportId === reportId;
+  const threatDataOpen = openedThreatDataReportId === reportId;
 
   React.useEffect(() => {
     if (!isGenerating || !report?.created_at) {
@@ -487,11 +503,44 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     return () => window.clearInterval(intervalId);
   }, [isGenerating, report?.created_at]);
 
+  const contentParts = React.useMemo(
+    () => (report?.markdown_content ? splitReportContent(report.markdown_content) : EMPTY_CONTENT_PARTS),
+    [report],
+  );
+  const sectionLinks = React.useMemo(
+    () => (contentParts.narrative ? getReportSectionLinks(contentParts.narrative) : EMPTY_SECTION_LINKS),
+    [contentParts.narrative],
+  );
+  const attentionSummary = React.useMemo(
+    () => (report
+      ? getReviewAttentionSummary(
+          report.quality_assessment,
+          report.web_sources.length,
+          report.analyst_disposition,
+          report.evidence_admissibility_status,
+          report.evidence_admissibility,
+          report.eligible_for_acceptance,
+        )
+      : null),
+    [report],
+  );
+  const formattedThreatData = React.useMemo(
+    () => (threatDataOpen && report?.threat_data ? JSON.stringify(report.threat_data, null, 2) : null),
+    [threatDataOpen, report],
+  );
+
   const deleteMutation = useMutation({
     mutationFn: () => api.deleteReport(reportId),
+    onMutate: () => {
+      dispatchDelete({ type: 'CONFIRM_START' });
+    },
     onSuccess: () => {
+      dispatchDelete({ type: 'CONFIRM_SUCCEEDED' });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
       router.push('/reports');
+    },
+    onError: () => {
+      dispatchDelete({ type: 'CONFIRM_FAILED' });
     },
   });
   const evaluationMutation = useMutation({
@@ -525,140 +574,140 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
   const handleDelete = () => {
     if (isFixtureRecord) return;
-    setDeleteConfirmationOpen(true);
+    dispatchDelete({ type: 'OPEN', isFixtureRecord });
   };
 
-  if (isLoading) {
-    return (
-      <main className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-5xl px-6 py-12 lg:px-8" role="status" aria-label="Loading report record">
-          <div className="animate-pulse space-y-5">
-            <div className="h-4 w-40 rounded bg-zinc-200" />
-            <div className="h-10 w-2/3 rounded bg-zinc-200" />
-            <div className="grid gap-4 sm:grid-cols-4">
-              {[...Array(4)].map((_, i) => (
-                <div key={i} className="h-20 rounded-lg bg-zinc-100" />
-              ))}
+  const handleCloseDeleteDialog = () => {
+    dispatchDelete({ type: 'CLOSE' });
+  };
+
+  const handleConfirmDelete = () => {
+    if (deleteDialog.status !== 'confirming' && deleteDialog.status !== 'failed') return;
+    deleteMutation.mutate();
+  };
+
+  switch (viewState.kind) {
+    case 'loading':
+      return (
+        <main className="overflow-x-hidden bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-5xl px-6 py-12 lg:px-8" role="status" aria-label="Loading report record">
+            <div className="animate-pulse space-y-5">
+              <div className="h-4 w-40 rounded bg-zinc-200" />
+              <div className="h-10 w-2/3 rounded bg-zinc-200" />
+              <div className="grid gap-4 sm:grid-cols-4">
+                {[...Array(4)].map((_, i) => (
+                  <div key={i} className="h-20 rounded-lg bg-zinc-100" />
+                ))}
+              </div>
+              <div className="h-80 rounded-xl bg-zinc-100" />
             </div>
-            <div className="h-80 rounded-xl bg-zinc-100" />
           </div>
-        </div>
-      </main>
-    );
-  }
+        </main>
+      );
 
-  if (error || !report) {
-    return (
-      <main className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
-          <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center" role="alert">
-            <h1 className="text-2xl font-semibold text-red-900">Report record unavailable</h1>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
-              This saved record could not be opened. Return to the review queue and try another report.
-            </p>
-            <button type="button" onClick={() => router.push('/reports')} className={`${secondaryButtonClass} mt-6`}>
-              Back to saved intelligence
-            </button>
+    case 'unavailable':
+      return (
+        <main className="overflow-x-hidden bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
+            <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center" role="alert">
+              <h1 className="text-2xl font-semibold text-red-900">Report record unavailable</h1>
+              <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
+                This saved record could not be opened. Return to the review queue and try another report.
+              </p>
+              <button type="button" onClick={() => router.push('/reports')} className={`${secondaryButtonClass} mt-6`}>
+                Back to saved intelligence
+              </button>
+            </div>
           </div>
-        </div>
-      </main>
-    );
-  }
+        </main>
+      );
 
-  if (isGenerating) {
-    return (
-      <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-3xl px-6 py-16 lg:px-8">
-          <Link href="/reports" className="inline-flex items-center gap-1.5 text-sm text-zinc-500 transition-colors hover:text-zinc-800">
-            <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
-            Back to review queue
-          </Link>
-          <GenerationProgress
-            toolName={report.tool_name}
-            stage={report.generation_stage ?? 'queued'}
-            elapsedSeconds={elapsedSeconds}
-          />
-        </div>
-      </main>
-    );
-  }
+    case 'generating':
+      return (
+        <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-3xl px-6 py-16 lg:px-8">
+            <Link href="/reports" className="inline-flex items-center gap-1.5 text-sm text-zinc-500 transition-colors hover:text-zinc-800">
+              <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
+              Back to review queue
+            </Link>
+            <GenerationProgress
+              toolName={viewState.report.tool_name}
+              stage={viewState.stage}
+              elapsedSeconds={elapsedSeconds}
+            />
+          </div>
+        </main>
+      );
 
-  if (isFailed) {
-    const failurePresentation = getGenerationFailurePresentation(
-      report.generation_error_code,
-      report.generation_retryable,
-    );
-    return (
-      <>
-      <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
-          <section
-            data-contract="Report.GenerationFailed.v1"
-            className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center"
-            role="alert"
-          >
-            <p className="text-sm font-medium text-red-800">{report.tool_name}</p>
-            <h1 className="mt-2 text-2xl font-semibold text-red-900">{failurePresentation.heading}</h1>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
-              {generationFailureSentence(report.generation_failure_stage)}{' '}{failurePresentation.detail}
-            </p>
-            <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
-              <button
-                type="button"
-                onClick={() => router.push(`/generate?target=${encodeURIComponent(report.tool_name)}`)}
-                className={secondaryButtonClass}
-              >
-                {failurePresentation.retryLabel}
-              </button>
-              <button type="button" onClick={() => router.push('/reports?review_state=generation_failed')} className={secondaryButtonClass}>
-                View failed runs
-              </button>
-              <button
-                type="button"
-                onClick={handleDelete}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-4 text-sm font-medium text-red-700 hover:bg-red-100"
-              >
-                <TrashIcon className="h-4 w-4" aria-hidden="true" />
-                Delete failed record
-              </button>
-            </div>
-          </section>
-          {['evidence_inadmissible', 'evidence_incomplete'].includes(report.generation_error_code ?? '')
-            && report.evidence_admissibility ? (
-            <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 text-left">
-              <SourceEvidence
-                heading="Evidence gate audit"
-                sources={[]}
-                evidenceAdmissibility={report.evidence_admissibility}
-              />
-            </div>
-          ) : null}
-        </div>
-      </main>
-      <DeleteReportDialog
-        open={deleteConfirmationOpen}
-        toolName={report.tool_name}
-        pending={deleteMutation.isPending}
-        failed={deleteMutation.isError}
-        onClose={() => setDeleteConfirmationOpen(false)}
-        onDelete={() => deleteMutation.mutate()}
-      />
-      </>
-    );
-  }
+    case 'failed': {
+      const report = viewState.report;
+      const failurePresentation = getGenerationFailurePresentation(
+        report.generation_error_code,
+        report.generation_retryable,
+      );
+      return (
+        <>
+        <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
+            <section
+              data-contract="Report.GenerationFailed.v1"
+              className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center"
+              role="alert"
+            >
+              <p className="text-sm font-medium text-red-800">{report.tool_name}</p>
+              <h1 className="mt-2 text-2xl font-semibold text-red-900">{failurePresentation.heading}</h1>
+              <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
+                {generationFailureSentence(report.generation_failure_stage)}{' '}{failurePresentation.detail}
+              </p>
+              <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => router.push(`/generate?target=${encodeURIComponent(report.tool_name)}`)}
+                  className={secondaryButtonClass}
+                >
+                  {failurePresentation.retryLabel}
+                </button>
+                <button type="button" onClick={() => router.push('/reports?review_state=generation_failed')} className={secondaryButtonClass}>
+                  View failed runs
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-4 text-sm font-medium text-red-700 hover:bg-red-100"
+                >
+                  <TrashIcon className="h-4 w-4" aria-hidden="true" />
+                  Delete failed record
+                </button>
+              </div>
+            </section>
+            {['evidence_inadmissible', 'evidence_incomplete'].includes(report.generation_error_code ?? '')
+              && report.evidence_admissibility ? (
+              <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 text-left">
+                <SourceEvidence
+                  heading="Evidence gate audit"
+                  sources={[]}
+                  evidenceAdmissibility={report.evidence_admissibility}
+                />
+              </div>
+            ) : null}
+          </div>
+        </main>
+        <DeleteReportDialog
+          open={deleteDialog.status !== 'closed'}
+          toolName={report.tool_name}
+          pending={deleteDialog.status === 'deleting'}
+          failed={deleteDialog.status === 'failed'}
+          onClose={handleCloseDeleteDialog}
+          onDelete={handleConfirmDelete}
+        />
+        </>
+      );
+    }
 
-  const qualityScore = report.quality_score;
-  const qualityLabel = getQualityLabel(qualityScore);
-  const contentParts = splitReportContent(report.markdown_content || '');
-  const sectionLinks = getReportSectionLinks(contentParts.narrative);
-  const attentionSummary = getReviewAttentionSummary(
-    report.quality_assessment,
-    report.web_sources.length,
-    report.analyst_disposition,
-    report.evidence_admissibility_status,
-    report.evidence_admissibility,
-    report.eligible_for_acceptance,
-  );
+    case 'completed': {
+      const report = viewState.report;
+      const qualityScore = report.quality_score;
+      const qualityLabel = getQualityLabel(qualityScore);
 
   const recordSummarySignals = [
     {
@@ -832,7 +881,15 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
         <nav aria-label="Report sections" className="mt-6 flex flex-wrap gap-3 text-sm">
           <a href="#source-evidence" className="font-medium text-blue-700 hover:underline">Review sources</a>
           <a href="#intelligence-narrative" className="font-medium text-blue-700 hover:underline">Read narrative</a>
-          {contentParts.appendices ? <a href="#evaluation-appendix" className="font-medium text-blue-700 hover:underline">Inspect evaluation</a> : null}
+          {contentParts.appendices ? (
+            <a
+              href="#evaluation-appendix"
+              onClick={() => setOpenedAppendixReportId(reportId)}
+              className="font-medium text-blue-700 hover:underline"
+            >
+              Inspect evaluation
+            </a>
+          ) : null}
         </nav>
 
         {sectionLinks.length > 0 ? (
@@ -900,38 +957,57 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
         </div>
 
         {contentParts.appendices ? (
-          <details id="evaluation-appendix" className="mt-10 scroll-mt-6 border-y border-zinc-200 py-6">
+          <details
+            id="evaluation-appendix"
+            open={appendixOpen}
+            onToggle={(event) => setOpenedAppendixReportId(event.currentTarget.open ? reportId : null)}
+            className="mt-10 scroll-mt-6 border-y border-zinc-200 py-6"
+          >
             <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
               Evaluation details
             </summary>
-            <p className="mt-2 text-sm leading-6 text-zinc-500">
-              Inspect section scores and recommendations separately from the operational narrative.
-            </p>
-            <ReportNarrative markdown={contentParts.appendices} />
+            {appendixOpen ? (
+              <>
+                <p className="mt-2 text-sm leading-6 text-zinc-500">
+                  Inspect section scores and recommendations separately from the operational narrative.
+                </p>
+                <ReportNarrative markdown={contentParts.appendices} />
+              </>
+            ) : null}
           </details>
         ) : null}
 
         {report.threat_data && (
-          <details className="mt-10 border-y border-zinc-200 py-6">
+          <details
+            open={threatDataOpen}
+            onToggle={(event) => setOpenedThreatDataReportId(event.currentTarget.open ? reportId : null)}
+            className="mt-10 border-y border-zinc-200 py-6"
+          >
             <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
               Structured extraction data
             </summary>
-            <p className="mt-2 text-sm leading-6 text-zinc-500">Reader-safe fields used to build the saved narrative.</p>
-            <pre className="mt-4 max-h-[32rem] overflow-auto rounded-lg border border-zinc-200 bg-[var(--surface-0)] p-4 font-mono text-sm leading-6 text-zinc-800">
-              {JSON.stringify(report.threat_data, null, 2)}
-            </pre>
+            {threatDataOpen && formattedThreatData ? (
+              <>
+                <p className="mt-2 text-sm leading-6 text-zinc-500">Reader-safe fields used to build the saved narrative.</p>
+                <pre className="mt-4 max-h-[32rem] overflow-auto rounded-lg border border-zinc-200 bg-[var(--surface-0)] p-4 font-mono text-sm leading-6 text-zinc-800">
+                  {formattedThreatData}
+                </pre>
+              </>
+            ) : null}
           </details>
         )}
       </div>
     </main>
     <DeleteReportDialog
-      open={deleteConfirmationOpen}
+      open={deleteDialog.status !== 'closed'}
       toolName={report.tool_name}
-      pending={deleteMutation.isPending}
-      failed={deleteMutation.isError}
-      onClose={() => setDeleteConfirmationOpen(false)}
-      onDelete={() => deleteMutation.mutate()}
+      pending={deleteDialog.status === 'deleting'}
+      failed={deleteDialog.status === 'failed'}
+      onClose={handleCloseDeleteDialog}
+      onDelete={handleConfirmDelete}
     />
     </>
   );
+    }
+  }
 }

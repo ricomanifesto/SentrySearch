@@ -12,6 +12,11 @@ import {
   getAnalystDispositionLabel,
 } from '@/lib/analyst-disposition';
 import { getRecordedConflictCount } from '@/lib/review-attention';
+import {
+  createJudgmentFormState,
+  deriveJudgmentSubmissionGate,
+  judgmentFormReducer,
+} from '@/lib/review-state-machine';
 import { formatDate } from '@/lib/utils';
 
 type AnalystDispositionPanelProps = {
@@ -60,14 +65,28 @@ export function AnalystDispositionPanel({
   onReevaluate,
 }: AnalystDispositionPanelProps) {
   const currentSelection = report.current_disposition?.disposition ?? '';
-  const [selected, setSelected] = React.useState<StoredAnalystDisposition | ''>(currentSelection);
-  const [note, setNote] = React.useState('');
-  const conflictCount = getRecordedConflictCount(report.quality_assessment);
+  const [formState, dispatch] = React.useReducer(
+    judgmentFormReducer,
+    currentSelection,
+    createJudgmentFormState,
+  );
+  const conflictCount = React.useMemo(
+    () => getRecordedConflictCount(report.quality_assessment),
+    [report.quality_assessment],
+  );
   const acceptanceBlocked = !report.eligible_for_acceptance;
-  const conflictNoteRequired = selected === 'accepted' && conflictCount > 0;
-  const missingRequiredNote = conflictNoteRequired && note.trim().length === 0;
+  const gate = deriveJudgmentSubmissionGate(formState, {
+    eligibleForJudgment: report.eligible_for_judgment,
+    eligibleForAcceptance: !acceptanceBlocked,
+    conflictCount,
+    disabled,
+    pending,
+  });
 
-  if (!report.eligible_for_judgment) return null;
+  if (gate.status === 'ineligible') return null;
+
+  const controlsLocked = gate.status === 'disabled' || gate.status === 'submitting';
+  const conflictNoteRequired = gate.conflictNoteRequired;
 
   return (
     <section
@@ -86,20 +105,24 @@ export function AnalystDispositionPanel({
         </span>
       </div>
 
-      <fieldset className="mt-5 divide-y divide-zinc-200 border-y border-zinc-200" disabled={disabled || pending}>
+      <fieldset className="mt-5 divide-y divide-zinc-200 border-y border-zinc-200" disabled={controlsLocked}>
         <legend className="sr-only">Disposition for evaluation {report.evaluation_attempts}</legend>
         {choices.map((choice) => (
           <label
             key={choice.value}
-            className={`block border-l-4 py-4 pl-4 pr-3 ${choice.value === 'accepted' && acceptanceBlocked ? 'cursor-not-allowed border-transparent bg-zinc-50 opacity-60' : 'cursor-pointer'} ${selected === choice.value ? 'border-blue-600 bg-blue-50' : 'border-transparent'}`}
+            className={`block border-l-4 py-4 pl-4 pr-3 ${choice.value === 'accepted' && acceptanceBlocked ? 'cursor-not-allowed border-transparent bg-zinc-50 opacity-60' : 'cursor-pointer'} ${formState.selected === choice.value ? 'border-blue-600 bg-blue-50' : 'border-transparent'}`}
           >
             <span className="flex items-start gap-3">
               <input
                 type="radio"
                 name="analyst_disposition"
                 value={choice.value}
-                checked={selected === choice.value}
-                onChange={() => setSelected(choice.value)}
+                checked={formState.selected === choice.value}
+                onChange={() => dispatch({
+                  type: 'SELECT_DISPOSITION',
+                  disposition: choice.value,
+                  acceptanceBlocked,
+                })}
                 disabled={choice.value === 'accepted' && acceptanceBlocked}
                 className="mt-1 h-4 w-4 border-zinc-300 text-blue-600 focus:ring-blue-500"
               />
@@ -120,11 +143,11 @@ export function AnalystDispositionPanel({
           </span>
         </span>
         <textarea
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
+          value={formState.note}
+          onChange={(event) => dispatch({ type: 'SET_NOTE', note: event.target.value })}
           maxLength={1000}
           aria-required={conflictNoteRequired}
-          disabled={disabled || pending}
+          disabled={controlsLocked}
           rows={3}
           placeholder="Name the evidence checked, remaining uncertainty, or required revision."
           className="mt-2 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-zinc-50"
@@ -134,13 +157,13 @@ export function AnalystDispositionPanel({
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
         <button
           type="button"
-          disabled={disabled || pending || !selected || missingRequiredNote || (selected === 'accepted' && acceptanceBlocked)}
+          disabled={gate.status !== 'ready'}
           onClick={() => {
-            if (selected && !missingRequiredNote) onRecord(selected, note);
+            if (gate.status === 'ready') onRecord(gate.selected, gate.note);
           }}
           className="inline-flex h-10 items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
-          {pending ? 'Recording judgment…' : 'Record judgment'}
+          {gate.status === 'submitting' ? 'Recording judgment…' : 'Record judgment'}
         </button>
         {report.current_disposition ? (
           <button

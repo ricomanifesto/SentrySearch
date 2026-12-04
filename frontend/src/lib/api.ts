@@ -5,7 +5,7 @@
  * Optimized for Vercel Hobby Plan deployment.
  */
 
-import axios, { type AxiosInstance } from 'axios';
+import axios, { type AxiosAdapter, type AxiosInstance } from 'axios';
 import { createClient, hasSupabaseConfig } from './supabase';
 import type {
   ActivityEvent,
@@ -57,16 +57,54 @@ async function mapWithConcurrency<T, U>(
   return results;
 }
 
-class SentrySearchAPI {
-  private client: AxiosInstance;
+// Shared React Query key for dashboard analytics + activity trail deduplication
+export const DASHBOARD_ANALYTICS_QUERY_KEY = ['analytics', 'dashboard'] as const;
 
-  constructor() {
+export function mapDashboardAnalyticsToActivities(
+  analytics: AnalyticsDashboard,
+): { events: ActivityEvent[]; scanLimited: boolean } {
+  const events: ActivityEvent[] = analytics.recent_activity.map((report) => ({
+    id: report.id,
+    type: 'report_created',
+    description: report.status === 'failed'
+      ? `Generation failed for ${report.tool_name}`
+      : report.status === 'generating'
+        ? `Generating ${report.tool_name}`
+        : `Completed ${report.tool_name}`,
+    metadata: {
+      tool_name: report.tool_name,
+      quality_score: report.quality_score,
+      review_status: report.review_status,
+    },
+    created_at: report.created_at,
+    severity: report.review_status === 'reviewable'
+      ? 'success'
+      : report.review_status === 'generating' || report.review_status === 'evaluation_pending'
+        ? 'info'
+        : 'warning',
+  }));
+  return { events, scanLimited: analytics.recent_activity_scan_limited === true };
+}
+
+type SentrySearchAPIOptions = {
+  supabaseFactory?: () => ReturnType<typeof createClient>;
+  adapter?: AxiosAdapter;
+};
+
+export class SentrySearchAPI {
+  private client: AxiosInstance;
+  private supabaseClient: ReturnType<typeof createClient> | null = null;
+  private supabaseFactory: () => ReturnType<typeof createClient>;
+
+  constructor(options: SentrySearchAPIOptions = {}) {
+    this.supabaseFactory = options.supabaseFactory ?? createClient;
     this.client = axios.create({
       baseURL: API_BASE_URL,
       timeout: 30000, // 30 second timeout
       headers: {
         'Content-Type': 'application/json',
       },
+      ...(options.adapter ? { adapter: options.adapter } : {}),
     });
 
     // Add auth token interceptor
@@ -113,10 +151,15 @@ class SentrySearchAPI {
 
   private getSupabase() {
     if (!hasSupabaseConfig()) {
+      this.supabaseClient = null;
       return null;
     }
 
-    return createClient();
+    if (!this.supabaseClient) {
+      this.supabaseClient = this.supabaseFactory();
+    }
+
+    return this.supabaseClient;
   }
 
   // Health Check
@@ -308,27 +351,7 @@ class SentrySearchAPI {
 
   async getActivities(): Promise<{ events: ActivityEvent[]; scanLimited: boolean }> {
     const analytics = await this.getDashboardAnalytics();
-    const events: ActivityEvent[] = analytics.recent_activity.map((report) => ({
-      id: report.id,
-      type: 'report_created',
-      description: report.status === 'failed'
-        ? `Generation failed for ${report.tool_name}`
-        : report.status === 'generating'
-          ? `Generating ${report.tool_name}`
-          : `Completed ${report.tool_name}`,
-      metadata: {
-        tool_name: report.tool_name,
-        quality_score: report.quality_score,
-        review_status: report.review_status,
-      },
-      created_at: report.created_at,
-      severity: report.review_status === 'reviewable'
-        ? 'success'
-        : report.review_status === 'generating' || report.review_status === 'evaluation_pending'
-          ? 'info'
-          : 'warning',
-    }));
-    return { events, scanLimited: analytics.recent_activity_scan_limited === true };
+    return mapDashboardAnalyticsToActivities(analytics);
   }
 }
 

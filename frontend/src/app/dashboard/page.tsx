@@ -10,7 +10,7 @@ import {
   ArrowRightIcon,
 } from '@heroicons/react/24/outline';
 
-import { api } from '@/lib/api';
+import { api, DASHBOARD_ANALYTICS_QUERY_KEY } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/utils';
 import { ActivityFeed } from '@/components/ActivityFeed';
 import { AuthGuard } from '@/components/AuthGuard';
@@ -54,7 +54,7 @@ function buildThreatCoverageRows(distribution?: Record<string, number>): ThreatC
 
 export default function Dashboard() {
   const { data: analytics, isLoading: analyticsLoading, error: analyticsError } = useQuery({
-    queryKey: ['analytics', 'dashboard'],
+    queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
   });
 
@@ -70,7 +70,10 @@ export default function Dashboard() {
     }),
   });
 
-  const threatCoverageRows = buildThreatCoverageRows(analytics?.threat_distribution);
+  const threatCoverageRows = React.useMemo(
+    () => buildThreatCoverageRows(analytics?.threat_distribution),
+    [analytics?.threat_distribution],
+  );
 
   return (
     <AuthGuard>

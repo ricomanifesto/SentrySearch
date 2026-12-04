@@ -43,6 +43,26 @@ export function getRecordedConflictCount(
   return stringList(consistency.inconsistencies).length;
 }
 
+function resolveConflictHeadline(
+  reasons: string[],
+  analystDisposition: AnalystDisposition,
+  acceptanceEligible: boolean,
+): string {
+  const summary = sentenceList(reasons);
+  switch (analystDisposition) {
+    case 'accepted':
+      return acceptanceEligible
+        ? `An analyst accepted this evaluation vintage with ${summary} still recorded below.`
+        : `An earlier analyst acceptance remains in history, but operational reuse is blocked by ${summary}.`;
+    case 'rejected':
+      return `This evaluation vintage was rejected; ${summary} remain in its audit record.`;
+    case 'needs_revision':
+      return `Operational reuse remains blocked by ${summary}.`;
+    case 'unreviewed':
+      return `Operational reuse is blocked by ${summary} until an analyst records a disposition.`;
+  }
+}
+
 export function getReviewAttentionSummary(
   assessment: Record<string, unknown> | null | undefined,
   sourceCount: number,
@@ -97,23 +117,16 @@ export function getReviewAttentionSummary(
       ? `${unverifiedRecommendations.length} unsupported evaluator suggestion${unverifiedRecommendations.length === 1 ? '' : 's'}`
       : '',
   ].filter(Boolean);
-  return reasons.length > 0
-    ? {
-        headline: conflicts.length > 0
-          ? analystDisposition === 'accepted' && acceptanceEligible
-            ? `An analyst accepted this evaluation vintage with ${sentenceList(reasons)} still recorded below.`
-            : analystDisposition === 'accepted'
-              ? `An earlier analyst acceptance remains in history, but operational reuse is blocked by ${sentenceList(reasons)}.`
-            : analystDisposition === 'rejected'
-              ? `This evaluation vintage was rejected; ${sentenceList(reasons)} remain in its audit record.`
-              : analystDisposition === 'needs_revision'
-                ? `Operational reuse remains blocked by ${sentenceList(reasons)}.`
-                : `Operational reuse is blocked by ${sentenceList(reasons)} until an analyst records a disposition.`
-          : `Analyst review is required: ${sentenceList(reasons)}.`,
-        evidenceFindings,
-        conflicts,
-        recommendations,
-        unverifiedRecommendations,
-      }
-    : null;
+  if (reasons.length === 0) {
+    return null;
+  }
+  return {
+    headline: conflicts.length > 0
+      ? resolveConflictHeadline(reasons, analystDisposition, acceptanceEligible)
+      : `Analyst review is required: ${sentenceList(reasons)}.`,
+    evidenceFindings,
+    conflicts,
+    recommendations,
+    unverifiedRecommendations,
+  };
 }

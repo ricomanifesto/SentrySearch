@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -98,6 +98,8 @@ function ReportsLoadingState() {
   );
 }
 
+const SEARCH_DEBOUNCE_MS = 250;
+
 function ReportsWorkspace() {
   const router = useRouter();
   const pathname = usePathname();
@@ -108,11 +110,39 @@ function ReportsWorkspace() {
   );
   const currentPage = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
   const [showFilters, setShowFilters] = useState(false);
+  const [searchInput, setSearchInput] = useState(filters.query);
+  const lastSyncedQueryRef = useRef(filters.query);
 
   const replaceQuery = React.useCallback((nextFilters: ReportQueryState, page = 1) => {
     const params = reportQuerySearchParams(nextFilters, page).toString();
     router.replace(params ? `${pathname}?${params}` : pathname, { scroll: false });
   }, [pathname, router]);
+
+  useEffect(() => {
+    if (filters.query !== lastSyncedQueryRef.current) {
+      lastSyncedQueryRef.current = filters.query;
+      setSearchInput(filters.query);
+    }
+  }, [filters.query]);
+
+  useEffect(() => {
+    if (searchInput === filters.query) {
+      return;
+    }
+
+    if (searchInput === '') {
+      lastSyncedQueryRef.current = '';
+      replaceQuery({ ...filters, query: '' }, 1);
+      return;
+    }
+
+    const timerId = window.setTimeout(() => {
+      lastSyncedQueryRef.current = searchInput;
+      replaceQuery({ ...filters, query: searchInput }, 1);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timerId);
+  }, [filters, replaceQuery, searchInput]);
 
   const { data: reportsData, isLoading, error } = useQuery({
     queryKey: ['reports', 'list', currentPage, filters],
@@ -132,6 +162,7 @@ function ReportsWorkspace() {
   const { data: libraryCount } = useQuery({
     queryKey: ['reports', 'library-count'],
     queryFn: () => api.listReports(1, 1),
+    enabled: filters.reviewState === 'actionable' && reportsData?.pagination.total === 0,
   });
 
   const threatTypeOptions = useMemo(() => [
@@ -152,14 +183,17 @@ function ReportsWorkspace() {
   ], [threatTypeOptions]);
 
   const handleFilterChange = (key: ReviewQueueControlKey, value: string) => {
-    replaceQuery({ ...filters, [key]: value } as ReportQueryState, 1);
+    lastSyncedQueryRef.current = searchInput;
+    replaceQuery({ ...filters, query: searchInput, [key]: value } as ReportQueryState, 1);
   };
 
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    replaceQuery({ ...filters, query: e.target.value }, 1);
+    setSearchInput(e.target.value);
   };
 
   const clearFilters = () => {
+    lastSyncedQueryRef.current = defaultReportQuery.query;
+    setSearchInput(defaultReportQuery.query);
     replaceQuery({ ...defaultReportQuery }, 1);
   };
 
@@ -204,7 +238,7 @@ function ReportsWorkspace() {
                 <input
                   type="search"
                   placeholder="Search by target, category, or threat type"
-                  value={filters.query}
+                  value={searchInput}
                   onChange={handleSearchChange}
                   className="h-11 w-full rounded-lg border border-zinc-300 bg-white pl-10 pr-4 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 />

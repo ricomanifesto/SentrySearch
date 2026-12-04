@@ -3,13 +3,22 @@
  */
 
 import { createBrowserClient } from '@supabase/ssr'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+let browserClient: SupabaseClient | null = null
+let cachedConfigKey: string | null = null
 
 export function hasSupabaseConfig() {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 }
 
-// Browser client for client-side operations
-export function createClient() {
+export function resetSupabaseClientCache() {
+  browserClient = null
+  cachedConfigKey = null
+}
+
+// Singleton browser client for client-side operations
+export function createClient(): SupabaseClient {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
@@ -17,10 +26,17 @@ export function createClient() {
     throw new Error('Supabase configuration is missing')
   }
 
-  return createBrowserClient(
+  const configKey = `${supabaseUrl}\0${supabaseAnonKey}`
+  if (browserClient && cachedConfigKey === configKey) {
+    return browserClient
+  }
+
+  browserClient = createBrowserClient(
     supabaseUrl,
     supabaseAnonKey
   )
+  cachedConfigKey = configKey
+  return browserClient
 }
 
 // Database type definitions (will be generated from Supabase)

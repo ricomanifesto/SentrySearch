@@ -1,14 +1,6 @@
 import type { AnalystDisposition, ReviewStatus } from '@/lib/api-contracts';
-import {
-  getAnalystDispositionClasses,
-  getAnalystDispositionLabel,
-} from '@/lib/analyst-disposition';
-import {
-  getReviewStatusClasses,
-  getReviewStatusDescription,
-  getReviewStatusLabel,
-} from '@/lib/report-status';
 import type { ReviewAttentionSummary } from '@/lib/review-attention';
+import { resolveReviewBannerState } from '@/lib/review-state-machine';
 
 type ReviewStatusBannerProps = {
   status: ReviewStatus;
@@ -34,71 +26,50 @@ export function ReviewStatusBanner({
   analystDisposition = 'unreviewed',
   acceptanceEligible = false,
 }: ReviewStatusBannerProps) {
-  const active = status === 'evaluation_pending';
-  const dispositionOwnsReadiness = analystDisposition !== 'unreviewed'
-    && (analystDisposition !== 'accepted' || acceptanceEligible)
-    && (status === 'reviewable' || status === 'needs_attention');
-  const tone = analystDisposition === 'accepted' && dispositionOwnsReadiness
-    ? 'border-[var(--border-success)] bg-[var(--bg-success)]'
-    : analystDisposition === 'rejected' && dispositionOwnsReadiness
-      ? 'border-[var(--border-danger)] bg-[var(--bg-danger)]'
-      : dispositionOwnsReadiness
-        ? 'border-[var(--border-warning)] bg-[var(--bg-warning)]'
-        : status === 'reviewable'
-          ? 'border-[var(--border-success)] bg-[var(--bg-success)]'
-          : status === 'generation_failed'
-      ? 'border-[var(--border-danger)] bg-[var(--bg-danger)]'
-      : status === 'evaluation_pending' || status === 'generating'
-        ? 'border-[var(--accent)] bg-[var(--bg-accent)]'
-        : 'border-[var(--border-warning)] bg-[var(--bg-warning)]';
-  const label = dispositionOwnsReadiness
-    ? getAnalystDispositionLabel(analystDisposition)
-    : getReviewStatusLabel(status);
-  const labelClasses = dispositionOwnsReadiness
-    ? getAnalystDispositionClasses(analystDisposition)
-    : getReviewStatusClasses(status);
-  const description = dispositionOwnsReadiness
-    ? analystDisposition === 'accepted'
-      ? 'An analyst accepted this evaluation vintage for reuse.'
-      : analystDisposition === 'needs_revision'
-        ? 'An analyst kept this evaluation vintage in unresolved work.'
-        : 'An analyst marked this evaluation vintage unsuitable for operational use.'
-    : getReviewStatusDescription(status);
+  const banner = resolveReviewBannerState({
+    status,
+    analystDisposition,
+    acceptanceEligible,
+    retryPending,
+    retryDisabled,
+    retryError,
+  });
+  const active = banner.isLiveStatus;
 
   return (
     <section
       data-contract="Report.ReviewStatus.v1"
-      className={`mt-8 border-l-4 py-1 pl-5 pr-4 ${tone}`}
+      className={`mt-8 border-l-4 py-1 pl-5 pr-4 ${banner.tone}`}
       role={active ? 'status' : undefined}
       aria-live={active ? 'polite' : undefined}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-sm font-medium text-zinc-900">Operational readiness</p>
-          <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-sm font-medium ${labelClasses}`}>
-            {label}
+          <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-sm font-medium ${banner.labelClasses}`}>
+            {banner.label}
           </span>
           <p className="mt-2 text-sm leading-6 text-zinc-700">
-            {description}
+            {banner.description}
           </p>
         </div>
-        {status === 'needs_evaluation' ? (
+        {banner.canRetryEvaluation ? (
           <button
             type="button"
             onClick={onRetry}
-            disabled={retryDisabled || retryPending}
+            disabled={banner.retryButtonDisabled}
             className={`${secondaryButtonClass} shrink-0`}
           >
-            {retryPending ? 'Starting evaluation…' : 'Retry evaluation'}
+            {banner.retryButtonLabel}
           </button>
         ) : null}
       </div>
-      {retryError ? (
+      {banner.canRetryEvaluation && banner.showRetryError ? (
         <p className="mt-3 text-sm text-red-700" role="alert">
           Evaluation could not be restarted. The saved narrative has not been removed.
         </p>
       ) : null}
-      {status === 'needs_attention' && attention ? (
+      {banner.showAttentionDetails && attention ? (
         <div className="mt-4 border-t border-[var(--border-warning)] pt-4">
           <p className="text-sm font-medium text-[var(--text-warning)]">{attention.headline}</p>
           {attention.evidenceFindings.length > 0 ? (

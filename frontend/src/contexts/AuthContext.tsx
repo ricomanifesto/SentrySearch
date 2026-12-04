@@ -1,6 +1,6 @@
 'use client'
 
-import React, { createContext, useContext, useEffect, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { User } from '@supabase/supabase-js'
 import { createClient, hasSupabaseConfig } from '@/lib/supabase'
 
@@ -58,7 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => subscription.unsubscribe()
   }, [supabase])
 
-  const signUp = async (
+  const signUp = useCallback(async (
     email: string,
     password: string,
     name: string,
@@ -84,9 +84,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }
+  }, [supabase])
 
-  const signIn = async (email: string, password: string, captchaToken: string) => {
+  const signIn = useCallback(async (email: string, password: string, captchaToken: string) => {
     if (!supabase) {
       return { error: new Error('Authentication is not configured') }
     }
@@ -103,9 +103,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }
+  }, [supabase])
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     if (!supabase) {
       return { error: new Error('Authentication is not configured') }
     }
@@ -116,9 +116,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }
+  }, [supabase])
 
-  const requestPasswordReset = async (email: string, captchaToken: string) => {
+  const requestPasswordReset = useCallback(async (email: string, captchaToken: string) => {
     if (!supabase) {
       return { error: new Error('Authentication is not configured') }
     }
@@ -132,9 +132,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }
+  }, [supabase])
 
-  const updatePassword = async (password: string) => {
+  const updatePassword = useCallback(async (password: string) => {
     if (!supabase) {
       return { error: new Error('Authentication is not configured') }
     }
@@ -145,9 +145,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }
+  }, [supabase])
 
-  const value = {
+  const value = useMemo(() => ({
     user,
     loading,
     signUp,
@@ -155,7 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     requestPasswordReset,
     updatePassword,
     signOut,
-  }
+  }), [user, loading, signUp, signIn, requestPasswordReset, updatePassword, signOut])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

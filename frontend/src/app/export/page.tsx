@@ -180,9 +180,24 @@ export default function ExportPage() {
     }
   };
 
-  const handleReportSelection = (reportId: string, selected: boolean) => {
-    setSelectedReports((prev) => (selected ? [...prev, reportId] : prev.filter((id) => id !== reportId)));
-  };
+  const selectedReportSet = React.useMemo(
+    () => new Set(selectedReports),
+    [selectedReports],
+  );
+
+  const exportEvidenceRecords = React.useMemo(
+    () => (reportsData?.reports ?? []).map(buildExportEvidenceRecord),
+    [reportsData?.reports],
+  );
+
+  const handleReportSelection = React.useCallback((reportId: string, selected: boolean) => {
+    setSelectedReports((prev) => {
+      if (selected) {
+        return prev.includes(reportId) ? prev : [...prev, reportId];
+      }
+      return prev.filter((id) => id !== reportId);
+    });
+  }, []);
 
   const handleSelectAll = () => {
     if (selectedReports.length === reportsData?.reports.length) {
@@ -405,11 +420,11 @@ export default function ExportPage() {
                     </div>
                   ) : reportsData?.reports.length ? (
                     <div className="max-h-96 divide-y divide-zinc-200 overflow-y-auto border-y border-zinc-200">
-                      {reportsData?.reports.map((report) => (
+                      {exportEvidenceRecords.map((record) => (
                         <ExportEvidenceQueueRecord
-                          key={report.id}
-                          record={buildExportEvidenceRecord(report)}
-                          isSelected={selectedReports.includes(report.id)}
+                          key={record.id}
+                          record={record}
+                          isSelected={selectedReportSet.has(record.id)}
                           onSelectionChange={handleReportSelection}
                         />
                       ))}

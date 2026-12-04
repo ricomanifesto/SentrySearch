@@ -1,10 +1,16 @@
 "use client"
 
-import { useState } from "react"
+import { useReducer, useState } from "react"
 import Link from "next/link"
 import { useAuth } from "@/contexts/AuthContext"
 import { AuthFrame, AuthNotice } from "@/components/auth/AuthFrame"
 import { meetsPasswordPolicy, passwordPolicySummary } from "@/lib/password-policy"
+import {
+  authFormReducer,
+  canSubmitAuthForm,
+  createAuthFormState,
+  resolveResetPasswordAccessState,
+} from "@/lib/auth-form-machine"
 
 const fieldClass =
   "mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -12,43 +18,48 @@ const fieldClass =
 export default function ResetPassword() {
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-  const [error, setError] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [success, setSuccess] = useState(false)
+  const [formState, dispatch] = useReducer(
+    authFormReducer,
+    { requiresCaptcha: false },
+    createAuthFormState,
+  )
   const { user, loading: authLoading, updatePassword } = useAuth()
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    setError("")
 
     if (password !== confirmPassword) {
-      setError("Those passwords don't match.")
+      dispatch({ type: "VALIDATION_FAILED", error: "Those passwords don't match." })
       return
     }
 
     if (!meetsPasswordPolicy(password)) {
-      setError(passwordPolicySummary)
+      dispatch({ type: "VALIDATION_FAILED", error: passwordPolicySummary })
       return
     }
 
-    setLoading(true)
+    if (!canSubmitAuthForm(formState)) {
+      return
+    }
+
+    dispatch({ type: "SUBMIT_START" })
 
     try {
       const { error } = await updatePassword(password)
 
       if (error) {
-        setError(error.message)
+        dispatch({ type: "SUBMIT_FAILED", error: error.message })
       } else {
-        setSuccess(true)
+        dispatch({ type: "SUBMIT_SUCCEEDED" })
       }
     } catch {
-      setError("Something went wrong. Try again.")
-    } finally {
-      setLoading(false)
+      dispatch({ type: "SUBMIT_FAILED", error: "Something went wrong. Try again." })
     }
   }
 
-  if (authLoading) {
+  const accessState = resolveResetPasswordAccessState(authLoading, Boolean(user))
+
+  if (accessState === "checking") {
     return (
       <AuthFrame
         eyebrow="Account recovery"
@@ -63,7 +74,7 @@ export default function ResetPassword() {
     )
   }
 
-  if (!user) {
+  if (accessState === "unavailable") {
     return (
       <AuthNotice
         title="Recovery link unavailable"
@@ -75,7 +86,7 @@ export default function ResetPassword() {
     )
   }
 
-  if (success) {
+  if (formState.status === "succeeded") {
     return (
       <AuthNotice
         title="Password updated"
@@ -86,6 +97,8 @@ export default function ResetPassword() {
       />
     )
   }
+
+  const isSubmitting = formState.status === "submitting"
 
   return (
     <AuthFrame
@@ -102,12 +115,12 @@ export default function ResetPassword() {
       }
     >
       <form className="space-y-5" onSubmit={handleSubmit}>
-        {error && (
+        {formState.status === "failed" && (
           <div
             role="alert"
             className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm leading-6 text-red-800"
           >
-            {error}
+            {formState.error}
           </div>
         )}
 
@@ -152,10 +165,10 @@ export default function ResetPassword() {
 
         <button
           type="submit"
-          disabled={loading}
+          disabled={!canSubmitAuthForm(formState)}
           className="flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60"
         >
-          {loading ? "Updating password…" : "Update password"}
+          {isSubmitting ? "Updating password…" : "Update password"}
         </button>
       </form>
     </AuthFrame>

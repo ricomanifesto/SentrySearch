@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DocumentTextIcon,
   UserIcon,
@@ -12,7 +12,12 @@ import {
   EyeIcon,
 } from '@heroicons/react/24/outline';
 
-import { api, type ActivityEvent } from '@/lib/api';
+import {
+  api,
+  DASHBOARD_ANALYTICS_QUERY_KEY,
+  mapDashboardAnalyticsToActivities,
+  type ActivityEvent,
+} from '@/lib/api';
 import { formatRelativeTime } from '@/lib/utils';
 import { RecentActivityNotice } from '@/components/RecentActivityNotice';
 
@@ -84,14 +89,29 @@ interface ActivityFeedProps {
 }
 
 export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = false }: ActivityFeedProps) {
-  const { data: feed, isLoading, error } = useQuery({
-    queryKey: ['activities', userId, limit],
-    queryFn: () => api.getActivities(),
+  const queryClient = useQueryClient();
+  const preloadedFeed = queryClient.getQueryData<{ events: ActivityEvent[]; scanLimited: boolean }>([
+    'activities',
+    userId,
+    limit,
+  ]);
+  const { data: queriedFeed, isLoading: queryLoading, error: queryError } = useQuery({
+    queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
+    queryFn: () => api.getDashboardAnalytics(),
+    select: mapDashboardAnalyticsToActivities,
     refetchInterval: 30000,
+    enabled: preloadedFeed === undefined,
   });
 
+  const feed = preloadedFeed ?? queriedFeed;
+  const isLoading = preloadedFeed === undefined && queryLoading;
+  const error = preloadedFeed === undefined ? queryError : null;
+
   // Only ever render real activity. Never fall back to fabricated events.
-  const activityTrailRows = buildActivityTrailRows(feed?.events || []);
+  const activityTrailRows = React.useMemo(
+    () => buildActivityTrailRows(feed?.events || []),
+    [feed?.events],
+  );
 
   if (error) {
     return (
