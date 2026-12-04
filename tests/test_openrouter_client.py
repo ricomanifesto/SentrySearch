@@ -800,22 +800,79 @@ def test_model_requests_reuse_the_shared_verification_context(monkeypatch):
 
     monkeypatch.setattr(tls, "_context", None)
     verify_contexts = []
+    created_clients = []
     client_class = httpx.Client
 
     def recording_client(**kwargs):
         verify_contexts.append(kwargs.get("verify"))
-        return client_class(**kwargs)
+        created = client_class(**kwargs)
+        created_clients.append(created)
+        return created
 
     monkeypatch.setattr("src.core.openrouter_client.httpx.Client", recording_client)
-    client = model_client([(200, chat_response("first"), {}), (200, chat_response("second"), {})])
+    first_client = model_client(
+        [(200, chat_response("first"), {}), (200, chat_response("second"), {})]
+    )
+    second_client = model_client([(200, chat_response("third"), {})])
 
-    for _ in range(2):
-        client.messages.create(
+    try:
+        for _ in range(2):
+            first_client.messages.create(
+                model="google/gemma-4-26b-a4b-it:free",
+                system="You are a threat analyst.",
+                messages=[{"role": "user", "content": "Analyze Cobalt Strike"}],
+                max_tokens=1024,
+            )
+        assert len(created_clients) == 1
+
+        second_client.messages.create(
             model="google/gemma-4-26b-a4b-it:free",
             system="You are a threat analyst.",
-            messages=[{"role": "user", "content": "Analyze Cobalt Strike"}],
+            messages=[{"role": "user", "content": "Analyze Sliver"}],
             max_tokens=1024,
         )
+    finally:
+        first_client.close()
+        second_client.close()
 
     shared = tls.default_verify_context()
     assert verify_contexts == [shared, shared]
+    assert all(client.is_closed for client in created_clients)
+
+
+def test_model_client_pools_http_client_across_concurrent_calls_and_context_manager(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    created_clients = []
+    client_class = httpx.Client
+
+    def recording_client(**kwargs):
+        created = client_class(**kwargs)
+        created_clients.append(created)
+        return created
+
+    monkeypatch.setattr("src.core.openrouter_client.httpx.Client", recording_client)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request, json=chat_response("parallel ok"))
+
+    with ModelClient(
+        base_url="https://openrouter.test/api/v1",
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            results = list(
+                executor.map(
+                    lambda idx: client.messages.create(
+                        messages=[{"role": "user", "content": f"Prompt {idx}"}],
+                        max_tokens=256,
+                    ),
+                    range(12),
+                )
+            )
+
+    assert len(results) == 12
+    assert all(result.content[0].text == "parallel ok" for result in results)
+    assert len(created_clients) == 1
+    assert created_clients[0].is_closed is True

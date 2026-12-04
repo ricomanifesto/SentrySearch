@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from threading import Lock
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -215,10 +216,43 @@ class ModelClient:
         self.timeout = timeout
         self.transport = transport
         self._api_key = key
+        self._http_client_lock = Lock()
+        self._http_client: httpx.Client | None = None
         # The run that owns this client binds its own log; appends are atomic,
         # so the concurrent research requests need no lock.
         self.call_log: list[ModelCall] = []
         self.messages = _Messages(self)
+
+    def _get_http_client(self) -> httpx.Client:
+        """Lazily initialize and reuse one thread-safe pooled httpx.Client."""
+        client = self._http_client
+        if client is not None and not getattr(client, "is_closed", False):
+            return client
+        with self._http_client_lock:
+            client = self._http_client
+            if client is None or getattr(client, "is_closed", False):
+                client = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=self.timeout,
+                    transport=self.transport,
+                    verify=default_verify_context(),
+                )
+                self._http_client = client
+            return client
+
+    def close(self) -> None:
+        """Close the pooled HTTP client if it has been created."""
+        with self._http_client_lock:
+            client = self._http_client
+            self._http_client = None
+        if client is not None:
+            client.close()
+
+    def __enter__(self) -> "ModelClient":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def bind_call_log(self, calls: list[ModelCall]) -> list[ModelCall]:
         """Record every following request attempt into ``calls`` and return it."""
@@ -514,17 +548,11 @@ class ModelClient:
 
     def _post(self, request: dict[str, Any]) -> httpx.Response:
         try:
-            with httpx.Client(
-                base_url=self.base_url,
-                timeout=self.timeout,
-                transport=self.transport,
-                verify=default_verify_context(),
-            ) as client:
-                response = client.post(
-                    "/chat/completions",
-                    json=request,
-                    headers=self._headers(),
-                )
+            response = self._get_http_client().post(
+                "/chat/completions",
+                json=request,
+                headers=self._headers(),
+            )
         except httpx.TimeoutException as error:
             raise ModelTimeoutError("OpenRouter request timed out") from error
         except httpx.RequestError as error:

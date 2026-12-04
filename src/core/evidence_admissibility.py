@@ -166,13 +166,20 @@ class ContentPolicyExclusion(ValueError):
 def contains_virtual_event_promotion(value: Any) -> bool:
     """Recognize the explicit visible tag without rewriting a promotion as news."""
 
+    value_type = type(value)
+    if value_type is str:
+        return has_promotion_marker(value)
+    if value_type is dict:
+        return any(contains_virtual_event_promotion(child) for child in value.values())
+    if value_type is list or value_type is tuple:
+        return any(contains_virtual_event_promotion(child) for child in value)
+    if isinstance(value, str):
+        return has_promotion_marker(value)
     if isinstance(value, Mapping):
         return any(contains_virtual_event_promotion(child) for child in value.values())
     if isinstance(value, (list, tuple)):
         return any(contains_virtual_event_promotion(child) for child in value)
-    if not isinstance(value, str):
-        return False
-    return has_promotion_marker(value)
+    return False
 
 
 def assert_no_virtual_event_promotions(*values: Any) -> None:
@@ -184,6 +191,21 @@ def assert_no_virtual_event_promotions(*values: Any) -> None:
                 raise ContentPolicyExclusion(f"{path} contains an excluded virtual-event promotion")
 
 
+_OBSERVATION_FIELD_ALIASES: dict[type, tuple[tuple[str, str], ...]] = {}
+
+
+def _observation_fields(observation: Any) -> dict[str, Any]:
+    obs_type = type(observation)
+    fields = _OBSERVATION_FIELD_ALIASES.get(obs_type)
+    if fields is None:
+        fields = tuple(
+            (name, str(field.validation_alias or name))
+            for name, field in obs_type.model_fields.items()
+        )
+        _OBSERVATION_FIELD_ALIASES[obs_type] = fields
+    return {alias: getattr(observation, name) for name, alias in fields}
+
+
 def reader_evidence_admissibility(assessment: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the private audit intact while omitting promotion records from public exports."""
 
@@ -193,38 +215,38 @@ def reader_evidence_admissibility(assessment: Mapping[str, Any]) -> dict[str, An
 
     # Only validated contract fields cross this boundary, never arbitrary audit
     # metadata. Validation aliases preserve the profile-owned representation.
-    def observation_fields(observation: Any) -> dict[str, Any]:
-        return {
-            str(field.validation_alias or name): getattr(observation, name)
-            for name, field in type(observation).model_fields.items()
-        }
+    source_observations: list[dict[str, Any]] = []
+    for item in validated.source_observations:
+        source = _observation_fields(item)
+        if source.get("ruleId") != "source.virtual-event-promotion" and not (
+            contains_virtual_event_promotion(source)
+        ):
+            source_observations.append(source)
 
-    public: dict[str, Any] = {
-        "schemaVersion": validated.schema_version,
-        "status": validated.status.value,
-        "sourceObservations": [observation_fields(item) for item in validated.source_observations],
-        "indicatorObservations": [
-            observation_fields(item) for item in validated.indicator_observations
-        ],
-        "blockingFindings": list(validated.blocking_findings),
-        "summary": dict(validated.summary),
-    }
-    observations = public.get("sourceObservations")
-    if isinstance(observations, list):
-        public["sourceObservations"] = [
-            source
-            for source in observations
-            if not isinstance(source, Mapping)
-            or (
-                source.get("ruleId") != "source.virtual-event-promotion"
-                and not contains_virtual_event_promotion(source)
-            )
-        ]
-    if contains_virtual_event_promotion(public):
+    indicator_observations = [
+        _observation_fields(item) for item in validated.indicator_observations
+    ]
+    blocking_findings = list(validated.blocking_findings)
+
+    # sourceObservations were already scanned while filtering above; status is an
+    # enum value and summary maps str -> int. Only check remaining text-bearing fields.
+    if (
+        has_promotion_marker(validated.schema_version)
+        or contains_virtual_event_promotion(indicator_observations)
+        or contains_virtual_event_promotion(blocking_findings)
+    ):
         raise ContentPolicyExclusion(
             "Public evidence assessment contains an excluded virtual-event promotion"
         )
-    return public
+
+    return {
+        "schemaVersion": validated.schema_version,
+        "status": validated.status.value,
+        "sourceObservations": source_observations,
+        "indicatorObservations": indicator_observations,
+        "blockingFindings": blocking_findings,
+        "summary": dict(validated.summary),
+    }
 
 
 def _host_is_reserved_example(hostname: str) -> bool:

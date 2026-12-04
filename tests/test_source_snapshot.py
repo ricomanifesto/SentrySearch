@@ -117,21 +117,92 @@ def test_owned_snapshot_clients_share_one_verification_context(monkeypatch):
         )
 
     verify_contexts = []
+    created_clients = []
     client = httpx.Client
 
     def owned_client(**kwargs):
         verify_contexts.append(kwargs["verify"])
-        return client(**kwargs, transport=httpx.MockTransport(handle))
+        created = client(**kwargs, transport=httpx.MockTransport(handle))
+        created_clients.append(created)
+        return created
 
     monkeypatch.setattr("src.core.source_snapshot.httpx.Client", owned_client)
 
-    enriched = capture_source_snapshots(
+    first_batch = capture_source_snapshots(
         [{"sourceId": f"S{index}", "url": f"https://s{index}.example.test/r"} for index in range(4)]
     )
+    second_batch = capture_source_snapshots(
+        [
+            {"sourceId": f"S{index}", "url": f"https://s{index}.example.test/r2"}
+            for index in range(3)
+        ]
+    )
 
-    assert [item["contentSnapshot"]["status"] for item in enriched] == ["captured"] * 4
+    assert [item["contentSnapshot"]["status"] for item in first_batch] == ["captured"] * 4
+    assert [item["contentSnapshot"]["status"] for item in second_batch] == ["captured"] * 3
     assert len(built) == 1
-    assert verify_contexts == [built[0]] * 4
+    # One pooled httpx.Client per batch (2 total), both reusing the single shared SSLContext.
+    assert verify_contexts == [built[0], built[0]]
+    assert all(created.is_closed for created in created_clients)
+
+
+def test_capture_source_snapshots_pools_single_client_and_enforces_safety_checks(monkeypatch):
+    def route_dns(hostname, *_args, **_kwargs):
+        address = "127.0.0.1" if hostname == "internal.example.test" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+
+    monkeypatch.setattr("src.core.source_snapshot.socket.getaddrinfo", route_dns)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/redirect-internal":
+            return httpx.Response(
+                302, headers={"location": "http://internal.example.test/secret"}, request=request
+            )
+        if request.url.path == "/oversized":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/plain"},
+                content=b"x" * (MAX_SNAPSHOT_BYTES + 1),
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain"},
+            text=f"Captured {request.url.path}",
+            request=request,
+        )
+
+    created_clients = []
+    client_cls = httpx.Client
+
+    def recording_client(**kwargs):
+        created = client_cls(**kwargs, transport=httpx.MockTransport(handle))
+        created_clients.append(created)
+        return created
+
+    monkeypatch.setattr("src.core.source_snapshot.httpx.Client", recording_client)
+
+    sources = [
+        {"sourceId": "S1", "url": "https://pub.example.test/ok-1"},
+        {"sourceId": "S2", "url": "https://internal.example.test/blocked"},
+        {"sourceId": "S3", "url": "https://pub.example.test/redirect-internal"},
+        {"sourceId": "S4", "url": "https://pub.example.test/oversized"},
+        {"sourceId": "S5", "url": "https://pub.example.test/ok-2"},
+    ]
+    enriched = capture_source_snapshots(sources)
+
+    assert len(created_clients) == 1
+    assert created_clients[0].is_closed is True
+    assert [item["contentSnapshot"]["status"] for item in enriched] == [
+        "captured",
+        "unavailable",
+        "unavailable",
+        "unavailable",
+        "captured",
+    ]
+    assert "non-public" in enriched[1]["contentSnapshot"]["reason"]
+    assert "non-public" in enriched[2]["contentSnapshot"]["reason"]
+    assert "byte limit" in enriched[3]["contentSnapshot"]["reason"]
 
 
 def test_source_snapshot_rejects_non_public_resolution(monkeypatch):

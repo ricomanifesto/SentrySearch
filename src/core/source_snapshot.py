@@ -141,18 +141,8 @@ def _response_text(response: httpx.Response, body: bytes) -> str:
     return _normalized_text(decoded)[:MAX_SNAPSHOT_TEXT]
 
 
-def capture_source_snapshot(
-    source: Mapping[str, Any],
-    *,
-    client: httpx.Client | None = None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Capture one public text source with bounded redirects, bytes, and time."""
-
-    requested_url = _github_raw_url(str(source.get("url") or "").strip())
-    captured_at = (now or datetime.now(UTC)).isoformat()
-    owned_client = client is None
-    active_client = client or httpx.Client(
+def _build_snapshot_client() -> httpx.Client:
+    return httpx.Client(
         follow_redirects=False,
         timeout=httpx.Timeout(6.0, connect=2.0),
         verify=default_verify_context(),
@@ -166,6 +156,20 @@ def capture_source_snapshot(
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
+
+
+def capture_source_snapshot(
+    source: Mapping[str, Any],
+    *,
+    client: httpx.Client | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Capture one public text source with bounded redirects, bytes, and time."""
+
+    requested_url = _github_raw_url(str(source.get("url") or "").strip())
+    captured_at = (now or datetime.now(UTC)).isoformat()
+    owned_client = client is None
+    active_client = client if client is not None else _build_snapshot_client()
     try:
         current_url = requested_url
         response: httpx.Response | None = None
@@ -238,12 +242,15 @@ def capture_source_snapshots(
     """Enrich a bounded source catalog concurrently while preserving source order."""
 
     source_list = [dict(source) for source in sources]
-    capture = fetcher or capture_source_snapshot
+    batch = source_list[:MAX_SNAPSHOT_SOURCES]
     captured: dict[int, Mapping[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as executor:
+
+    def _collect(
+        executor: ThreadPoolExecutor,
+        submit_source: Callable[[Mapping[str, Any]], Any],
+    ) -> None:
         futures = {
-            executor.submit(capture, source): index
-            for index, source in enumerate(source_list[:MAX_SNAPSHOT_SOURCES])
+            executor.submit(submit_source, source): index for index, source in enumerate(batch)
         }
         for future in as_completed(futures):
             index = futures[future]
@@ -260,6 +267,20 @@ def capture_source_snapshots(
                     "pageAge": None,
                     "reason": f"Snapshot worker failed: {type(error).__name__}",
                 }
+
+    if batch:
+        if fetcher is not None:
+            with ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as executor:
+                _collect(executor, fetcher)
+        else:
+            with (
+                _build_snapshot_client() as shared_client,
+                ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as executor,
+            ):
+                _collect(
+                    executor,
+                    lambda source: capture_source_snapshot(source, client=shared_client),
+                )
 
     enriched: list[dict[str, Any]] = []
     for index, source in enumerate(source_list):
