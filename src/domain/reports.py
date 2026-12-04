@@ -98,6 +98,193 @@ class GenerationStage(StrEnum):
     FAILED = "failed"
 
 
+class InvalidStateTransition(ValueError):
+    """Raised when a domain state machine rejects an illegal transition."""
+
+
+ACTIVE_GENERATION_STAGES: tuple[GenerationStage, ...] = (
+    GenerationStage.QUEUED,
+    GenerationStage.RESEARCHING,
+    GenerationStage.SYNTHESIZING,
+    GenerationStage.VALIDATING,
+    GenerationStage.FINALIZING,
+)
+
+GENERATION_STAGE_ORDER: Mapping[GenerationStage, int] = {
+    stage: index for index, stage in enumerate(ACTIVE_GENERATION_STAGES)
+}
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationLifecycleState:
+    """Validated `(status, stage, failure_stage)` tuple for report generation."""
+
+    status: ReportStatus
+    stage: GenerationStage
+    failure_stage: GenerationStage | None = None
+
+    def __post_init__(self) -> None:
+        status = ReportStatus(self.status)
+        stage = GenerationStage(self.stage)
+        failure_stage = (
+            GenerationStage(self.failure_stage) if self.failure_stage is not None else None
+        )
+        object.__setattr__(self, "status", status)
+        object.__setattr__(self, "stage", stage)
+        object.__setattr__(self, "failure_stage", failure_stage)
+
+        if status is ReportStatus.GENERATING:
+            if stage not in GENERATION_STAGE_ORDER:
+                raise ValueError(f"Generating report must be in an active stage, got {stage.value}")
+            if failure_stage is not None:
+                raise ValueError("Generating report cannot carry a generation_failure_stage")
+        elif status is ReportStatus.COMPLETED:
+            if stage is not GenerationStage.COMPLETED:
+                raise ValueError(f"Completed report must have stage 'completed', got {stage.value}")
+            if failure_stage is not None:
+                raise ValueError("Completed report cannot carry a generation_failure_stage")
+        elif status is ReportStatus.FAILED:
+            if stage is not GenerationStage.FAILED:
+                raise ValueError(f"Failed report must have stage 'failed', got {stage.value}")
+            if failure_stage is not None and failure_stage not in GENERATION_STAGE_ORDER:
+                raise ValueError(
+                    f"Failed report failure_stage must be an active stage, got {failure_stage.value}"
+                )
+
+    @classmethod
+    def initial(cls) -> "GenerationLifecycleState":
+        return cls(
+            status=ReportStatus.GENERATING,
+            stage=GenerationStage.QUEUED,
+            failure_stage=None,
+        )
+
+    @classmethod
+    def from_persisted(
+        cls,
+        *,
+        status: ReportStatus | str | None,
+        stage: GenerationStage | str | None,
+        failure_stage: GenerationStage | str | None = None,
+    ) -> "GenerationLifecycleState":
+        resolved_status = ReportStatus(status or ReportStatus.COMPLETED.value)
+        if resolved_status is ReportStatus.GENERATING:
+            try:
+                resolved_stage = (
+                    GenerationStage(stage) if stage is not None else GenerationStage.QUEUED
+                )
+            except ValueError:
+                resolved_stage = GenerationStage.QUEUED
+            if resolved_stage not in GENERATION_STAGE_ORDER:
+                resolved_stage = GenerationStage.QUEUED
+            return cls(status=resolved_status, stage=resolved_stage, failure_stage=None)
+        if resolved_status is ReportStatus.COMPLETED:
+            return cls(
+                status=resolved_status,
+                stage=GenerationStage.COMPLETED,
+                failure_stage=None,
+            )
+        resolved_failure: GenerationStage | None = None
+        if failure_stage is not None:
+            try:
+                candidate = GenerationStage(failure_stage)
+            except ValueError:
+                candidate = None
+            if candidate in GENERATION_STAGE_ORDER:
+                resolved_failure = candidate
+        return cls(
+            status=resolved_status,
+            stage=GenerationStage.FAILED,
+            failure_stage=resolved_failure,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationStageTransition:
+    """Result of attempting a monotonic generation stage progression."""
+
+    state: GenerationLifecycleState
+    applied: bool
+    changed: bool
+    reason: str | None = None
+
+
+def advance_generation_stage(
+    current: GenerationLifecycleState,
+    target: GenerationStage | str,
+) -> GenerationStageTransition:
+    """Enforce monotonic active stage progression without regressing a report."""
+
+    next_stage = GenerationStage(target)
+    if current.status is not ReportStatus.GENERATING:
+        return GenerationStageTransition(
+            state=current,
+            applied=False,
+            changed=False,
+            reason="report_not_generating",
+        )
+    if next_stage not in GENERATION_STAGE_ORDER:
+        return GenerationStageTransition(
+            state=current,
+            applied=False,
+            changed=False,
+            reason="terminal_stage_not_allowed",
+        )
+    current_rank = GENERATION_STAGE_ORDER[current.stage]
+    next_rank = GENERATION_STAGE_ORDER[next_stage]
+    if next_rank < current_rank:
+        return GenerationStageTransition(
+            state=current,
+            applied=False,
+            changed=False,
+            reason="backward_stage_transition",
+        )
+    if next_rank == current_rank:
+        return GenerationStageTransition(
+            state=current,
+            applied=True,
+            changed=False,
+            reason="idempotent_stage",
+        )
+    return GenerationStageTransition(
+        state=GenerationLifecycleState(
+            status=ReportStatus.GENERATING,
+            stage=next_stage,
+            failure_stage=None,
+        ),
+        applied=True,
+        changed=True,
+    )
+
+
+def complete_generation(current: GenerationLifecycleState) -> GenerationLifecycleState:
+    """Transition a generating report to terminal completed state."""
+
+    if current.status is not ReportStatus.GENERATING:
+        raise InvalidStateTransition(
+            f"Cannot complete report from terminal status '{current.status.value}'"
+        )
+    return GenerationLifecycleState(
+        status=ReportStatus.COMPLETED,
+        stage=GenerationStage.COMPLETED,
+        failure_stage=None,
+    )
+
+
+def fail_generation(current: GenerationLifecycleState) -> GenerationLifecycleState:
+    """Transition a generating report to terminal failed state, preserving last active stage."""
+
+    if current.status is not ReportStatus.GENERATING:
+        raise InvalidStateTransition(
+            f"Cannot fail report from terminal status '{current.status.value}'"
+        )
+    return GenerationLifecycleState(
+        status=ReportStatus.FAILED,
+        stage=GenerationStage.FAILED,
+        failure_stage=current.stage,
+    )
+
+
 class GenerationRouteScope(StrEnum):
     """Precision available for analytics attribution of the authoring route."""
 

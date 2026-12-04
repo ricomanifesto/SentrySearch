@@ -2,6 +2,7 @@
 
 from typing import Protocol
 
+from src.domain.execution import DispatchErrorCode, RuntimeRunState
 from src.execution.runtime_client import RuntimeRun, RuntimeRunMissing, RuntimeUnavailable
 
 
@@ -25,18 +26,25 @@ def reconcile_runtime_reports(
         try:
             run = runtime.get_run(run_id)
         except RuntimeUnavailable:
-            reports.record_runtime_check_error(report_id, "runtime_unavailable")
+            reports.record_runtime_check_error(
+                report_id, DispatchErrorCode.RUNTIME_UNAVAILABLE.value
+            )
             continue
         except RuntimeRunMissing:
-            reports.record_runtime_check_error(report_id, "runtime_run_missing")
+            reports.record_runtime_check_error(
+                report_id, DispatchErrorCode.RUNTIME_RUN_MISSING.value
+            )
             continue
         if run.run_id != run_id or run.input_ref.get("report_id") != report_id:
-            reports.record_runtime_check_error(report_id, "runtime_reference_mismatch")
+            reports.record_runtime_check_error(
+                report_id, DispatchErrorCode.RUNTIME_REFERENCE_MISMATCH.value
+            )
             continue
+        observed_state = RuntimeRunState(run.state)
         if reports.apply_runtime_observation(
             report_id,
             run_id,
-            state=run.state,
+            state=observed_state.value,
             lease_version=run.lease_version,
             error_code=run.error_code,
         ):

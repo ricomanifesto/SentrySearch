@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 from collections.abc import Callable
 
+from src.domain.execution import DispatchErrorCode
 from src.execution.runtime_client import RuntimeRun, RuntimeUnavailable
 
 
@@ -40,7 +41,9 @@ def dispatch_pending_reports(
         try:
             run = runtime.submit_report(report_id)
         except RuntimeUnavailable:
-            reports.record_runtime_dispatch_failure(report_id, "runtime_unavailable")
+            reports.record_runtime_dispatch_failure(
+                report_id, DispatchErrorCode.RUNTIME_UNAVAILABLE.value
+            )
             continue
         if reports.mark_runtime_dispatch_submitted(report_id, run.run_id):
             submitted += 1

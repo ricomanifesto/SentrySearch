@@ -738,26 +738,16 @@ def test_failed_evidence_gate_persists_its_named_audit_record():
 
 
 def test_empty_quality_distribution_has_no_average_score():
-    class FakeQuery:
-        def __init__(self, *, scalar_value=None, rows=None):
-            self.scalar_value = scalar_value
-            self.rows = rows or []
+    statements: list[str] = []
 
-        def filter(self, *args):
-            return self
-
-        def scalar(self):
-            return self.scalar_value
-
-        def all(self):
-            return self.rows
+    class FakeResult:
+        def one_or_none(self):
+            return (None, 0, 0, 0, 0, 0, 0)
 
     class FakeSession:
-        def __init__(self):
-            self.queries = [FakeQuery(scalar_value=None), FakeQuery(rows=[])]
-
-        def query(self, *args):
-            return self.queries.pop(0)
+        def execute(self, statement):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return FakeResult()
 
     class FakeDatabaseManager:
         @contextmanager
@@ -769,8 +759,246 @@ def test_empty_quality_distribution_has_no_average_score():
 
     result = service.get_quality_score_distribution(user_id="new-workspace")
 
+    assert len(statements) == 1
+    assert "avg(reports.quality_score)" in statements[0]
+    assert "width_bucket(" in statements[0]
     assert result["average"] is None
     assert result["total_scored"] == 0
+    assert result["distribution"] == {
+        "0.0-1.0": 0,
+        "1.0-2.0": 0,
+        "2.0-3.0": 0,
+        "3.0-4.0": 0,
+        "4.0-5.0": 0,
+    }
+
+
+def test_quality_distribution_computes_average_and_buckets_in_one_statement():
+    statements: list[str] = []
+
+    class FakeResult:
+        def one_or_none(self):
+            return (3.75, 1, 2, 3, 4, 5, 15)
+
+    class FakeSession:
+        def execute(self, statement):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return FakeResult()
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    result = service.get_quality_score_distribution(user_id="analyst-user")
+
+    assert len(statements) == 1
+    assert result == {
+        "average": 3.75,
+        "distribution": {
+            "0.0-1.0": 1,
+            "1.0-2.0": 2,
+            "2.0-3.0": 3,
+            "3.0-4.0": 4,
+            "4.0-5.0": 5,
+        },
+        "total_scored": 15,
+    }
+
+
+def test_count_reports_emits_lean_count_without_entity_subquery():
+    statements: list[str] = []
+
+    class FakeSession:
+        def scalar(self, statement):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return 7
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    assert service.count_reports(user_id="analyst-user", statuses=[ReportStatus.COMPLETED]) == 7
+    assert service.count_search_results(user_id="analyst-user", search_query="havoc") == 7
+    assert len(statements) == 2
+    for sql in statements:
+        assert "SELECT count(reports.id)" in sql
+        assert "FROM (SELECT" not in sql
+
+
+def test_count_report_windows_batches_multiple_filters_into_one_query():
+    statements: list[str] = []
+    cutoff = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    class FakeSession:
+        def execute(self, statement):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(
+                    one=lambda: {"total": 12, "recent": 4, "failed": 2, "actionable": 5}
+                )
+            )
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    assert service.count_report_windows(user_id="analyst-user", windows={}) == {}
+    assert statements == []
+
+    counts = service.count_report_windows(
+        user_id="analyst-user",
+        windows={
+            "total": {},
+            "recent": {"created_after": cutoff},
+            "failed": ReportFilters(statuses=(ReportStatus.FAILED,)),
+            "actionable": {"requires_action": True},
+        },
+    )
+
+    assert counts == {"total": 12, "recent": 4, "failed": 2, "actionable": 5}
+    assert len(statements) == 1
+    assert "FILTER (WHERE" in statements[0]
+    assert "FROM (SELECT" not in statements[0]
+
+
+def test_reconcile_report_skips_unchanged_child_collections_and_updates_changed_ones():
+    from src.storage.profile_rows import profile_rows
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    threat_data = {
+        "coreMetadata": {"name": "Example", "category": "Post-exploitation C2 framework"},
+        "webSearchSources": {
+            "primarySources": [
+                {"sourceId": "S1", "url": "https://example.com/1", "title": "Source 1"}
+            ]
+        },
+        "evidenceAdmissibility": {
+            "schemaVersion": "1",
+            "status": "passed",
+            "sourceObservations": [],
+            "indicatorObservations": [],
+            "blockingFindings": [],
+            "summary": {"safetyFindings": 0},
+        },
+    }
+    report: Any = Report(
+        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a2e",
+        tool_name="Example",
+        category="malware",
+        threat_type="post_exploitation_framework",
+        classification_status="recorded",
+        claim_attribution_status="legacy",
+        evidence_admissibility_status="unassessed",
+        status="completed",
+        threat_data=threat_data,
+        web_sources=threat_data["webSearchSources"]["primarySources"],
+        evidence_admissibility=threat_data["evidenceAdmissibility"],
+        search_tags=["c2"],
+    )
+    rows = profile_rows(report.threat_data, report.web_sources, report.evidence_admissibility)
+    service._write_profile_rows(report, rows)
+    service._write_tags(report, report.search_tags)
+
+    collection_names = {
+        "profile_sources",
+        "profile_claims",
+        "claim_support",
+        "indicator_observations",
+        "source_observations",
+        "findings",
+    }
+    written: list[str] = []
+
+    class TrackingProxy:
+        def __init__(self, target: Any):
+            object.__setattr__(self, "_target", target)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(object.__getattribute__(self, "_target"), name)
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name in collection_names:
+                written.append(name)
+            setattr(object.__getattribute__(self, "_target"), name, value)
+
+    summary = {
+        "review_updates": 0,
+        "classification_updates": 0,
+        "claim_attribution_updates": 0,
+        "evidence_contract_updates": 0,
+        "profile_row_updates": 0,
+        "artifact_policy_updates": 0,
+    }
+    service._reconcile_report(TrackingProxy(report), summary)
+    assert written == []
+    assert summary["profile_row_updates"] == 0
+
+    # Changing one source updates only profile_sources.
+    report.web_sources = [
+        {"sourceId": "S1", "url": "https://example.com/updated", "title": "Updated"}
+    ]
+    service._reconcile_report(TrackingProxy(report), summary)
+    assert written == ["profile_sources"]
+    assert summary["profile_row_updates"] == 1
+
+
+def test_reserve_report_creation_uses_bulk_delete_for_expired_admissions():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    admission = SimpleNamespace(user_id="owner-1", request_times=[], updated_at=now)
+    executed: list[str] = []
+    deleted_rows: list[Any] = []
+
+    class FakeQuery:
+        def filter(self, *_args):
+            return self
+
+        def with_for_update(self, **_kwargs):
+            return self
+
+        def one(self):
+            return admission
+
+    class FakeSession:
+        def connection(self, **_kwargs):
+            return None
+
+        def execute(self, statement):
+            compiled = str(statement.compile(dialect=postgresql.dialect()))
+            executed.append(compiled)
+            if "clock_timestamp()" in compiled:
+                return SimpleNamespace(scalar_one=lambda: now)
+            return SimpleNamespace()
+
+        def scalar(self, statement):
+            executed.append(str(statement.compile(dialect=postgresql.dialect())))
+            return 0
+
+        def query(self, _model):
+            return FakeQuery()
+
+        def delete(self, row):
+            deleted_rows.append(row)
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service._reserve_report_creation(cast(Any, FakeSession()), "owner-1")
+
+    assert deleted_rows == []
+    delete_statements = [sql for sql in executed if sql.startswith("DELETE FROM")]
+    assert len(delete_statements) == 1
+    assert "report_creation_admissions" in delete_statements[0]
+    assert "FOR UPDATE SKIP LOCKED" in delete_statements[0]
 
 
 def test_runtime_backlog_uses_a_single_statement_and_stable_clock():

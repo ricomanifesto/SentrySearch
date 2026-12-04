@@ -590,3 +590,81 @@ def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
     finally:
         release.set()
         reader.close()
+
+
+def test_event_driven_slot_wakeup_avoids_polling_and_preserves_fifo(monkeypatch):
+    import statistics
+    import time
+    from src.storage.retained_content import RetainedContentReader
+
+    reader = RetainedContentReader(max_workers=1, timeout_seconds=2.0)
+    sleep_calls = 0
+    real_sleep = asyncio.sleep
+
+    async def counting_sleep(delay: float, *args: Any, **kwargs: Any) -> Any:
+        nonlocal sleep_calls
+        if delay == 0.005:
+            sleep_calls += 1
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", counting_sleep)
+
+    async def check():
+        latencies_ms: list[float] = []
+        for _ in range(15):
+            entered = Event()
+            release = Event()
+            wakeup_ts = 0.0
+
+            def load(key: str) -> str:
+                nonlocal wakeup_ts
+                if key == "holder":
+                    entered.set()
+                    release.wait(2.0)
+                    return key
+                wakeup_ts = time.perf_counter()
+                return key
+
+            holder = asyncio.create_task(reader.read_many(["holder"], load))
+            while not entered.is_set():
+                await real_sleep(0.0005)
+            waiter = asyncio.create_task(reader.read_many(["waiter"], load))
+            await real_sleep(0.001)
+            release_ts = time.perf_counter()
+            release.set()
+            await asyncio.gather(holder, waiter)
+            latencies_ms.append((wakeup_ts - release_ts) * 1000.0)
+
+        assert sleep_calls == 0
+        assert statistics.median(latencies_ms) < 2.0
+
+        # Strict FIFO across multiple queued waiters, even if the first waiter cancels.
+        entered = Event()
+        release = Event()
+        order: list[str] = []
+
+        def ordered_load(key: str) -> str:
+            order.append(key)
+            if key == "first":
+                entered.set()
+                release.wait(2.0)
+            return key
+
+        first = asyncio.create_task(reader.read_many(["first"], ordered_load))
+        while not entered.is_set():
+            await real_sleep(0.0005)
+        cancelled_waiter = asyncio.create_task(reader.read_many(["cancelled"], ordered_load))
+        second = asyncio.create_task(reader.read_many(["second"], ordered_load))
+        third = asyncio.create_task(reader.read_many(["third"], ordered_load))
+        await real_sleep(0.002)
+        cancelled_waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_waiter
+        release.set()
+        await asyncio.gather(first, second, third)
+        assert order == ["first", "second", "third"]
+
+    try:
+        asyncio.run(check())
+    finally:
+        reader.close()

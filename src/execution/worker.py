@@ -12,9 +12,14 @@ from pydantic import ValidationError
 from src.core.generation_failures import build_generation_failure
 from src.core.evidence_admissibility import ContentPolicyExclusion
 from src.core.report_content_policy import load_checked_report
-from src.domain.reports import ReportStatus
+from src.domain.reports import EvaluationStatus, GenerationErrorCode, ReportStatus
 from src.domain.report_access import ReportAccessScope
-from src.domain.execution import GenerationLease, GenerationLeaseLost
+from src.domain.execution import (
+    GenerationLease,
+    GenerationLeaseLost,
+    RuntimeRunState,
+    RuntimeWorkerErrorCode,
+)
 from src.execution.runtime_client import (
     RuntimeAccessDenied,
     RuntimeConflict,
@@ -218,7 +223,7 @@ class DurableGenerationWorker:
                 run.run_id,
                 run.lease_owner,
                 run.lease_version,
-                error_code="dependency_unavailable",
+                error_code=RuntimeWorkerErrorCode.DEPENDENCY_UNAVAILABLE.value,
                 error_summary="retained report content is unavailable",
             )
             return True
@@ -232,7 +237,7 @@ class DurableGenerationWorker:
             )
             if (
                 self.after_complete is not None
-                and report.get("evaluation_status") == "pending"
+                and report.get("evaluation_status") == EvaluationStatus.PENDING.value
                 and isinstance(report.get("user_id"), str)
             ):
                 self.after_complete(report_id, report["user_id"])
@@ -275,7 +280,7 @@ class DurableGenerationWorker:
                 error_code=runtime_error_code(error, failure),
                 error_summary="report generation failed",
             )
-            if runtime_result.state == "failed":
+            if runtime_result.state == RuntimeRunState.FAILED.value:
                 self.reports.mark_report_failed(
                     report_id,
                     error_code=str(failure["error_code"]),
@@ -299,7 +304,7 @@ class DurableGenerationWorker:
             run.run_id,
             run.lease_owner,
             run.lease_version,
-            error_code="invalid_input",
+            error_code=RuntimeWorkerErrorCode.INVALID_INPUT.value,
             error_summary=summary,
         )
 
@@ -308,9 +313,15 @@ def runtime_error_code(error: BaseException, failure: dict[str, Any]) -> str:
     """Map product-safe failure data onto the runtime retry taxonomy."""
 
     if isinstance(error, TimeoutError):
-        return "dependency_timeout"
-    if failure.get("error_code") in {"provider_rate_limited", "provider_unavailable"}:
-        return "dependency_unavailable"
-    if failure.get("error_code") != "unknown" and failure.get("retryable") is False:
-        return "invalid_result"
-    return "worker_error"
+        return RuntimeWorkerErrorCode.DEPENDENCY_TIMEOUT.value
+    if failure.get("error_code") in {
+        GenerationErrorCode.PROVIDER_RATE_LIMITED.value,
+        GenerationErrorCode.PROVIDER_UNAVAILABLE.value,
+    }:
+        return RuntimeWorkerErrorCode.DEPENDENCY_UNAVAILABLE.value
+    if (
+        failure.get("error_code") != GenerationErrorCode.UNKNOWN.value
+        and failure.get("retryable") is False
+    ):
+        return RuntimeWorkerErrorCode.INVALID_RESULT.value
+    return RuntimeWorkerErrorCode.WORKER_ERROR.value

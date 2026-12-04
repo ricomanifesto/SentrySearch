@@ -1,7 +1,8 @@
 """Local process lifetime, cached health, and bounded worker drain."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -17,7 +18,98 @@ from typing import Any
 from src.domain.execution import EVALUATION_LEASE_SECONDS
 
 logger = logging.getLogger(__name__)
-PHASES = {"starting", "maintenance", "generation", "evaluation", "idle", "stopped"}
+
+
+class WorkerPhase(StrEnum):
+    """Explicit lifecycle phases reported by the supervised worker child."""
+
+    STARTING = "starting"
+    MAINTENANCE = "maintenance"
+    GENERATION = "generation"
+    EVALUATION = "evaluation"
+    IDLE = "idle"
+    STOPPED = "stopped"
+
+
+class WorkerEventKind(StrEnum):
+    """Typed IPC events emitted by the supervised worker child."""
+
+    PHASE = "phase"
+    READY = "ready"
+    BACKLOG = "backlog"
+    ERROR = "error"
+    RECOVERED = "recovered"
+
+
+class WorkerReportedErrorCode(StrEnum):
+    """Bounded error codes permitted over the child-to-supervisor event pipe."""
+
+    RUNTIME_UNAVAILABLE = "runtime_unavailable"
+    RUNTIME_ACCESS_DENIED = "runtime_access_denied"
+    WORKER_ERROR = "worker_error"
+
+
+class SupervisorErrorCode(StrEnum):
+    """Supervisor-synthesized failure codes for protocol, exit, and deadline faults."""
+
+    WORKER_PROTOCOL_ERROR = "worker_protocol_error"
+    WORKER_EXITED = "worker_exited"
+    DRAIN_DEADLINE_EXCEEDED = "drain_deadline_exceeded"
+
+
+class WorkerHealthState(StrEnum):
+    """Explicit readiness/health state derived from the supervisor state machine."""
+
+    STARTING = "starting"
+    NOT_READY = "not_ready"
+    READY = "ready"
+    DRAINING = "draining"
+    DEGRADED = "degraded"
+    STOPPED = "stopped"
+
+
+ALLOWED_WORKER_PHASE_TRANSITIONS: dict[WorkerPhase, frozenset[WorkerPhase]] = {
+    WorkerPhase.STARTING: frozenset(WorkerPhase),
+    WorkerPhase.MAINTENANCE: frozenset(
+        {
+            WorkerPhase.MAINTENANCE,
+            WorkerPhase.GENERATION,
+            WorkerPhase.EVALUATION,
+            WorkerPhase.IDLE,
+            WorkerPhase.STOPPED,
+        }
+    ),
+    WorkerPhase.GENERATION: frozenset(
+        {
+            WorkerPhase.MAINTENANCE,
+            WorkerPhase.GENERATION,
+            WorkerPhase.EVALUATION,
+            WorkerPhase.IDLE,
+            WorkerPhase.STOPPED,
+        }
+    ),
+    WorkerPhase.EVALUATION: frozenset(
+        {
+            WorkerPhase.MAINTENANCE,
+            WorkerPhase.GENERATION,
+            WorkerPhase.EVALUATION,
+            WorkerPhase.IDLE,
+            WorkerPhase.STOPPED,
+        }
+    ),
+    WorkerPhase.IDLE: frozenset(
+        {
+            WorkerPhase.MAINTENANCE,
+            WorkerPhase.GENERATION,
+            WorkerPhase.EVALUATION,
+            WorkerPhase.IDLE,
+            WorkerPhase.STOPPED,
+        }
+    ),
+    WorkerPhase.STOPPED: frozenset({WorkerPhase.STOPPED}),
+}
+
+PHASES = {phase.value for phase in WorkerPhase}
 BACKLOG_FIELDS = {
     "pending_dispatches",
     "submitted_dispatches",
@@ -65,15 +157,124 @@ class WorkerSettings:
         if not 0 <= self.health_port <= 65535:
             raise ValueError("health port must be between 0 and 65535")
 
-    def budget(self, phase: str) -> float:
+    def budget(self, phase: WorkerPhase | str) -> float:
+        resolved = WorkerPhase(phase)
         return {
-            "starting": self.startup_seconds,
-            "maintenance": self.maintenance_seconds,
-            "generation": self.generation_seconds,
-            "evaluation": self.evaluation_seconds,
-            "idle": self.poll_seconds + self.startup_seconds,
-            "stopped": self.startup_seconds,
-        }[phase]
+            WorkerPhase.STARTING: self.startup_seconds,
+            WorkerPhase.MAINTENANCE: self.maintenance_seconds,
+            WorkerPhase.GENERATION: self.generation_seconds,
+            WorkerPhase.EVALUATION: self.evaluation_seconds,
+            WorkerPhase.IDLE: self.poll_seconds + self.startup_seconds,
+            WorkerPhase.STOPPED: self.startup_seconds,
+        }[resolved]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerLifecycleState:
+    """Pure, validated supervisor state machine for worker phase and readiness."""
+
+    phase: WorkerPhase
+    phase_at: float
+    alive: bool = False
+    worker_ready: bool = False
+    draining_at: float | None = None
+    error: str | None = None
+    backlog: dict[str, int] | None = None
+    backlog_at: float = 0.0
+
+    @classmethod
+    def initial(cls, *, now: float) -> "WorkerLifecycleState":
+        return cls(phase=WorkerPhase.STARTING, phase_at=now)
+
+    def set_alive(self, alive: bool) -> "WorkerLifecycleState":
+        return replace(self, alive=alive)
+
+    def request_drain(self, *, now: float) -> "WorkerLifecycleState":
+        if self.draining_at is not None:
+            return self
+        return replace(self, draining_at=now)
+
+    def record_failure(self, code: str) -> "WorkerLifecycleState":
+        return replace(self, error=code, worker_ready=False)
+
+    def apply_phase(
+        self,
+        next_phase: WorkerPhase | str,
+        *,
+        observed_at: float,
+    ) -> "WorkerLifecycleState":
+        try:
+            resolved = WorkerPhase(next_phase)
+        except ValueError as exc:
+            raise ValueError("unknown worker phase") from exc
+        if resolved not in ALLOWED_WORKER_PHASE_TRANSITIONS[self.phase]:
+            raise ValueError(
+                f"invalid worker phase transition from '{self.phase.value}' to '{resolved.value}'"
+            )
+        return replace(self, phase=resolved, phase_at=observed_at)
+
+    def apply_ready(self, ready: Any) -> "WorkerLifecycleState":
+        if type(ready) is not bool:
+            raise ValueError("invalid readiness value")
+        return replace(self, worker_ready=ready)
+
+    def apply_backlog(
+        self,
+        counts: Any,
+        *,
+        observed_at: float,
+    ) -> "WorkerLifecycleState":
+        if not isinstance(counts, dict) or not counts.keys() <= BACKLOG_FIELDS:
+            raise ValueError("invalid backlog fields")
+        if any(type(value) is not int or value < 0 for value in counts.values()):
+            raise ValueError("invalid backlog counts")
+        return replace(self, backlog=dict(counts), backlog_at=observed_at)
+
+    def apply_error(self, code: Any) -> "WorkerLifecycleState":
+        try:
+            resolved = WorkerReportedErrorCode(code)
+        except ValueError as exc:
+            raise ValueError("invalid worker error code") from exc
+        return replace(self, error=resolved.value, worker_ready=False)
+
+    def apply_recovered(self) -> "WorkerLifecycleState":
+        return replace(self, error=None)
+
+    def health_state(self, settings: WorkerSettings, *, now: float) -> WorkerHealthState:
+        if not self.alive or self.phase is WorkerPhase.STOPPED:
+            return WorkerHealthState.STOPPED
+        if self.error is not None:
+            return WorkerHealthState.DEGRADED
+        if self.draining_at is not None:
+            return WorkerHealthState.DRAINING
+        if self.phase is WorkerPhase.STARTING:
+            return WorkerHealthState.STARTING
+        elapsed = now - self.phase_at
+        if self.worker_ready and elapsed < settings.budget(self.phase):
+            return WorkerHealthState.READY
+        return WorkerHealthState.NOT_READY
+
+    def snapshot(self, settings: WorkerSettings, *, now: float) -> dict[str, Any]:
+        elapsed = now - self.phase_at
+        budget = settings.budget(self.phase)
+        health = self.health_state(settings, now=now)
+        return {
+            "alive": self.alive,
+            "ready": health is WorkerHealthState.READY,
+            "draining": self.draining_at is not None,
+            "drain_elapsed_seconds": (
+                now - self.draining_at if self.draining_at is not None else 0.0
+            ),
+            "phase": self.phase.value,
+            "phase_elapsed_seconds": elapsed,
+            "phase_budget_seconds": budget,
+            "error_code": self.error,
+            "backlog": (
+                {"counts": dict(self.backlog), "age_seconds": now - self.backlog_at}
+                if self.backlog is not None
+                else None
+            ),
+        }
 
 
 class WorkerStatus:
@@ -82,100 +283,59 @@ class WorkerStatus:
     def __init__(self, settings: WorkerSettings) -> None:
         self.settings = settings
         self._lock = threading.Lock()
-        self._phase = "starting"
-        self._phase_at = time.monotonic()
-        self._alive = False
-        self._ready = False
-        self._draining_at: float | None = None
-        self._error: str | None = None
-        self._backlog: dict[str, int] | None = None
-        self._backlog_at = 0.0
+        self._state = WorkerLifecycleState.initial(now=time.monotonic())
 
     def set_alive(self, alive: bool) -> None:
         with self._lock:
-            self._alive = alive
+            self._state = self._state.set_alive(alive)
 
     def drain(self) -> None:
         with self._lock:
-            if self._draining_at is None:
-                self._draining_at = time.monotonic()
+            self._state = self._state.request_drain(now=time.monotonic())
 
     def fail(self, code: str) -> None:
         with self._lock:
-            self._error = code
-            self._ready = False
+            self._state = self._state.record_failure(code)
 
     def observe(self, event: dict[str, Any]) -> None:
-        observed_at = event.get("at", time.monotonic())
+        if not isinstance(event, dict) or "event" not in event:
+            raise ValueError("unknown worker event")
+        now = time.monotonic()
+        observed_at = event.get("at", now)
         if (
             type(observed_at) not in {int, float}
             or not math.isfinite(observed_at)
-            or not 0 <= observed_at <= time.monotonic()
+            or not 0 <= observed_at <= now
         ):
             raise ValueError("invalid worker event timestamp")
+        try:
+            kind = WorkerEventKind(event["event"])
+        except ValueError as exc:
+            raise ValueError("unknown worker event") from exc
+
         with self._lock:
-            kind = event["event"]
-            if kind == "phase":
-                phase = event["phase"]
-                if phase not in PHASES:
+            if kind is WorkerEventKind.PHASE:
+                if "phase" not in event:
                     raise ValueError("unknown worker phase")
-                self._phase = phase
-                self._phase_at = observed_at
-            elif kind == "ready":
-                if type(event["value"]) is not bool:
+                self._state = self._state.apply_phase(event["phase"], observed_at=observed_at)
+            elif kind is WorkerEventKind.READY:
+                if "value" not in event:
                     raise ValueError("invalid readiness value")
-                self._ready = event["value"]
-            elif kind == "backlog":
-                counts = event["counts"]
-                if not isinstance(counts, dict) or not counts.keys() <= BACKLOG_FIELDS:
+                self._state = self._state.apply_ready(event["value"])
+            elif kind is WorkerEventKind.BACKLOG:
+                if "counts" not in event:
                     raise ValueError("invalid backlog fields")
-                if any(type(value) is not int or value < 0 for value in counts.values()):
-                    raise ValueError("invalid backlog counts")
-                self._backlog = dict(counts)
-                self._backlog_at = observed_at
-            elif kind == "error":
-                if event["code"] not in {
-                    "runtime_unavailable",
-                    "runtime_access_denied",
-                    "worker_error",
-                }:
+                self._state = self._state.apply_backlog(event["counts"], observed_at=observed_at)
+            elif kind is WorkerEventKind.ERROR:
+                if "code" not in event:
                     raise ValueError("invalid worker error code")
-                self._error = event["code"]
-                self._ready = False
-            elif kind == "recovered":
-                self._error = None
-            else:
-                raise ValueError("unknown worker event")
+                self._state = self._state.apply_error(event["code"])
+            elif kind is WorkerEventKind.RECOVERED:
+                self._state = self._state.apply_recovered()
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._phase_at
-            budget = self.settings.budget(self._phase)
-            return {
-                "alive": self._alive,
-                "ready": bool(
-                    self._alive
-                    and self._ready
-                    and self._error is None
-                    and self._draining_at is None
-                    and self._phase not in {"starting", "stopped"}
-                    and elapsed < budget
-                ),
-                "draining": self._draining_at is not None,
-                "drain_elapsed_seconds": (
-                    now - self._draining_at if self._draining_at is not None else 0.0
-                ),
-                "phase": self._phase,
-                "phase_elapsed_seconds": elapsed,
-                "phase_budget_seconds": budget,
-                "error_code": self._error,
-                "backlog": (
-                    {"counts": dict(self._backlog), "age_seconds": now - self._backlog_at}
-                    if self._backlog is not None
-                    else None
-                ),
-            }
+            return self._state.snapshot(self.settings, now=time.monotonic())
 
 
 def _run_child(
@@ -210,11 +370,16 @@ def _run_child(
 
     try:
         result = target(settings, stop, emit)
-        emit({"event": "phase", "phase": "stopped"})
+        emit({"event": WorkerEventKind.PHASE.value, "phase": WorkerPhase.STOPPED.value})
     except Exception:
         # The supervisor channel must not carry provider responses, SQL, URLs,
         # tokens, or report contents through exception messages.
-        emit({"event": "error", "code": "worker_error"})
+        emit(
+            {
+                "event": WorkerEventKind.ERROR.value,
+                "code": WorkerReportedErrorCode.WORKER_ERROR.value,
+            }
+        )
         result = 1
     finally:
         events.close()
@@ -311,7 +476,7 @@ class WorkerSupervisor:
                     except EOFError:
                         channel_open = False
                     except Exception:
-                        self.status.fail("worker_protocol_error")
+                        self.status.fail(SupervisorErrorCode.WORKER_PROTOCOL_ERROR.value)
                         break
                 elif not channel_open:
                     time.sleep(0.05)
@@ -323,7 +488,7 @@ class WorkerSupervisor:
                         except EOFError:
                             channel_open = False
                         except Exception:
-                            self.status.fail("worker_protocol_error")
+                            self.status.fail(SupervisorErrorCode.WORKER_PROTOCOL_ERROR.value)
                             break
                     result = (
                         0
@@ -331,14 +496,14 @@ class WorkerSupervisor:
                         else 1
                     )
                     if result and self.status.snapshot()["error_code"] is None:
-                        self.status.fail("worker_exited")
+                        self.status.fail(SupervisorErrorCode.WORKER_EXITED.value)
                     break
                 snapshot = self.status.snapshot()
                 if (
                     snapshot["draining"]
                     and snapshot["drain_elapsed_seconds"] >= self.settings.drain_seconds
                 ):
-                    self.status.fail("drain_deadline_exceeded")
+                    self.status.fail(SupervisorErrorCode.DRAIN_DEADLINE_EXCEEDED.value)
                     result = 124
                     break
                 if snapshot["phase_elapsed_seconds"] >= snapshot["phase_budget_seconds"]:

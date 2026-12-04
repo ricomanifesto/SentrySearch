@@ -293,3 +293,32 @@ def test_killed_supervisor_does_not_leave_an_executing_child():
 def test_signal_does_not_reenter_the_status_lock():
     with process_fixture("locked-signal", check_ready=False) as (process, _receipt):
         assert process.wait(timeout=4) == 0
+
+
+def test_status_rejects_invalid_phase_transitions_and_preserves_snapshot_schema():
+    status = WorkerStatus(WorkerSettings())
+    status.set_alive(True)
+    status.observe({"event": "phase", "phase": "maintenance"})
+    status.observe({"event": "ready", "value": True})
+    snapshot = status.snapshot()
+    assert set(snapshot) == {
+        "alive",
+        "ready",
+        "draining",
+        "drain_elapsed_seconds",
+        "phase",
+        "phase_elapsed_seconds",
+        "phase_budget_seconds",
+        "error_code",
+        "backlog",
+    }
+    assert snapshot["ready"] is True
+    assert snapshot["phase"] == "maintenance"
+
+    with pytest.raises(ValueError, match="transition"):
+        status.observe({"event": "phase", "phase": "starting"})
+
+    status.observe({"event": "phase", "phase": "stopped"})
+    assert status.snapshot()["ready"] is False
+    with pytest.raises(ValueError, match="transition"):
+        status.observe({"event": "phase", "phase": "generation"})

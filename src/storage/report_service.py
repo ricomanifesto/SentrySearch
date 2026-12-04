@@ -3,6 +3,8 @@ Report storage service combining PostgreSQL and S3 for SentrySearch
 """
 
 import logging
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Dict, Any, List, Optional, Sequence, cast
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -10,14 +12,25 @@ import json
 import uuid
 import math
 from urllib.parse import urlsplit
-from contextlib import nullcontext
 from psycopg.errors import LockNotAvailable
-from sqlalchemy import and_, asc, desc, func, or_, select
+from sqlalchemy import and_, asc, delete, desc, func, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from src.domain.execution import EVALUATION_LEASE_SECONDS, GenerationLease, GenerationLeaseLost
+from src.domain.execution import (
+    DispatchState,
+    EVALUATION_LEASE_SECONDS,
+    GenerationLease,
+    GenerationLeaseLost,
+    RuntimeDispatchSnapshot,
+    begin_runtime_attempt_transition,
+    reconcile_runtime_observation,
+    record_dispatch_check_error,
+    record_dispatch_failure,
+    submit_runtime_dispatch,
+    validate_generation_fence,
+)
 from src.domain.report_access import ReportAccessScope, require_report_owner
 from src.domain.report_admission import (
     ADMISSION_PRUNE_BATCH,
@@ -34,6 +47,7 @@ from src.domain.reports import (
     EvidenceAdmissibilityStatus,
     EvaluationStatus,
     GenerationErrorCode,
+    GenerationLifecycleState,
     GenerationStage,
     ReportAnalyticsRecord,
     ReportFilters,
@@ -41,14 +55,17 @@ from src.domain.reports import (
     ReportStatus,
     ReviewStatus,
     SortOrder,
-    READER_STATE_VERSION,
+    advance_generation_stage,
     coerce_evaluation_status,
+    complete_generation,
     derive_generation_route_scope,
     derive_reader_state,
     evaluation_conflict_count,
+    fail_generation,
     is_judgment_eligible,
     is_reuse_eligible,
 )
+from src.domain.state_machines import EvaluationLifecycleState
 from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
     assert_claim_attribution_consistent,
@@ -228,21 +245,153 @@ class ReportStorageService:
         model.reader_state_version = state.version
         return state.review_status
 
+    _PROFILE_ROW_SPECS: tuple[tuple[str, type[Any], tuple[str, ...], tuple[str, ...]], ...] = (
+        (
+            "profile_sources",
+            ReportSourceRow,
+            (
+                "source_id",
+                "position",
+                "url",
+                "domain",
+                "title",
+                "access_date",
+                "relevance_score",
+                "content_type",
+                "key_findings",
+                "snapshot_status",
+                "snapshot_sha256",
+                "snapshot_captured_at",
+                "snapshot_final_url",
+                "page_age",
+                "purpose",
+                "disposition",
+                "rule_id",
+                "reason",
+            ),
+            ("position", "source_id"),
+        ),
+        (
+            "profile_claims",
+            ReportClaimRow,
+            (
+                "claim_id",
+                "position",
+                "claim_class",
+                "claim_field",
+                "ordinal",
+                "value",
+                "evidence_role",
+                "source_ids",
+            ),
+            ("position", "claim_id"),
+        ),
+        (
+            "claim_support",
+            ReportClaimSupportRow,
+            (
+                "claim_id",
+                "position",
+                "source_id",
+                "excerpt",
+                "verified",
+                "anchor_ok",
+                "snapshot_sha256",
+            ),
+            ("claim_id", "position"),
+        ),
+        (
+            "indicator_observations",
+            ReportIndicatorObservationRow,
+            (
+                "position",
+                "claim_id",
+                "field",
+                "ordinal",
+                "value",
+                "disposition",
+                "rule_id",
+                "reason",
+            ),
+            ("position",),
+        ),
+        (
+            "source_observations",
+            ReportSourceObservationRow,
+            (
+                "position",
+                "source_id",
+                "title",
+                "url",
+                "domain",
+                "purpose",
+                "disposition",
+                "rule_id",
+                "reason",
+                "snapshot_status",
+                "snapshot_sha256",
+                "snapshot_captured_at",
+                "snapshot_final_url",
+                "page_age",
+            ),
+            ("position",),
+        ),
+        (
+            "findings",
+            ReportFindingRow,
+            ("position", "kind", "rule_id", "selector", "message"),
+            ("position",),
+        ),
+    )
+
     @staticmethod
-    def _write_profile_rows(report: Report, rows: ProfileRows) -> None:
-        """Replace the report's flat evidence rows; the caller holds the row lock."""
+    def _profile_collection_matches(
+        existing: Sequence[Any],
+        wanted: Sequence[Mapping[str, Any]],
+        fields: tuple[str, ...],
+        order_keys: tuple[str, ...],
+    ) -> bool:
+        if len(existing) != len(wanted):
+            return False
+        if not existing:
+            return True
+        current_sorted = sorted(
+            existing, key=lambda row: tuple(getattr(row, key, None) for key in order_keys)
+        )
+        wanted_sorted = sorted(wanted, key=lambda row: tuple(row.get(key) for key in order_keys))
+        for current_row, wanted_row in zip(current_sorted, wanted_sorted):
+            for field in fields:
+                current_val = getattr(current_row, field, None)
+                wanted_val = wanted_row.get(field)
+                if field == "source_ids":
+                    if list(current_val or []) != list(wanted_val or []):
+                        return False
+                elif current_val != wanted_val:
+                    return False
+        return True
+
+    @classmethod
+    def _write_profile_rows(cls, report: Report, rows: ProfileRows) -> bool:
+        """Replace only changed flat evidence collections; the caller holds the row lock."""
 
         model = cast(Any, report)
-        model.profile_sources = [ReportSourceRow(**row) for row in rows.sources]
-        model.profile_claims = [ReportClaimRow(**row) for row in rows.claims]
-        model.claim_support = [ReportClaimSupportRow(**row) for row in rows.claim_support]
-        model.indicator_observations = [
-            ReportIndicatorObservationRow(**row) for row in rows.indicator_observations
-        ]
-        model.source_observations = [
-            ReportSourceObservationRow(**row) for row in rows.source_observations
-        ]
-        model.findings = [ReportFindingRow(**row) for row in rows.findings]
+        wanted_by_attr: dict[str, Sequence[Mapping[str, Any]]] = {
+            "profile_sources": rows.sources,
+            "profile_claims": rows.claims,
+            "claim_support": rows.claim_support,
+            "indicator_observations": rows.indicator_observations,
+            "source_observations": rows.source_observations,
+            "findings": rows.findings,
+        }
+        changed = False
+        for attr_name, row_cls, fields, order_keys in cls._PROFILE_ROW_SPECS:
+            wanted = wanted_by_attr[attr_name]
+            existing = getattr(model, attr_name, None) or []
+            if cls._profile_collection_matches(existing, wanted, fields, order_keys):
+                continue
+            setattr(model, attr_name, [row_cls(**row) for row in wanted])
+            changed = True
+        return changed
 
     @staticmethod
     def _write_tags(report: Report, search_tags: Any) -> None:
@@ -458,11 +607,16 @@ class ReportStorageService:
         return desc(sort_column).nulls_last()
 
     @staticmethod
-    def _report_filter_expressions(filters: ReportFilters) -> tuple:
+    def _report_filter_expressions(
+        filters: ReportFilters,
+        *,
+        include_content_policy: bool = True,
+        include_user_id: bool = True,
+    ) -> tuple:
         """Build the shared SQL predicates used by list and count queries."""
 
         expressions = []
-        if filters.user_id:
+        if include_user_id and filters.user_id:
             expressions.append(Report.user_id == filters.user_id)
         if filters.category:
             expressions.append(Report.category == filters.category)
@@ -532,8 +686,9 @@ class ReportStorageService:
         if filters.eligible_for_handoff:
             # Stored at write time by the domain rules; never re-encoded here.
             expressions.append(Report.eligible_for_handoff.is_(True))
-        # The stored content-policy decision replaces per-read object downloads.
-        expressions.append(ReportStorageService._content_policy_allows())
+        if include_content_policy:
+            # The stored content-policy decision replaces per-read object downloads.
+            expressions.append(ReportStorageService._content_policy_allows())
         if filters.created_after:
             expressions.append(Report.created_at >= filters.created_after)
         return tuple(expressions)
@@ -754,11 +909,8 @@ class ReportStorageService:
             summary["review_updates"] += 1
 
         rows = profile_rows(report.threat_data, report.web_sources, report.evidence_admissibility)
-        if len(report.profile_claims or []) != len(rows.claims) or len(
-            report.findings or []
-        ) != len(rows.findings):
+        if self._write_profile_rows(report, rows):
             summary["profile_row_updates"] += 1
-        self._write_profile_rows(report, rows)
         self._write_tags(report, report.search_tags)
 
     def reconcile_reader_state(
@@ -1049,10 +1201,14 @@ class ReportStorageService:
             raise ReportAdmissionLimitError(
                 retry_after=math.ceil(recent[0] + REPORT_CREATION_WINDOW_SECONDS - now.timestamp())
             )
-        active = (
-            session.query(Report)
-            .filter(Report.user_id == user_id, Report.status == ReportStatus.GENERATING.value)
-            .count()
+        active = int(
+            session.scalar(
+                select(func.count(Report.id)).where(
+                    Report.user_id == user_id,
+                    Report.status == ReportStatus.GENERATING.value,
+                )
+            )
+            or 0
         )
         if active >= MAX_GENERATING_REPORTS_PER_USER:
             raise ReportAdmissionLimitError(retry_after=60)
@@ -1060,9 +1216,9 @@ class ReportStorageService:
         admission.updated_at = now
         # Bound storage cleanup work. Skip locked rows so cleanup cannot form a
         # cycle with another user's reservation. No report row is locked here.
-        expired = (
-            session.query(ReportCreationAdmission)
-            .filter(
+        expired_users = (
+            select(ReportCreationAdmission.user_id)
+            .where(
                 ReportCreationAdmission.user_id != user_id,
                 ReportCreationAdmission.updated_at
                 < now - timedelta(seconds=REPORT_CREATION_WINDOW_SECONDS),
@@ -1070,10 +1226,12 @@ class ReportStorageService:
             .order_by(ReportCreationAdmission.updated_at)
             .limit(ADMISSION_PRUNE_BATCH)
             .with_for_update(skip_locked=True)
-            .all()
         )
-        for row in expired:
-            session.delete(row)
+        session.execute(
+            delete(ReportCreationAdmission).where(
+                ReportCreationAdmission.user_id.in_(expired_users)
+            )
+        )
 
     def create_pending_report(
         self,
@@ -1096,14 +1254,15 @@ class ReportStorageService:
             )
             with self.db_manager.get_session() as session:
                 self._reserve_report_creation(session, user_id)
+                initial_lifecycle = GenerationLifecycleState.initial()
                 report = Report(
                     id=report_id,
                     tool_name=tool_name,
                     category=category,
                     threat_type=threat_type,
                     classification_status=classification_status.value,
-                    status=ReportStatus.GENERATING.value,
-                    generation_stage=GenerationStage.QUEUED.value,
+                    status=initial_lifecycle.status.value,
+                    generation_stage=initial_lifecycle.stage.value,
                     review_status=ReviewStatus.GENERATING.value,
                     user_id=user_id,
                     version="1.0",
@@ -1241,8 +1400,15 @@ class ReportStorageService:
                 report.search_tags = report_data.get("search_tags", report.search_tags or [])
                 if user_id and not report.user_id:
                     report.user_id = user_id
-                report.status = ReportStatus.COMPLETED.value
-                report.generation_stage = GenerationStage.COMPLETED.value
+                completed_lifecycle = complete_generation(
+                    GenerationLifecycleState.from_persisted(
+                        status=getattr(report, "status", None),
+                        stage=getattr(report, "generation_stage", None),
+                        failure_stage=getattr(report, "generation_failure_stage", None),
+                    )
+                )
+                report.status = completed_lifecycle.status.value
+                report.generation_stage = completed_lifecycle.stage.value
                 report.generation_failure_stage = None
                 report.generation_error_code = None
                 report.generation_retryable = None
@@ -1293,51 +1459,69 @@ class ReportStorageService:
             .first()
         )
 
+    @staticmethod
+    def _apply_dispatch_snapshot(dispatch: Any, snapshot: RuntimeDispatchSnapshot) -> None:
+        dispatch.state = snapshot.state.value
+        dispatch.runtime_run_id = (
+            uuid.UUID(snapshot.runtime_run_id) if snapshot.runtime_run_id is not None else None
+        )
+        dispatch.lease_version = snapshot.lease_version
+        dispatch.lease_owner = snapshot.lease_owner
+        dispatch.dispatch_attempts = snapshot.dispatch_attempts
+        dispatch.last_error_code = snapshot.last_error_code
+
+    @staticmethod
+    def _apply_evaluation_state(report: Any, state: EvaluationLifecycleState) -> None:
+        report.evaluation_status = state.evaluation_status.value
+        report.evaluation_error_code = state.evaluation_error_code
+        report.evaluation_attempts = state.evaluation_attempts
+        report.evaluation_recoveries = state.evaluation_recoveries
+        report.evaluation_lease_id = (
+            uuid.UUID(state.evaluation_lease_id) if state.evaluation_lease_id is not None else None
+        )
+        report.evaluation_lease_expires_at = state.evaluation_lease_expires_at
+        report.evaluated_at = state.evaluated_at
+
     def _generation_report(
         self, session: Session, report_id: str, lease: GenerationLease | None
     ) -> Any:
         # All product writers lock the report before the dispatch record. No
         # provider call or object upload runs while these locks are held.
         report = self._locked_report(session, report_id)
-        if report is None or report.status != ReportStatus.GENERATING.value:
+        if report is None:
             raise GenerationLeaseLost("report is no longer generating")
         dispatch = self._locked_dispatch(session, report_id)
-        if dispatch is None:
-            # TODO(sentryruntime-cutover): Require a runtime intent and lease after
-            # the deployed canary and rollback gates pass. Do not add new
-            # unfenced generation paths.
-            if lease is not None:
-                raise GenerationLeaseLost("report has no runtime intent")
-        elif (
-            lease is None
-            or str(dispatch.runtime_run_id) != lease.run_id
-            or dispatch.lease_version != lease.version
-            or dispatch.lease_owner != lease.owner
-            or dispatch.state != "submitted"
-        ):
-            raise GenerationLeaseLost("generation attempt no longer owns the report")
+        # TODO(sentryruntime-cutover): Require a runtime intent and lease after
+        # the deployed canary and rollback gates pass. Do not add new
+        # unfenced generation paths.
+        validate_generation_fence(
+            report_status=report.status,
+            dispatch=(
+                RuntimeDispatchSnapshot.from_persisted(dispatch) if dispatch is not None else None
+            ),
+            lease=lease,
+        )
         return report
 
     def begin_runtime_attempt(self, report_id: str, lease: GenerationLease) -> bool:
         """Register the product-side fence before doing any generation work."""
         with self.db_manager.get_session() as session:
             report = self._locked_report(session, report_id)
-            if report is None or report.status != ReportStatus.GENERATING.value:
+            if report is None:
                 return False
             dispatch = self._locked_dispatch(session, report_id)
-            if dispatch is None or dispatch.state not in {"pending", "submitted"}:
-                raise GenerationLeaseLost("report has no active runtime intent")
-            if dispatch.runtime_run_id is not None and str(dispatch.runtime_run_id) != lease.run_id:
-                raise GenerationLeaseLost("runtime run does not match the report intent")
-            version = int(dispatch.lease_version or 0)
-            if lease.version < version or (
-                lease.version == version and lease.owner != dispatch.lease_owner
-            ):
-                raise GenerationLeaseLost("generation attempt was superseded")
-            dispatch.runtime_run_id = uuid.UUID(lease.run_id)
-            dispatch.lease_version = lease.version
-            dispatch.lease_owner = lease.owner
-            dispatch.state = "submitted"
+            next_dispatch = begin_runtime_attempt_transition(
+                report_status=report.status,
+                dispatch=(
+                    RuntimeDispatchSnapshot.from_persisted(dispatch)
+                    if dispatch is not None
+                    else None
+                ),
+                lease=lease,
+            )
+            if next_dispatch is None:
+                return False
+            self._apply_dispatch_snapshot(dispatch, next_dispatch)
             session.commit()
             return True
 
@@ -1347,7 +1531,7 @@ class ReportStorageService:
         with self.db_manager.get_session() as session:
             dispatches = (
                 session.query(ReportRuntimeDispatch)
-                .filter(ReportRuntimeDispatch.state == "pending")
+                .filter(ReportRuntimeDispatch.state == DispatchState.PENDING.value)
                 .order_by(ReportRuntimeDispatch.created_at.asc())
                 .limit(limit)
                 .all()
@@ -1370,17 +1554,11 @@ class ReportStorageService:
             )
             if dispatch is None:
                 return False
-            if (
-                dispatch.runtime_run_id is not None
-                and str(dispatch.runtime_run_id) != runtime_run_id
-            ):
-                raise ValueError("runtime run does not match the report intent")
-            dispatch.runtime_run_id = uuid.UUID(runtime_run_id)
-            if dispatch.state == "pending":
-                dispatch.state = "submitted"
-            dispatch.dispatch_attempts = int(dispatch.dispatch_attempts or 0) + 1
-            if dispatch.state == "submitted":
-                dispatch.last_error_code = None
+            next_dispatch = submit_runtime_dispatch(
+                RuntimeDispatchSnapshot.from_persisted(dispatch),
+                runtime_run_id,
+            )
+            self._apply_dispatch_snapshot(dispatch, next_dispatch)
             session.commit()
             return True
 
@@ -1394,10 +1572,15 @@ class ReportStorageService:
                 .with_for_update()
                 .first()
             )
-            if dispatch is None or dispatch.state != "pending":
+            if dispatch is None:
                 return False
-            dispatch.dispatch_attempts = int(dispatch.dispatch_attempts or 0) + 1
-            dispatch.last_error_code = error_code[:50]
+            next_dispatch = record_dispatch_failure(
+                RuntimeDispatchSnapshot.from_persisted(dispatch),
+                error_code,
+            )
+            if next_dispatch is None:
+                return False
+            self._apply_dispatch_snapshot(dispatch, next_dispatch)
             session.commit()
             return True
 
@@ -1406,7 +1589,7 @@ class ReportStorageService:
             rows = (
                 session.query(ReportRuntimeDispatch)
                 .filter(
-                    ReportRuntimeDispatch.state == "submitted",
+                    ReportRuntimeDispatch.state == DispatchState.SUBMITTED.value,
                     ReportRuntimeDispatch.runtime_run_id.is_not(None),
                 )
                 .order_by(
@@ -1435,10 +1618,10 @@ class ReportStorageService:
             Report.evaluation_lease_expires_at <= func.statement_timestamp(),
         )
         statement = select(
-            dispatches.where(ReportRuntimeDispatch.state == "pending")
+            dispatches.where(ReportRuntimeDispatch.state == DispatchState.PENDING.value)
             .scalar_subquery()
             .label("pending_dispatches"),
-            dispatches.where(ReportRuntimeDispatch.state == "submitted")
+            dispatches.where(ReportRuntimeDispatch.state == DispatchState.SUBMITTED.value)
             .scalar_subquery()
             .label("submitted_dispatches"),
             evaluations.where(ready).scalar_subquery().label("ready_evaluations"),
@@ -1470,56 +1653,57 @@ class ReportStorageService:
     def record_runtime_check_error(self, report_id: str, code: str) -> None:
         with self.db_manager.get_session() as session:
             dispatch = self._locked_dispatch(session, report_id)
-            if dispatch is not None and dispatch.state == "submitted":
-                dispatch.last_error_code = code[:50]
+            if dispatch is None:
+                return
+            next_dispatch = record_dispatch_check_error(
+                RuntimeDispatchSnapshot.from_persisted(dispatch),
+                code,
+            )
+            if next_dispatch is not None:
+                self._apply_dispatch_snapshot(dispatch, next_dispatch)
                 dispatch.updated_at = func.clock_timestamp()
 
     def apply_runtime_observation(
         self, report_id: str, run_id: str, *, state: str, lease_version: int, error_code: str | None
     ) -> bool:
         """Reconcile a terminal run without inventing or downgrading artifacts."""
-        if state not in {"queued", "running", "retry_wait", "succeeded", "failed"}:
-            raise ValueError("unknown runtime state")
         with self.db_manager.get_session() as session:
             report = self._locked_report(session, report_id)
             dispatch = self._locked_dispatch(session, report_id)
-            if (
-                report is None
-                or dispatch is None
-                or dispatch.state != "submitted"
-                or str(dispatch.runtime_run_id) != run_id
-            ):
-                return False
-            dispatch.updated_at = func.clock_timestamp()
-            if lease_version < int(dispatch.lease_version or 0):
-                dispatch.last_error_code = "stale_runtime_observation"
-                return False
-            dispatch.last_error_code = None
-            if state not in {"succeeded", "failed"}:
-                return False
-            dispatch.state = state
-            dispatch.lease_version = lease_version
-            if report.status == ReportStatus.GENERATING.value:
-                report.status = ReportStatus.FAILED.value
-                report.generation_failure_stage = report.generation_stage
-                report.generation_stage = GenerationStage.FAILED.value
-                report.generation_retryable = False
-                report.generation_error_code = (
-                    GenerationErrorCode.PERSISTENCE_FAILED
-                    if state == "succeeded"
-                    else GenerationErrorCode.UNKNOWN
-                ).value
-                report.generation_failure = {
-                    "error_code": report.generation_error_code,
-                    "retryable": False,
-                    "runtime_state": state,
-                    "runtime_error_code": error_code,
-                }
-                if state == "succeeded":
-                    dispatch.last_error_code = "runtime_result_missing"
+            outcome = reconcile_runtime_observation(
+                report_status=getattr(report, "status", None) if report is not None else None,
+                report_stage=(
+                    getattr(report, "generation_stage", None) if report is not None else None
+                ),
+                dispatch=(
+                    RuntimeDispatchSnapshot.from_persisted(dispatch)
+                    if dispatch is not None
+                    else None
+                ),
+                run_id=run_id,
+                observed_state=state,
+                lease_version=lease_version,
+                error_code=error_code,
+            )
+            if outcome.touch_updated_at and dispatch is not None:
+                dispatch.updated_at = func.clock_timestamp()
+            if outcome.dispatch is not None and dispatch is not None:
+                self._apply_dispatch_snapshot(dispatch, outcome.dispatch)
+            if outcome.report_failure is not None and report is not None:
+                failure_state = outcome.report_failure
+                report.status = failure_state.lifecycle.status.value
+                report.generation_failure_stage = (
+                    failure_state.lifecycle.failure_stage.value
+                    if failure_state.lifecycle.failure_stage is not None
+                    else None
+                )
+                report.generation_stage = failure_state.lifecycle.stage.value
+                report.generation_retryable = failure_state.retryable
+                report.generation_error_code = failure_state.error_code.value
+                report.generation_failure = failure_state.failure_payload
                 self._refresh_review_status(report)
-            elif report.status == ReportStatus.COMPLETED.value and state == "failed":
-                dispatch.last_error_code = "runtime_failed_after_publication"
+            if not outcome.applied:
+                return False
             session.commit()
             return True
 
@@ -1533,24 +1717,18 @@ class ReportStorageService:
                 .with_for_update()
                 .first()
             )
-            if report is None or report.status != ReportStatus.COMPLETED.value:
+            if report is None:
                 return False
-            if (
-                report.evaluation_status == EvaluationStatus.PENDING.value
-                and report.evaluation_lease_id is not None
-            ):
-                now = session.scalar(select(func.clock_timestamp()))
-                if (
-                    report.evaluation_lease_expires_at is not None
-                    and report.evaluation_lease_expires_at > now
-                ):
-                    return False
-            report.evaluation_status = EvaluationStatus.PENDING.value
-            report.evaluation_error_code = None
-            report.evaluation_attempts = int(report.evaluation_attempts or 0) + 1
-            report.evaluation_lease_id = None
-            report.evaluation_lease_expires_at = None
-            report.evaluation_recoveries = 0
+            current_state = EvaluationLifecycleState.from_persisted(report)
+            now = (
+                session.scalar(select(func.clock_timestamp()))
+                if current_state.needs_clock_for_begin()
+                else None
+            )
+            transition = current_state.begin(now=now)
+            if not transition.applied:
+                return False
+            self._apply_evaluation_state(report, transition.state)
             self._refresh_review_status(report)
             session.commit()
             return True
@@ -1585,49 +1763,34 @@ class ReportStorageService:
             raise ValueError("evaluation lease must be between 1 and 3600 seconds")
         with self.db_manager.get_session() as session:
             report = self._locked_report(session, report_id)
+            if report is None or report.user_id != user_id:
+                return None
+            current_state = EvaluationLifecycleState.from_persisted(report)
             if (
-                report is None
-                or report.user_id != user_id
-                or report.status != ReportStatus.COMPLETED.value
-                or report.evaluation_status != EvaluationStatus.PENDING.value
+                current_state.report_status is not ReportStatus.COMPLETED
+                or current_state.evaluation_status is not EvaluationStatus.PENDING
             ):
                 return None
             now = session.scalar(select(func.clock_timestamp()))
-            if report.evaluation_lease_id is not None:
-                if (
-                    report.evaluation_lease_expires_at is not None
-                    and report.evaluation_lease_expires_at > now
-                ):
-                    return None
-                if int(report.evaluation_recoveries or 0) >= 2:
-                    report.evaluation_status = EvaluationStatus.FAILED.value
-                    report.evaluation_error_code = "evaluation_recovery_exhausted"
-                    report.evaluated_at = now
-                    report.evaluation_lease_id = None
-                    report.evaluation_lease_expires_at = None
-                    self._refresh_review_status(report)
-                    return None
-                report.evaluation_recoveries = int(report.evaluation_recoveries or 0) + 1
-                report.evaluation_attempts = int(report.evaluation_attempts or 0) + 1
-            else:
-                report.evaluation_attempts = max(1, int(report.evaluation_attempts or 0))
-            token = uuid.uuid4()
-            report.evaluation_lease_id = token
-            report.evaluation_lease_expires_at = now + timedelta(seconds=lease_seconds)
-            report.evaluation_error_code = None
+            if now is None:
+                return None
+            transition = current_state.claim(
+                now=now,
+                lease_token=str(uuid.uuid4()),
+                lease_seconds=lease_seconds,
+            )
+            if not transition.mutated:
+                return None
+            self._apply_evaluation_state(report, transition.state)
             self._refresh_review_status(report)
             session.commit()
-            return str(token)
+            return transition.lease_token
 
     def _evaluation_report(self, session: Session, report_id: str, token: str) -> Any:
         report = self._locked_report(session, report_id)
-        if (
-            report is None
-            or report.status != ReportStatus.COMPLETED.value
-            or report.evaluation_status != EvaluationStatus.PENDING.value
-            or report.evaluation_lease_id is None
-            or str(report.evaluation_lease_id) != token
-        ):
+        if report is None:
+            return None
+        if not EvaluationLifecycleState.from_persisted(report).matches_lease(token):
             return None
         return report
 
@@ -1656,14 +1819,13 @@ class ReportStorageService:
             report = self._evaluation_report(session, report_id, evaluation_lease)
             if report is None:
                 return False
+            next_state = EvaluationLifecycleState.from_persisted(report).complete_leased(
+                now=datetime.now(timezone.utc),
+            )
             report.quality_assessment = quality_assessment
             report.quality_score = quality_assessment.get("overall_score")
             report.evaluation_route = evaluation_route
-            report.evaluation_status = EvaluationStatus.COMPLETED.value
-            report.evaluation_error_code = None
-            report.evaluated_at = datetime.now(timezone.utc)
-            report.evaluation_lease_id = None
-            report.evaluation_lease_expires_at = None
+            self._apply_evaluation_state(report, next_state)
             report.threat_data = threat_data
             report.markdown_s3_key = markdown_s3_key
             self._refresh_review_status(report)
@@ -1690,11 +1852,11 @@ class ReportStorageService:
             report = self._evaluation_report(session, report_id, evaluation_lease)
             if report is None:
                 return False
-            report.evaluation_status = EvaluationStatus.FAILED.value
-            report.evaluation_error_code = error_code
-            report.evaluated_at = datetime.now(timezone.utc)
-            report.evaluation_lease_id = None
-            report.evaluation_lease_expires_at = None
+            next_state = EvaluationLifecycleState.from_persisted(report).fail_leased(
+                error_code=error_code,
+                now=datetime.now(timezone.utc),
+            )
+            self._apply_evaluation_state(report, next_state)
             if quality_assessment is not None:
                 report.quality_assessment = quality_assessment
             if evaluation_route is not None:
@@ -1710,13 +1872,30 @@ class ReportStorageService:
         *,
         generation_lease: GenerationLease | None = None,
     ) -> bool:
-        """Persist an observable background-generation stage without changing status."""
+        """Persist an observable background-generation stage without regressing it."""
 
         try:
             normalized_stage = GenerationStage(stage)
             with self.db_manager.get_session() as session:
                 report = self._generation_report(session, report_id, generation_lease)
-                report.generation_stage = normalized_stage.value
+                current_lifecycle = GenerationLifecycleState.from_persisted(
+                    status=getattr(report, "status", None),
+                    stage=getattr(report, "generation_stage", None),
+                    failure_stage=getattr(report, "generation_failure_stage", None),
+                )
+                transition = advance_generation_stage(current_lifecycle, normalized_stage)
+                if not transition.applied:
+                    logger.warning(
+                        "Ignored invalid generation stage transition for report %s: %s -> %s (%s)",
+                        report_id,
+                        current_lifecycle.stage.value,
+                        normalized_stage.value,
+                        transition.reason,
+                    )
+                    return False
+                if not transition.changed:
+                    return True
+                report.generation_stage = transition.state.stage.value
                 self._refresh_review_status(report)
                 session.commit()
                 logger.info("Report %s generation stage: %s", report_id, normalized_stage.value)
@@ -1745,13 +1924,20 @@ class ReportStorageService:
         try:
             with self.db_manager.get_session() as session:
                 report = self._generation_report(session, report_id, generation_lease)
-                if report.generation_stage not in {
-                    GenerationStage.FAILED.value,
-                    GenerationStage.COMPLETED.value,
-                }:
-                    report.generation_failure_stage = report.generation_stage
-                report.status = ReportStatus.FAILED.value
-                report.generation_stage = GenerationStage.FAILED.value
+                failed_lifecycle = fail_generation(
+                    GenerationLifecycleState.from_persisted(
+                        status=getattr(report, "status", None),
+                        stage=getattr(report, "generation_stage", None),
+                        failure_stage=getattr(report, "generation_failure_stage", None),
+                    )
+                )
+                report.generation_failure_stage = (
+                    failed_lifecycle.failure_stage.value
+                    if failed_lifecycle.failure_stage is not None
+                    else None
+                )
+                report.status = failed_lifecycle.status.value
+                report.generation_stage = failed_lifecycle.stage.value
                 report.generation_error_code = GenerationErrorCode(error_code).value
                 report.generation_retryable = retryable
                 report.generation_failure = failure
@@ -2068,7 +2254,7 @@ class ReportStorageService:
         return self.db_manager.test_connection()
 
     def count_reports(self, **filters) -> int:
-        """Count total reports with optional filters"""
+        """Count total reports with optional filters using a lean count(id) query."""
         try:
             report_filters = self._coerce_report_filters(
                 category=filters.get("category"),
@@ -2085,12 +2271,78 @@ class ReportStorageService:
                 created_after=filters.get("created_after"),
                 user_id=filters.get("user_id"),
             )
+            statement = select(func.count(Report.id)).where(
+                *self._report_filter_expressions(report_filters)
+            )
             with self.db_manager.get_session() as session:
-                query = session.query(Report)
-                query = query.filter(*self._report_filter_expressions(report_filters))
-                return query.count()
+                return int(session.scalar(statement) or 0)
         except Exception as e:
             logger.error(f"Error counting reports: {e}")
+            raise
+
+    def count_report_windows(
+        self,
+        *,
+        user_id: str | None = None,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+    ) -> dict[str, int]:
+        """Compute multiple filtered report counts in a single SQL roundtrip."""
+        if not windows:
+            return {}
+        try:
+            normalized: dict[str, ReportFilters] = {}
+            for label, spec in windows.items():
+                if isinstance(spec, ReportFilters):
+                    wf = (
+                        replace(spec, user_id=user_id)
+                        if user_id is not None and spec.user_id is None
+                        else spec
+                    )
+                else:
+                    wf = self._coerce_report_filters(
+                        category=spec.get("category"),
+                        threat_type=spec.get("threat_type"),
+                        threat_types=spec.get("threat_types"),
+                        min_quality_score=spec.get("min_quality_score"),
+                        search_query=spec.get("search_query"),
+                        tags=spec.get("tags"),
+                        statuses=spec.get("statuses"),
+                        review_statuses=spec.get("review_statuses"),
+                        analyst_dispositions=spec.get("analyst_dispositions"),
+                        requires_action=bool(spec.get("requires_action", False)),
+                        eligible_for_handoff=bool(spec.get("eligible_for_handoff", False)),
+                        created_after=spec.get("created_after"),
+                        user_id=spec.get("user_id", user_id),
+                    )
+                normalized[label] = wf
+
+            where_clauses: list[Any] = [self._content_policy_allows()]
+            hoist_user = user_id is not None and all(
+                wf.user_id == user_id for wf in normalized.values()
+            )
+            if hoist_user:
+                where_clauses.append(Report.user_id == user_id)
+
+            columns = []
+            for label, wf in normalized.items():
+                predicates = self._report_filter_expressions(
+                    wf,
+                    include_content_policy=False,
+                    include_user_id=not hoist_user,
+                )
+                if predicates:
+                    condition = and_(*predicates) if len(predicates) > 1 else predicates[0]
+                    expr = func.count(Report.id).filter(condition).label(label)
+                else:
+                    expr = func.count(Report.id).label(label)
+                columns.append(expr)
+
+            statement = select(*columns).select_from(Report).where(*where_clauses)
+            with self.db_manager.get_session() as session:
+                row = session.execute(statement).mappings().one()
+                return {label: int(row[label] or 0) for label in normalized}
+        except Exception as e:
+            logger.error(f"Error counting report windows: {e}")
             raise
 
     def list_analytics_records(
@@ -2255,36 +2507,32 @@ class ReportStorageService:
             raise
 
     def get_quality_score_distribution(self, user_id: Optional[str] = None) -> Dict[str, Any]:
-        """Get quality score statistics and distribution"""
+        """Get quality score statistics and distribution in a single SQL query."""
         try:
             with self.db_manager.get_session() as session:
-                from sqlalchemy import func
-
                 quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
                 if user_id:
                     quality_filter.append(Report.user_id == user_id)
 
-                # Get average quality score
-                avg_quality = (
-                    session.query(func.avg(Report.quality_score)).filter(*quality_filter).scalar()
-                )
-
                 # One aggregate row: width_bucket assigns 0-5 scores to five
                 # unit buckets; 5.00 falls in the overflow bucket and joins 4-5.
                 bucket = func.width_bucket(Report.quality_score, 0, 5, 5)
-                counts = (
-                    session.query(
-                        func.count().filter(bucket == 1),
-                        func.count().filter(bucket == 2),
-                        func.count().filter(bucket == 3),
-                        func.count().filter(bucket == 4),
-                        func.count().filter(bucket.in_([5, 6])),
-                        func.count(),
-                    )
-                    .filter(*quality_filter)
-                    .all()
-                )
-                values = [int(value or 0) for value in counts[0]] if counts else [0] * 6
+                statement = select(
+                    func.avg(Report.quality_score).label("average"),
+                    func.count().filter(bucket == 1).label("b0"),
+                    func.count().filter(bucket == 2).label("b1"),
+                    func.count().filter(bucket == 3).label("b2"),
+                    func.count().filter(bucket == 4).label("b3"),
+                    func.count().filter(bucket.in_([5, 6])).label("b4"),
+                    func.count().label("total"),
+                ).where(*quality_filter)
+                row = session.execute(statement).one_or_none()
+                if row is None:
+                    avg_quality = None
+                    values = [0] * 6
+                else:
+                    avg_quality = row[0]
+                    values = [int(value or 0) for value in row[1:7]]
                 buckets = {
                     "0.0-1.0": values[0],
                     "1.0-2.0": values[1],
