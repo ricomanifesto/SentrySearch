@@ -107,7 +107,7 @@ def test_report_id_operations_include_the_requested_owner_in_the_query(operation
 
 @pytest.mark.parametrize(
     "operation",
-    ["get_report", "append_report_disposition", "retry_report_evaluation", "delete_report"],
+    ["get_report", "append_report_disposition", "retry_report_evaluation"],
 )
 def test_http_report_id_reads_pass_the_verified_owner(monkeypatch, operation):
     reports = Mock()
@@ -130,17 +130,29 @@ def test_http_report_id_reads_pass_the_verified_owner(monkeypatch, operation):
 
 def test_http_delete_passes_owner_into_the_mutating_operation(monkeypatch):
     reports = Mock()
-    reports.get_report.return_value = {"user_id": "owner"}
     reports.delete_report.return_value = True
     monkeypatch.setattr(api, "report_service", reports)
     user = AuthenticatedUser("owner", "owner@example.com")
     asyncio.run(api.delete_report("report-id", user))
+    reports.get_report.assert_not_called()
+    reports.delete_report.assert_called_once_with("report-id", owner_user_id="owner")
+
+
+def test_http_delete_returns_404_for_missing_or_unowned_report_without_preread(monkeypatch):
+    reports = Mock()
+    reports.delete_report.return_value = False
+    monkeypatch.setattr(api, "report_service", reports)
+    user = AuthenticatedUser("owner", "owner@example.com")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.delete_report("report-id", user))
+    assert error.value.status_code == 404
+    assert error.value.detail == "Report not found"
+    reports.get_report.assert_not_called()
     reports.delete_report.assert_called_once_with("report-id", owner_user_id="owner")
 
 
 def test_http_delete_returns_a_stable_error_when_cleanup_cannot_complete(monkeypatch):
     reports = Mock()
-    reports.get_report.return_value = {"user_id": "owner"}
     reports.delete_report.side_effect = RuntimeError("synthetic cleanup interruption")
     monkeypatch.setattr(api, "report_service", reports)
     user = AuthenticatedUser("owner", "owner@example.com")
@@ -148,13 +160,13 @@ def test_http_delete_returns_a_stable_error_when_cleanup_cannot_complete(monkeyp
         asyncio.run(api.delete_report("report-id", user))
     assert error.value.status_code == 500
     assert error.value.detail == "Failed to delete report"
+    reports.get_report.assert_not_called()
 
 
 def test_http_delete_runs_blocking_cleanup_outside_the_event_loop(monkeypatch):
     calling_thread = threading.get_ident()
     cleanup_threads = []
     reports = Mock()
-    reports.get_report.return_value = {"user_id": "owner"}
 
     def delete(*_args, **_kwargs):
         cleanup_threads.append(threading.get_ident())
@@ -163,4 +175,5 @@ def test_http_delete_runs_blocking_cleanup_outside_the_event_loop(monkeypatch):
     reports.delete_report.side_effect = delete
     monkeypatch.setattr(api, "report_service", reports)
     asyncio.run(api.delete_report("report-id", AuthenticatedUser("owner", "owner@example.com")))
+    reports.get_report.assert_not_called()
     assert cleanup_threads and cleanup_threads[0] != calling_thread

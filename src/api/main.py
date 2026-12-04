@@ -1,13 +1,13 @@
 """SentrySearch FastAPI application."""
 
 from contextlib import asynccontextmanager
-import asyncio
+from dataclasses import dataclass
+from enum import StrEnum
 import logging
-import os
 import time
 import uuid
 from urllib.parse import urlsplit
-from fastapi import FastAPI, HTTPException, Query, Depends, Header, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Query, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -19,12 +19,11 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
-from src.storage.report_service import report_service
+from src.storage.report_service import ReportStorageService, report_service
 from src.storage.database import db_manager
 from src.storage.retained_content import retained_content_reader
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
-    assert_report_content_allowed,
     load_checked_report,
     public_report_content,
     reader_safe_threat_data,
@@ -95,6 +94,172 @@ from src.domain.reports import (
 logger = logging.getLogger(__name__)
 
 
+class ServiceHealthState(StrEnum):
+    """Explicit liveness states reported by /api/health."""
+
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNHEALTHY = "unhealthy"
+
+
+class ServiceReadinessState(StrEnum):
+    """Explicit deployment-readiness states reported by /api/ready."""
+
+    READY = "ready"
+    UNREADY = "unready"
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceProbeResult:
+    """HTTP status and payload derived from a service health or readiness probe."""
+
+    status_code: int
+    payload: Dict[str, Any]
+
+    def to_response(self) -> Dict[str, Any] | JSONResponse:
+        if self.status_code == 200:
+            return self.payload
+        return JSONResponse(status_code=self.status_code, content=self.payload)
+
+
+def derive_health_probe(
+    *,
+    database_connected: bool | None,
+    timestamp: datetime | None = None,
+) -> ServiceProbeResult:
+    """Derive the /api/health response from the database connectivity check."""
+
+    if database_connected is None:
+        return ServiceProbeResult(
+            status_code=503,
+            payload={
+                "status": ServiceHealthState.UNHEALTHY.value,
+                "error": "Health check failed",
+            },
+        )
+    state = ServiceHealthState.HEALTHY if database_connected else ServiceHealthState.DEGRADED
+    probe_time = (timestamp or datetime.now(timezone.utc)).isoformat()
+    return ServiceProbeResult(
+        status_code=200,
+        payload={
+            "status": state.value,
+            "database": "connected" if database_connected else "disconnected",
+            "timestamp": probe_time,
+        },
+    )
+
+
+def derive_readiness_probe(
+    *,
+    database_connected: bool | None,
+    schema_compatible: bool | None = None,
+) -> ServiceProbeResult:
+    """Derive the /api/ready response from connectivity and schema compatibility checks."""
+
+    if database_connected is None:
+        return ServiceProbeResult(
+            status_code=503,
+            payload={
+                "status": ServiceReadinessState.UNREADY.value,
+                "error": "Readiness check failed",
+            },
+        )
+    if not database_connected:
+        return ServiceProbeResult(
+            status_code=503,
+            payload={
+                "status": ServiceReadinessState.UNREADY.value,
+                "database": "disconnected",
+            },
+        )
+    if not schema_compatible:
+        return ServiceProbeResult(
+            status_code=503,
+            payload={
+                "status": ServiceReadinessState.UNREADY.value,
+                "schema": "incompatible",
+            },
+        )
+    return ServiceProbeResult(
+        status_code=200,
+        payload={
+            "status": ServiceReadinessState.READY.value,
+            "database": "connected",
+            "schema": "compatible",
+        },
+    )
+
+
+ACTIVE_GENERATION_STAGES: tuple[GenerationStage, ...] = (
+    GenerationStage.QUEUED,
+    GenerationStage.RESEARCHING,
+    GenerationStage.SYNTHESIZING,
+    GenerationStage.VALIDATING,
+    GenerationStage.FINALIZING,
+)
+GENERATION_STAGE_RANK: dict[GenerationStage, int] = {
+    stage: rank for rank, stage in enumerate(ACTIVE_GENERATION_STAGES)
+}
+TERMINAL_GENERATION_STAGES: frozenset[GenerationStage] = frozenset(
+    {GenerationStage.COMPLETED, GenerationStage.FAILED}
+)
+
+
+def next_monotonic_generation_stage(
+    current_stage: GenerationStage | None,
+    candidate_stage: GenerationStage,
+) -> GenerationStage | None:
+    """Return ``candidate_stage`` only for a strictly forward non-terminal advance.
+
+    Terminal stages (``completed``, ``failed``) and backward or duplicate active
+    stages return ``None`` so progress callbacks never regress or finalize rows.
+    """
+
+    if candidate_stage in TERMINAL_GENERATION_STAGES:
+        return None
+    candidate_rank = GENERATION_STAGE_RANK.get(candidate_stage)
+    if candidate_rank is None:
+        return None
+    if current_stage is None:
+        return candidate_stage
+    if current_stage in TERMINAL_GENERATION_STAGES:
+        return None
+    current_rank = GENERATION_STAGE_RANK.get(current_stage)
+    if current_rank is not None and candidate_rank <= current_rank:
+        return None
+    return candidate_stage
+
+
+class MonotonicStageProgressRecorder:
+    """Persist strictly forward non-terminal generation stage updates."""
+
+    def __init__(
+        self,
+        report_id: str,
+        *,
+        generation_lease: GenerationLease | None = None,
+        initial_stage: GenerationStage = GenerationStage.QUEUED,
+    ) -> None:
+        self._report_id = report_id
+        self._generation_lease = generation_lease
+        self.current_stage: GenerationStage = initial_stage
+
+    def record(self, update: GenerationProgress) -> bool:
+        next_stage = next_monotonic_generation_stage(self.current_stage, update.stage)
+        if next_stage is None:
+            return False
+        report_service.update_generation_stage(
+            self._report_id,
+            next_stage.value,
+            generation_lease=self._generation_lease,
+        )
+        self.current_stage = next_stage
+        return True
+
+    def __call__(self, update: GenerationProgress) -> None:
+        self.record(update)
+
+
 def require_execution_admission() -> ExecutionMode:
     """Fail before reserving work; configuration errors never select legacy work."""
 
@@ -112,9 +277,12 @@ def require_execution_admission() -> ExecutionMode:
 async def lifespan(_app: FastAPI):
     from src.storage.config import is_deployed
 
-    db_manager.require_schema()
-    if is_deployed():
-        report_service.s3_manager.require_available()
+    def _startup_checks() -> None:
+        db_manager.require_schema()
+        if is_deployed():
+            report_service.s3_manager.require_available()
+
+    await run_in_threadpool(_startup_checks)
     yield
 
 
@@ -236,8 +404,7 @@ def get_validated_evidence_admissibility(
     assessment = get_evidence_admissibility(report)
     if assessment is None:
         return None
-    # Validate the full audit before omitting any records from its public projection.
-    EvidenceAdmissibility.model_validate(assessment)
+    # reader_evidence_admissibility validates the full raw audit before filtering.
     return EvidenceAdmissibility.model_validate(reader_evidence_admissibility(assessment))
 
 
@@ -247,6 +414,8 @@ async def load_retained_contents(reports: List[Dict[str, Any]]) -> List[Dict[str
         for report in reports
         if report.get("_markdown_s3_key") and report.get("markdown_content") is None
     ]
+    if not keys:
+        return [dict(report) for report in reports]
     bodies = await retained_content_reader.read_many(
         keys, report_service.s3_manager.download_content
     )
@@ -260,10 +429,34 @@ async def load_retained_contents(reports: List[Dict[str, Any]]) -> List[Dict[str
     ]
 
 
+def _needs_retained_markdown(report: Dict[str, Any]) -> bool:
+    return bool(report.get("_markdown_s3_key") and report.get("markdown_content") is None)
+
+
+def _validate_retained_markdown(snapshot: Dict[str, Any], public: Dict[str, Any]) -> None:
+    markdown_content = snapshot.get("markdown_content")
+    if markdown_content is None:
+        raise RuntimeError("Retained report content has not been loaded")
+    if contains_virtual_event_promotion(markdown_content):
+        raise ContentPolicyExclusion("Report contains an excluded virtual-event promotion")
+    public["markdown_content"] = markdown_content
+
+
+async def _checked_report_projection(
+    report: Dict[str, Any],
+) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Validate and project a report once, loading retained Markdown only when needed."""
+
+    public = await run_in_threadpool(public_report_content, report)
+    if _needs_retained_markdown(report):
+        [snapshot] = await load_retained_contents([report])
+        await run_in_threadpool(_validate_retained_markdown, snapshot, public)
+        return snapshot, public
+    return dict(report), public
+
+
 async def checked_report_snapshot(report: Dict[str, Any]) -> Dict[str, Any]:
-    public_report_content(report)
-    [snapshot] = await load_retained_contents([report])
-    assert_report_content_allowed(snapshot)
+    snapshot, _ = await _checked_report_projection(report)
     return snapshot
 
 
@@ -295,14 +488,15 @@ def stored_reader_state(report: Dict[str, Any]) -> Dict[str, Any] | None:
         return None
 
 
-def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
-    """Project one stored row through the same lifecycle contract on every surface."""
+def _report_response_fields_from_checked(
+    report: Dict[str, Any],
+    *,
+    sources: List[ReportSource] | None = None,
+) -> Dict[str, Any]:
+    """Project a policy-checked stored row through the shared lifecycle contract."""
 
-    public_report_content(report)
     quality_score = get_quality_score(report)
-    sources = get_report_sources(report)
     evaluation_status = get_evaluation_status(report)
-    assessment = get_quality_assessment(report)
     report_status = get_report_status(report)
     evidence_admissibility = get_evidence_admissibility(report)
     try:
@@ -327,34 +521,38 @@ def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
     # Writers store reader state in the writing transaction. Rows that have not
     # been reconciled to the current version (unreachable after a release)
     # derive it here from the same domain rules.
-    reader_state = stored_reader_state(report) or {
-        "review_status": derive_review_status(
-            report_status=report_status,
-            evaluation_status=evaluation_status,
-            quality_score=quality_score,
-            quality_assessment=assessment,
-            source_count=len(sources),
-            evidence_admissibility_status=evidence_status,
-        ),
-        "eligible_for_judgment": is_judgment_eligible(
-            report_status=report_status,
-            evaluation_status=evaluation_status,
-            quality_score=quality_score,
-        ),
-        "eligible_for_acceptance": is_reuse_eligible(
-            report_status=report_status,
-            evaluation_status=evaluation_status,
-            quality_score=quality_score,
-            evidence_admissibility_status=evidence_status,
-        ),
-        "eligible_for_handoff": is_handoff_eligible(
-            report_status=report_status,
-            evaluation_status=evaluation_status,
-            quality_score=quality_score,
-            evidence_admissibility_status=evidence_status,
-            analyst_disposition=analyst_disposition,
-        ),
-    }
+    reader_state = stored_reader_state(report)
+    if reader_state is None:
+        resolved_sources = sources if sources is not None else get_report_sources(report)
+        assessment = get_quality_assessment(report)
+        reader_state = {
+            "review_status": derive_review_status(
+                report_status=report_status,
+                evaluation_status=evaluation_status,
+                quality_score=quality_score,
+                quality_assessment=assessment,
+                source_count=len(resolved_sources),
+                evidence_admissibility_status=evidence_status,
+            ),
+            "eligible_for_judgment": is_judgment_eligible(
+                report_status=report_status,
+                evaluation_status=evaluation_status,
+                quality_score=quality_score,
+            ),
+            "eligible_for_acceptance": is_reuse_eligible(
+                report_status=report_status,
+                evaluation_status=evaluation_status,
+                quality_score=quality_score,
+                evidence_admissibility_status=evidence_status,
+            ),
+            "eligible_for_handoff": is_handoff_eligible(
+                report_status=report_status,
+                evaluation_status=evaluation_status,
+                quality_score=quality_score,
+                evidence_admissibility_status=evidence_status,
+                analyst_disposition=analyst_disposition,
+            ),
+        }
     return {
         "id": report["id"],
         "tool_name": report["tool_name"],
@@ -396,14 +594,17 @@ def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def report_collection_fields(
+def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
+    """Project one stored row through the same lifecycle contract on every surface."""
+
+    public_report_content(report)
+    return _report_response_fields_from_checked(report)
+
+
+def _project_report_collection(
     reports: List[Dict[str, Any]],
 ) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int]:
-    """Project each stored record, omitting only explicit content-policy exclusions.
-
-    Collections never read report objects: the Markdown policy decision is
-    stored on the artifact row when the artifact is written.
-    """
+    """Synchronously project collection rows without reading retained objects."""
 
     projected = []
     excluded_count = 0
@@ -420,14 +621,26 @@ async def report_collection_fields(
     return projected, excluded_count
 
 
+async def report_collection_fields(
+    reports: List[Dict[str, Any]],
+) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int]:
+    """Project each stored record, omitting only explicit content-policy exclusions.
+
+    Collections never read report objects: the Markdown policy decision is
+    stored on the artifact row when the artifact is written.
+    """
+
+    return await run_in_threadpool(_project_report_collection, reports)
+
+
 RECENT_ACTIVITY_SCAN_LIMIT = 100
 
 
-async def recent_report_fields(
+def _recent_report_fields_sync(
     *, limit: int, stored_total: int, user_id: Optional[str]
 ) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int, bool]:
     """Fill a feed from at most 100 stored rows; disclose an incomplete scan."""
-    visible = []
+    visible: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
     excluded_count = 0
     offset = 0
     scan_limit = min(stored_total, RECENT_ACTIVITY_SCAN_LIMIT)
@@ -438,13 +651,83 @@ async def recent_report_fields(
         )
         if not rows:
             return visible, excluded_count, False
-        projected, excluded = await report_collection_fields(rows)
+        projected, excluded = _project_report_collection(rows)
         visible.extend(projected)
         excluded_count += excluded
         offset += len(rows)
         if len(rows) < remaining:
             return visible, excluded_count, False
     return visible, excluded_count, len(visible) < limit and offset < stored_total
+
+
+async def recent_report_fields(
+    *, limit: int, stored_total: int, user_id: Optional[str]
+) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int, bool]:
+    """Fill a feed from at most 100 stored rows; disclose an incomplete scan."""
+    return await run_in_threadpool(
+        _recent_report_fields_sync,
+        limit=limit,
+        stored_total=stored_total,
+        user_id=user_id,
+    )
+
+
+def _count_report_windows(
+    *,
+    user_id: Optional[str],
+    windows: Dict[str, Dict[str, Any]],
+) -> Dict[str, int]:
+    """Batch window counts in one SQL call when ReportStorageService exposes count_report_windows."""
+
+    batched_counter = getattr(report_service, "count_report_windows", None)
+    if (
+        type(report_service) is ReportStorageService
+        and "count_reports" not in vars(report_service)
+        and callable(batched_counter)
+    ):
+        counts = batched_counter(user_id=user_id, windows=windows)
+        return {name: int(counts[name]) for name in windows}
+    return {
+        name: report_service.count_reports(user_id=user_id, **filters)
+        for name, filters in windows.items()
+    }
+
+
+def _build_report_detail(
+    report: Dict[str, Any],
+    *,
+    public_content: Dict[str, Any],
+    include_content: bool,
+) -> ReportDetail:
+    """Assemble ReportDetail from an already-validated public projection without duplicate passes."""
+
+    sources = get_report_sources(report)
+    fields = _report_response_fields_from_checked(report, sources=sources)
+    projected_audit = get_evidence_admissibility(public_content)
+    validated_admissibility = (
+        EvidenceAdmissibility.model_validate(projected_audit)
+        if projected_audit is not None
+        else None
+    )
+    quality_assessment = public_content.get("quality_assessment")
+    if not isinstance(quality_assessment, dict):
+        quality_assessment = None
+    return ReportDetail(
+        **fields,
+        markdown_content=report.get("markdown_content") if include_content else None,
+        threat_data=public_content.get("threat_data"),
+        web_sources=sources,
+        search_tags=report.get("search_tags", []),
+        generation_route=report.get("generation_route"),
+        research_route=report.get("research_route"),
+        synthesis_route=report.get("synthesis_route"),
+        evaluation_route=report.get("evaluation_route"),
+        quality_assessment=quality_assessment,
+        claim_attributions=get_claim_attributions(report),
+        evidence_admissibility=validated_admissibility,
+        current_disposition=report.get("current_disposition"),
+        disposition_history=report.get("disposition_history", []),
+    )
 
 
 def analytics_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
@@ -794,46 +1077,36 @@ async def root():
     return {"message": "SentrySearch API", "status": "operational", "version": "1.0.0"}
 
 
+def _probe_readiness_sync() -> tuple[bool, bool | None]:
+    db_connected = bool(report_service.test_connection())
+    if not db_connected:
+        return False, None
+    return True, bool(db_manager.check_schema())
+
+
 @app.get("/api/health")
 async def health_check():
     """Detailed health check for monitoring"""
     try:
-        # Test database connection
-        db_status = report_service.test_connection()
-        return {
-            "status": "healthy" if db_status else "degraded",
-            "database": "connected" if db_status else "disconnected",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
+        db_connected = bool(await run_in_threadpool(report_service.test_connection))
     except Exception:
         logger.warning("Health check failed")
-        return JSONResponse(
-            status_code=503,
-            content={"status": "unhealthy", "error": "Health check failed"},
-        )
+        return derive_health_probe(database_connected=None).to_response()
+    return derive_health_probe(database_connected=db_connected).to_response()
 
 
 @app.get("/api/ready")
 async def readiness_check():
     """Readiness check for deployment promotion."""
     try:
-        db_status = report_service.test_connection()
-        if not db_status:
-            return JSONResponse(
-                status_code=503,
-                content={"status": "unready", "database": "disconnected"},
-            )
-        if not db_manager.check_schema():
-            return JSONResponse(
-                status_code=503, content={"status": "unready", "schema": "incompatible"}
-            )
-        return {"status": "ready", "database": "connected", "schema": "compatible"}
+        db_connected, schema_compatible = await run_in_threadpool(_probe_readiness_sync)
     except Exception:
         logger.warning("Readiness check failed")
-        return JSONResponse(
-            status_code=503,
-            content={"status": "unready", "error": "Readiness check failed"},
-        )
+        return derive_readiness_probe(database_connected=None).to_response()
+    return derive_readiness_probe(
+        database_connected=db_connected,
+        schema_compatible=schema_compatible,
+    ).to_response()
 
 
 # Report Management Endpoints
@@ -858,44 +1131,44 @@ async def list_reports(
 ):
     """List reports with pagination and filtering"""
     try:
-        # Calculate offset
         offset = (pagination.page - 1) * pagination.limit
-
         user_id = get_report_user_id(user)
 
-        # Get reports
-        reports = report_service.list_reports(
-            limit=pagination.limit,
-            offset=offset,
-            sort_by=pagination.sort_by,
-            sort_order=pagination.sort_order,
-            search_query=query,
-            threat_type=threat_type,
-            min_quality_score=min_quality,
-            statuses=status,
-            review_statuses=review_status,
-            analyst_dispositions=analyst_disposition,
-            requires_action=requires_action,
-            eligible_for_handoff=eligible_for_handoff,
-            user_id=user_id,
-        )
+        def _load_page() -> tuple[List[ReportResponse], int, int]:
+            reports = report_service.list_reports(
+                limit=pagination.limit,
+                offset=offset,
+                sort_by=pagination.sort_by,
+                sort_order=pagination.sort_order,
+                search_query=query,
+                threat_type=threat_type,
+                min_quality_score=min_quality,
+                statuses=status,
+                review_statuses=review_status,
+                analyst_dispositions=analyst_disposition,
+                requires_action=requires_action,
+                eligible_for_handoff=eligible_for_handoff,
+                user_id=user_id,
+            )
+            total_count = report_service.count_reports(
+                search_query=query,
+                threat_type=threat_type,
+                min_quality_score=min_quality,
+                statuses=status,
+                review_statuses=review_status,
+                analyst_dispositions=analyst_disposition,
+                requires_action=requires_action,
+                eligible_for_handoff=eligible_for_handoff,
+                user_id=user_id,
+            )
+            projected, excluded_count = _project_report_collection(reports)
+            return (
+                [ReportResponse(**fields) for _, fields in projected],
+                total_count,
+                excluded_count,
+            )
 
-        # Get total count for pagination
-        total_count = report_service.count_reports(
-            search_query=query,
-            threat_type=threat_type,
-            min_quality_score=min_quality,
-            statuses=status,
-            review_statuses=review_status,
-            analyst_dispositions=analyst_disposition,
-            requires_action=requires_action,
-            eligible_for_handoff=eligible_for_handoff,
-            user_id=user_id,
-        )
-
-        # Convert to response models
-        projected, excluded_count = await report_collection_fields(reports)
-        report_responses = [ReportResponse(**fields) for _, fields in projected]
+        report_responses, total_count, excluded_count = await run_in_threadpool(_load_page)
 
         return {
             "reports": report_responses,
@@ -931,34 +1204,44 @@ async def get_report(
 ):
     """Get specific report by ID"""
     try:
-        report = report_service.get_report(
-            report_id, include_content=False, owner_user_id=get_report_access_scope(user)
-        )
+        access_scope = get_report_access_scope(user)
+        restrict_owner = get_report_user_id(user) is not None
 
-        if not report:
-            raise HTTPException(status_code=404, detail="Report not found")
+        def _fetch_and_prepare() -> tuple[Dict[str, Any], Dict[str, Any], ReportDetail | None]:
+            report = report_service.get_report(
+                report_id,
+                include_content=False,
+                owner_user_id=access_scope,
+            )
+            if not report:
+                raise HTTPException(status_code=404, detail="Report not found")
+            if restrict_owner and report.get("user_id") != user.id:
+                raise HTTPException(status_code=404, detail="Report not found")
+            public = public_report_content(report)
+            if _needs_retained_markdown(report):
+                return report, public, None
+            detail = _build_report_detail(
+                dict(report),
+                public_content=public,
+                include_content=include_content,
+            )
+            return report, public, detail
 
-        # Check if user owns this report unless user is admin
-        if get_report_user_id(user) and report.get("user_id") != user.id:
-            raise HTTPException(status_code=404, detail="Report not found")
+        report, public_content, detail = await run_in_threadpool(_fetch_and_prepare)
+        if detail is not None:
+            return detail
 
-        report = await checked_report_snapshot(report)
-        return ReportDetail(
-            **report_response_fields(report),
-            markdown_content=report.get("markdown_content") if include_content else None,
-            threat_data=reader_safe_threat_data(report),
-            web_sources=get_report_sources(report),
-            search_tags=report.get("search_tags", []),
-            generation_route=report.get("generation_route"),
-            research_route=report.get("research_route"),
-            synthesis_route=report.get("synthesis_route"),
-            evaluation_route=report.get("evaluation_route"),
-            quality_assessment=get_quality_assessment(report),
-            claim_attributions=get_claim_attributions(report),
-            evidence_admissibility=get_validated_evidence_admissibility(report),
-            current_disposition=report.get("current_disposition"),
-            disposition_history=report.get("disposition_history", []),
-        )
+        [snapshot] = await load_retained_contents([report])
+
+        def _finalize_with_retained() -> ReportDetail:
+            _validate_retained_markdown(snapshot, public_content)
+            return _build_report_detail(
+                snapshot,
+                public_content=public_content,
+                include_content=include_content,
+            )
+
+        return await run_in_threadpool(_finalize_with_retained)
 
     except ContentPolicyExclusion as error:
         raise HTTPException(
@@ -982,28 +1265,59 @@ async def append_report_disposition(
     """Append a judgment to the current evaluation vintage."""
 
     try:
-        report = report_service.get_report(
-            report_id, include_content=False, owner_user_id=get_report_access_scope(user)
-        )
-        if report is None or (get_report_user_id(user) and report.get("user_id") != user.id):
-            raise HTTPException(status_code=404, detail="Report not found")
-        try:
-            assert_no_virtual_event_promotions(request.note)
-        except ContentPolicyExclusion as error:
-            raise HTTPException(
-                status_code=422, detail="Disposition note contains excluded content"
-            ) from error
-        report = await checked_report_snapshot(report)
-        event = report_service.append_report_disposition(
-            report_id,
-            disposition=request.disposition,
-            note=request.note,
-            reviewer_user_id=user.id,
-            owner_user_id=get_report_access_scope(user),
-        )
-        if event is None:
-            raise HTTPException(status_code=404, detail="Report not found")
-        return AnalystDispositionEvent(**event)
+        access_scope = get_report_access_scope(user)
+        restrict_owner = get_report_user_id(user) is not None
+
+        def _prepare_or_append() -> (
+            tuple[Dict[str, Any], Dict[str, Any], AnalystDispositionEvent | None]
+        ):
+            report = report_service.get_report(
+                report_id,
+                include_content=False,
+                owner_user_id=access_scope,
+            )
+            if report is None or (restrict_owner and report.get("user_id") != user.id):
+                raise HTTPException(status_code=404, detail="Report not found")
+            try:
+                assert_no_virtual_event_promotions(request.note)
+            except ContentPolicyExclusion as error:
+                raise HTTPException(
+                    status_code=422, detail="Disposition note contains excluded content"
+                ) from error
+            public = public_report_content(report)
+            if _needs_retained_markdown(report):
+                return report, public, None
+            event = report_service.append_report_disposition(
+                report_id,
+                disposition=request.disposition,
+                note=request.note,
+                reviewer_user_id=user.id,
+                owner_user_id=access_scope,
+            )
+            if event is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            return report, public, AnalystDispositionEvent(**event)
+
+        report, public_content, result = await run_in_threadpool(_prepare_or_append)
+        if result is not None:
+            return result
+
+        [snapshot] = await load_retained_contents([report])
+
+        def _validate_and_append() -> AnalystDispositionEvent:
+            _validate_retained_markdown(snapshot, public_content)
+            event = report_service.append_report_disposition(
+                report_id,
+                disposition=request.disposition,
+                note=request.note,
+                reviewer_user_id=user.id,
+                owner_user_id=access_scope,
+            )
+            if event is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            return AnalystDispositionEvent(**event)
+
+        return await run_in_threadpool(_validate_and_append)
     except ContentPolicyExclusion as error:
         raise HTTPException(
             status_code=404, detail="Report unavailable under content policy"
@@ -1026,23 +1340,50 @@ async def retry_report_evaluation(
 
     mode = require_execution_admission()
     try:
-        report = report_service.get_report(
-            report_id, include_content=False, owner_user_id=get_report_access_scope(user)
-        )
-        if report is None:
-            raise HTTPException(status_code=404, detail="Report not found")
-        if get_report_user_id(user) and report.get("user_id") != user.id:
-            raise HTTPException(status_code=404, detail="Report not found")
-        report = await checked_report_snapshot(report)
-        owner_id = str(report.get("user_id") or user.id)
-        runtime_managed = report_service.has_runtime_dispatch(report_id)
-        if not runtime_managed and mode != "legacy":
-            raise HTTPException(status_code=409, detail="This report requires legacy evaluation")
-        if not report_service.begin_report_evaluation(report_id, user_id=owner_id):
-            raise HTTPException(
-                status_code=409,
-                detail="This report is not available for evaluation retry",
+        access_scope = get_report_access_scope(user)
+        restrict_owner = get_report_user_id(user) is not None
+
+        def _claim_evaluation_retry(owner_id: str) -> bool:
+            runtime_managed = bool(report_service.has_runtime_dispatch(report_id))
+            if not runtime_managed and mode != "legacy":
+                raise HTTPException(
+                    status_code=409, detail="This report requires legacy evaluation"
+                )
+            if not report_service.begin_report_evaluation(report_id, user_id=owner_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This report is not available for evaluation retry",
+                )
+            return runtime_managed
+
+        def _prepare_or_claim() -> tuple[Dict[str, Any], Dict[str, Any], str, bool | None]:
+            report = report_service.get_report(
+                report_id,
+                include_content=False,
+                owner_user_id=access_scope,
             )
+            if report is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            if restrict_owner and report.get("user_id") != user.id:
+                raise HTTPException(status_code=404, detail="Report not found")
+            public = public_report_content(report)
+            owner_id = str(report.get("user_id") or user.id)
+            if _needs_retained_markdown(report):
+                return report, public, owner_id, None
+            return report, public, owner_id, _claim_evaluation_retry(owner_id)
+
+        report, public_content, owner_id, runtime_managed = await run_in_threadpool(
+            _prepare_or_claim
+        )
+        if runtime_managed is None:
+            [snapshot] = await load_retained_contents([report])
+
+            def _validate_and_claim() -> bool:
+                _validate_retained_markdown(snapshot, public_content)
+                return _claim_evaluation_retry(owner_id)
+
+            runtime_managed = await run_in_threadpool(_validate_and_claim)
+
         if not runtime_managed:
             # TODO(sentryruntime-cutover): Remove this in-process evaluator path
             # after legacy reports are migrated and deployed rollback is proven.
@@ -1074,35 +1415,17 @@ def generate_report_artifact(
     # canary and rollback gates pass and in-process generation is removed.
     start = time.monotonic()
     generator: ThreatProfileGenerator | None = None
-    last_stage: GenerationStage | None = GenerationStage.QUEUED
+    progress_recorder = MonotonicStageProgressRecorder(report_id, generation_lease=generation_lease)
     try:
         generator = ThreatProfileGenerator()
         # The evidence-backed report is the core artifact. Persist it before the
         # optional judge runs so evaluator latency or failure cannot hold the
         # narrative and source ledger hostage.
         generator.enable_quality_control = False
-        stage_order = {
-            GenerationStage.QUEUED: 0,
-            GenerationStage.RESEARCHING: 1,
-            GenerationStage.SYNTHESIZING: 2,
-            GenerationStage.VALIDATING: 3,
-            GenerationStage.FINALIZING: 4,
-        }
-
-        def persist_progress(update: GenerationProgress) -> None:
-            nonlocal last_stage
-            stage = update.stage
-            stage_rank = stage_order.get(stage)
-            previous_rank = stage_order.get(last_stage) if last_stage is not None else None
-            if stage_rank is not None and (previous_rank is None or stage_rank > previous_rank):
-                report_service.update_generation_stage(
-                    report_id, stage.value, generation_lease=generation_lease
-                )
-                last_stage = stage
 
         raw_profile = generator.get_threat_intelligence(
             tool_name=tool_name,
-            progress_callback=persist_progress,
+            progress_callback=progress_recorder,
         )
 
         if not raw_profile or "error" in raw_profile:
@@ -1163,6 +1486,7 @@ def generate_report_artifact(
     except GenerationLeaseLost:
         raise
     except Exception as error:
+        last_stage = progress_recorder.current_stage
         summarize_route = (
             getattr(generator, "route_provenance_for_stage", None)
             if generator is not None
@@ -1307,7 +1631,7 @@ async def create_report(
     can poll until the explicitly selected execution path completes.
     """
     try:
-        assert_no_virtual_event_promotions(report_request.tool_name)
+        await run_in_threadpool(assert_no_virtual_event_promotions, report_request.tool_name)
     except ContentPolicyExclusion as error:
         raise HTTPException(
             status_code=422, detail="Report target unavailable under content policy"
@@ -1360,20 +1684,10 @@ async def create_report(
 async def delete_report(report_id: str, user: AuthenticatedUser = Depends(verify_jwt_token)):
     """Delete specific report"""
     try:
-        # First check if report exists and user owns it
-        report = report_service.get_report(
-            report_id, include_content=False, owner_user_id=get_report_access_scope(user)
-        )
-
-        if not report:
-            raise HTTPException(status_code=404, detail="Report not found")
-
-        # Check if user owns this report or is admin
-        if get_report_user_id(user) and report.get("user_id") != user.id:
-            raise HTTPException(status_code=404, detail="Report not found")
-
         success = await run_in_threadpool(
-            report_service.delete_report, report_id, owner_user_id=get_report_access_scope(user)
+            report_service.delete_report,
+            report_id,
+            owner_user_id=get_report_access_scope(user),
         )
 
         if not success:
@@ -1398,8 +1712,7 @@ async def search_reports(
 ):
     """Advanced search across reports"""
     try:
-        # Build search parameters
-        search_params = {}
+        search_params: Dict[str, Any] = {}
 
         if filters.query:
             search_params["search_query"] = filters.query
@@ -1428,24 +1741,25 @@ async def search_reports(
         if user_id:
             search_params["user_id"] = user_id
 
-        # Calculate offset
         offset = (pagination.page - 1) * pagination.limit
 
-        # Perform search
-        reports = report_service.search_reports(
-            limit=pagination.limit,
-            offset=offset,
-            sort_by=pagination.sort_by,
-            sort_order=pagination.sort_order,
-            **search_params,
-        )
+        def _run_search() -> tuple[List[ReportResponse], int, int]:
+            reports = report_service.search_reports(
+                limit=pagination.limit,
+                offset=offset,
+                sort_by=pagination.sort_by,
+                sort_order=pagination.sort_order,
+                **search_params,
+            )
+            total_count = report_service.count_search_results(**search_params)
+            projected, excluded_count = _project_report_collection(reports)
+            return (
+                [ReportResponse(**fields) for _, fields in projected],
+                total_count,
+                excluded_count,
+            )
 
-        # Get count
-        total_count = report_service.count_search_results(**search_params)
-
-        # Convert to response models
-        projected, excluded_count = await report_collection_fields(reports)
-        report_responses = [ReportResponse(**fields) for _, fields in projected]
+        report_responses, total_count, excluded_count = await run_in_threadpool(_run_search)
 
         return {
             "reports": report_responses,
@@ -1470,27 +1784,28 @@ async def get_search_filters(user: AuthenticatedUser = Depends(verify_jwt_token)
     try:
         user_id = get_report_user_id(user)
 
-        # Get unique values for filtering
-        threat_types = report_service.get_unique_threat_types(user_id=user_id)
-        categories = report_service.get_unique_categories(user_id=user_id)
-        tags = report_service.get_popular_tags(limit=50, user_id=user_id)
+        def _load_filters() -> Dict[str, Any]:
+            threat_types = report_service.get_unique_threat_types(user_id=user_id)
+            categories = report_service.get_unique_categories(user_id=user_id)
+            tags = report_service.get_popular_tags(limit=50, user_id=user_id)
+            return {
+                "threat_types": [
+                    value for value in threat_types if not contains_virtual_event_promotion(value)
+                ],
+                "categories": [
+                    value for value in categories if not contains_virtual_event_promotion(value)
+                ],
+                "tags": [value for value in tags if not contains_virtual_event_promotion(value)],
+                "quality_range": {"min": 0.0, "max": 5.0},
+                "date_range_options": [
+                    {"label": "Last 7 days", "days": 7},
+                    {"label": "Last 30 days", "days": 30},
+                    {"label": "Last 90 days", "days": 90},
+                    {"label": "Last year", "days": 365},
+                ],
+            }
 
-        return {
-            "threat_types": [
-                value for value in threat_types if not contains_virtual_event_promotion(value)
-            ],
-            "categories": [
-                value for value in categories if not contains_virtual_event_promotion(value)
-            ],
-            "tags": [value for value in tags if not contains_virtual_event_promotion(value)],
-            "quality_range": {"min": 0.0, "max": 5.0},
-            "date_range_options": [
-                {"label": "Last 7 days", "days": 7},
-                {"label": "Last 30 days", "days": 30},
-                {"label": "Last 90 days", "days": 90},
-                {"label": "Last year", "days": 365},
-            ],
-        }
+        return await run_in_threadpool(_load_filters)
 
     except Exception as e:
         raise internal_server_error("Failed to get filters", e)
@@ -1506,10 +1821,13 @@ async def update_categorizations(user: AuthenticatedUser = Depends(verify_jwt_to
         raise HTTPException(status_code=403, detail="Admin privileges required")
 
     try:
-        updated_count = report_service.update_existing_categorizations()
 
-        # Get updated stats
-        threat_stats = reader_threat_distribution()
+        def _update_categorizations_sync() -> tuple[int, Dict[str, int]]:
+            updated_count = report_service.update_existing_categorizations()
+            threat_stats = reader_threat_distribution()
+            return updated_count, threat_stats
+
+        updated_count, threat_stats = await run_in_threadpool(_update_categorizations_sync)
 
         return {
             "message": f"Successfully updated {updated_count} reports",
@@ -1531,59 +1849,71 @@ async def get_analytics(
 ):
     """Get comprehensive analytics data"""
     try:
-        # Parse time range
         days_map = {"7d": 7, "30d": 30, "90d": 90}
         days = days_map.get(time_range, 30)
-
-        # Date calculations
         now = datetime.now(timezone.utc)
         start_date = now - timedelta(days=days)
         yesterday = now - timedelta(days=1)
         week_ago = now - timedelta(days=7)
         user_id = get_report_user_id(user)
 
-        # Overview metrics
-        total_reports = report_service.count_reports(user_id=user_id)
-        reports_24h = report_service.count_reports(created_after=yesterday, user_id=user_id)
-        reports_7d = report_service.count_reports(created_after=week_ago, user_id=user_id)
-        reports_period = report_service.count_reports(created_after=start_date, user_id=user_id)
+        def _build_analytics_sync() -> Dict[str, Any]:
+            counts = _count_report_windows(
+                user_id=user_id,
+                windows={
+                    "total_reports": {},
+                    "reports_last_24h": {"created_after": yesterday},
+                    "reports_last_7d": {"created_after": week_ago},
+                    "reports_in_period": {"created_after": start_date},
+                    "unresolved_reports": {
+                        "created_after": start_date,
+                        "requires_action": True,
+                    },
+                    "accepted_reports": {
+                        "created_after": start_date,
+                        "analyst_dispositions": [AnalystDisposition.ACCEPTED],
+                    },
+                },
+            )
+            total_reports = counts["total_reports"]
 
-        records = report_service.list_analytics_records(created_after=start_date, user_id=user_id)
-        quality_scores = [
-            record.quality_score for record in records if record.quality_score is not None
-        ]
-        processing_times = [
-            record.processing_time_ms for record in records if record.processing_time_ms is not None
-        ]
-        avg_quality = sum(quality_scores) / len(quality_scores) if quality_scores else None
-        avg_processing_time = (
-            sum(processing_times) / len(processing_times) if processing_times else None
-        )
-        trends = build_analytics_trends(records, start_date=start_date, days=days)
-        threat_distribution = trends["threat_type_distribution"]
-        most_common_threat = (
-            threat_distribution[0]["threat_type"] if threat_distribution else "unknown"
-        )
-        terminal_records = [
-            record
-            for record in records
-            if record.status in (ReportStatus.COMPLETED, ReportStatus.FAILED)
-        ]
-        generation_completion_rate = (
-            sum(record.status is ReportStatus.COMPLETED for record in terminal_records)
-            / len(terminal_records)
-            if terminal_records
-            else None
-        )
-        review_states = [analytics_review_status(record) for record in records]
+            records = report_service.list_analytics_records(
+                created_after=start_date, user_id=user_id
+            )
+            quality_scores = [
+                record.quality_score for record in records if record.quality_score is not None
+            ]
+            processing_times = [
+                record.processing_time_ms
+                for record in records
+                if record.processing_time_ms is not None
+            ]
+            avg_quality = sum(quality_scores) / len(quality_scores) if quality_scores else None
+            avg_processing_time = (
+                sum(processing_times) / len(processing_times) if processing_times else None
+            )
+            trends = build_analytics_trends(records, start_date=start_date, days=days)
+            threat_distribution = trends["threat_type_distribution"]
+            most_common_threat = (
+                threat_distribution[0]["threat_type"] if threat_distribution else "unknown"
+            )
+            terminal_records = [
+                record
+                for record in records
+                if record.status in (ReportStatus.COMPLETED, ReportStatus.FAILED)
+            ]
+            generation_completion_rate = (
+                sum(record.status is ReportStatus.COMPLETED for record in terminal_records)
+                / len(terminal_records)
+                if terminal_records
+                else None
+            )
+            review_states = [analytics_review_status(record) for record in records]
 
-        # Recent activity
-        projected, excluded_count, scan_limited = await recent_report_fields(
-            limit=10, stored_total=total_reports, user_id=user_id
-        )
-        recent_activity = []
-        for report, fields in projected:
-            recent_activity.append(
+            projected, excluded_count, scan_limited = _recent_report_fields_sync(
+                limit=10, stored_total=total_reports, user_id=user_id
+            )
+            recent_activity = [
                 {
                     "id": report["id"],
                     "tool_name": report["tool_name"],
@@ -1598,63 +1928,58 @@ async def get_analytics(
                         synthesis_route=report.get("synthesis_route"),
                         generation_route=report.get("generation_route"),
                     ),
-                    "evaluation_status": get_evaluation_status(report),
+                    "evaluation_status": fields["evaluation_status"],
                     "review_status": fields["review_status"],
                     "analyst_disposition": fields["analyst_disposition"],
                     "eligible_for_judgment": fields["eligible_for_judgment"],
-                    "status": get_report_status(report),
+                    "status": fields["status"],
                 }
-            )
+                for report, fields in projected
+            ]
 
-        return {
-            "overview": {
-                "total_reports": total_reports,
-                "reports_last_24h": reports_24h,
-                "reports_last_7d": reports_7d,
-                "reports_in_period": reports_period,
-                "avg_quality_score": avg_quality,
-                "avg_processing_time_ms": avg_processing_time,
-                "most_common_threat_type": most_common_threat,
-                "generation_completion_rate": generation_completion_rate,
-                "terminal_reports": len(terminal_records),
-                "scored_reports": len(quality_scores),
-                "unscored_reports": len(records) - len(quality_scores),
-                "evaluation_failed_reports": sum(
-                    record.evaluation_status is EvaluationStatus.FAILED for record in records
-                ),
-                "generation_failed_reports": sum(
-                    record.status is ReportStatus.FAILED for record in records
-                ),
-                "reviewable_reports": sum(
-                    state is ReviewStatus.REVIEWABLE for state in review_states
-                ),
-                "needs_attention_reports": sum(
-                    state in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
-                    for state in review_states
-                ),
-                "unresolved_reports": report_service.count_reports(
-                    created_after=start_date,
-                    user_id=user_id,
-                    requires_action=True,
-                ),
-                "accepted_reports": report_service.count_reports(
-                    created_after=start_date,
-                    user_id=user_id,
-                    analyst_dispositions=[AnalystDisposition.ACCEPTED],
-                ),
-            },
-            "trends": {
-                "daily_reports": trends["daily_reports"],
-                "threat_type_distribution": threat_distribution,
-                "quality_score_distribution": trends["quality_score_distribution"],
-                "processing_time_trends": trends["processing_time_trends"],
-            },
-            "route_performance": build_route_performance(records),
-            "generation_failure_breakdown": build_generation_failure_breakdown(records),
-            "recent_activity": recent_activity,
-            "recent_activity_excluded_count": excluded_count,
-            "recent_activity_scan_limited": scan_limited,
-        }
+            return {
+                "overview": {
+                    "total_reports": total_reports,
+                    "reports_last_24h": counts["reports_last_24h"],
+                    "reports_last_7d": counts["reports_last_7d"],
+                    "reports_in_period": counts["reports_in_period"],
+                    "avg_quality_score": avg_quality,
+                    "avg_processing_time_ms": avg_processing_time,
+                    "most_common_threat_type": most_common_threat,
+                    "generation_completion_rate": generation_completion_rate,
+                    "terminal_reports": len(terminal_records),
+                    "scored_reports": len(quality_scores),
+                    "unscored_reports": len(records) - len(quality_scores),
+                    "evaluation_failed_reports": sum(
+                        record.evaluation_status is EvaluationStatus.FAILED for record in records
+                    ),
+                    "generation_failed_reports": sum(
+                        record.status is ReportStatus.FAILED for record in records
+                    ),
+                    "reviewable_reports": sum(
+                        state is ReviewStatus.REVIEWABLE for state in review_states
+                    ),
+                    "needs_attention_reports": sum(
+                        state in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+                        for state in review_states
+                    ),
+                    "unresolved_reports": counts["unresolved_reports"],
+                    "accepted_reports": counts["accepted_reports"],
+                },
+                "trends": {
+                    "daily_reports": trends["daily_reports"],
+                    "threat_type_distribution": threat_distribution,
+                    "quality_score_distribution": trends["quality_score_distribution"],
+                    "processing_time_trends": trends["processing_time_trends"],
+                },
+                "route_performance": build_route_performance(records),
+                "generation_failure_breakdown": build_generation_failure_breakdown(records),
+                "recent_activity": recent_activity,
+                "recent_activity_excluded_count": excluded_count,
+                "recent_activity_scan_limited": scan_limited,
+            }
+
+        return await run_in_threadpool(_build_analytics_sync)
 
     except Exception as e:
         raise internal_server_error("Failed to get analytics", e)
@@ -1665,76 +1990,76 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
     """Get dashboard analytics data"""
     try:
         user_id = get_report_user_id(user)
-
-        # Get basic metrics
-        total_reports = report_service.count_reports(user_id=user_id)
         week_start = datetime.now(timezone.utc) - timedelta(days=7)
-        runs_this_week = report_service.count_reports(created_after=week_start, user_id=user_id)
-        completed_reports_this_week = report_service.count_reports(
-            created_after=week_start,
-            statuses=[ReportStatus.COMPLETED],
-            user_id=user_id,
-        )
-        failed_reports_this_week = report_service.count_reports(
-            created_after=week_start,
-            statuses=[ReportStatus.FAILED],
-            user_id=user_id,
-        )
 
-        # Get threat type distribution
-        threat_stats = reader_threat_distribution(user_id=user_id)
+        def _build_dashboard_analytics_sync() -> Dict[str, Any]:
+            counts = _count_report_windows(
+                user_id=user_id,
+                windows={
+                    "total_reports": {},
+                    "runs_this_week": {"created_after": week_start},
+                    "completed_reports_this_week": {
+                        "created_after": week_start,
+                        "statuses": [ReportStatus.COMPLETED],
+                    },
+                    "failed_reports_this_week": {
+                        "created_after": week_start,
+                        "statuses": [ReportStatus.FAILED],
+                    },
+                    "unresolved_reports": {"requires_action": True},
+                },
+            )
+            total_reports = counts["total_reports"]
 
-        # Get quality score distribution
-        quality_stats = report_service.get_quality_score_distribution(user_id=user_id)
+            threat_stats = reader_threat_distribution(user_id=user_id)
+            quality_stats = report_service.get_quality_score_distribution(user_id=user_id)
 
-        records = report_service.list_analytics_records(
-            created_after=datetime(1970, 1, 1, tzinfo=timezone.utc),
-            user_id=user_id,
-        )
-        scored_reports = sum(record.quality_score is not None for record in records)
-        review_states = [analytics_review_status(record) for record in records]
+            records = report_service.list_analytics_records(
+                created_after=datetime(1970, 1, 1, tzinfo=timezone.utc),
+                user_id=user_id,
+            )
+            scored_reports = sum(record.quality_score is not None for record in records)
+            review_states = [analytics_review_status(record) for record in records]
 
-        # Get recent activity
-        projected, excluded_count, scan_limited = await recent_report_fields(
-            limit=5, stored_total=total_reports, user_id=user_id
-        )
+            projected, excluded_count, scan_limited = _recent_report_fields_sync(
+                limit=5, stored_total=total_reports, user_id=user_id
+            )
 
-        return {
-            "summary": {
-                "total_reports": total_reports,
-                "runs_this_week": runs_this_week,
-                "completed_reports_this_week": completed_reports_this_week,
-                "failed_reports_this_week": failed_reports_this_week,
-                "avg_quality_score": quality_stats.get("average"),
-                "scored_reports": scored_reports,
-                "needs_attention_reports": sum(
-                    state in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
-                    for state in review_states
-                ),
-                "unresolved_reports": report_service.count_reports(
-                    user_id=user_id,
-                    requires_action=True,
-                ),
-            },
-            "threat_distribution": threat_stats,
-            "quality_distribution": quality_stats.get("distribution", []),
-            "recent_activity": [
-                {
-                    "id": r["id"],
-                    "tool_name": r["tool_name"],
-                    "created_at": r["created_at"],
-                    "quality_score": r.get("quality_score"),
-                    "evaluation_status": get_evaluation_status(r),
-                    "review_status": fields["review_status"],
-                    "analyst_disposition": fields["analyst_disposition"],
-                    "eligible_for_judgment": fields["eligible_for_judgment"],
-                    "status": get_report_status(r),
-                }
-                for r, fields in projected
-            ],
-            "recent_activity_excluded_count": excluded_count,
-            "recent_activity_scan_limited": scan_limited,
-        }
+            return {
+                "summary": {
+                    "total_reports": total_reports,
+                    "runs_this_week": counts["runs_this_week"],
+                    "completed_reports_this_week": counts["completed_reports_this_week"],
+                    "failed_reports_this_week": counts["failed_reports_this_week"],
+                    "avg_quality_score": quality_stats.get("average"),
+                    "scored_reports": scored_reports,
+                    "needs_attention_reports": sum(
+                        state in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+                        for state in review_states
+                    ),
+                    "unresolved_reports": counts["unresolved_reports"],
+                },
+                "threat_distribution": threat_stats,
+                "quality_distribution": quality_stats.get("distribution", []),
+                "recent_activity": [
+                    {
+                        "id": r["id"],
+                        "tool_name": r["tool_name"],
+                        "created_at": r["created_at"],
+                        "quality_score": r.get("quality_score"),
+                        "evaluation_status": fields["evaluation_status"],
+                        "review_status": fields["review_status"],
+                        "analyst_disposition": fields["analyst_disposition"],
+                        "eligible_for_judgment": fields["eligible_for_judgment"],
+                        "status": fields["status"],
+                    }
+                    for r, fields in projected
+                ],
+                "recent_activity_excluded_count": excluded_count,
+                "recent_activity_scan_limited": scan_limited,
+            }
+
+        return await run_in_threadpool(_build_dashboard_analytics_sync)
 
     except Exception as e:
         raise internal_server_error("Failed to get analytics", e)
@@ -1743,4 +2068,3 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
 # Development server
 if __name__ == "__main__":
     uvicorn.run("src.api.main:app", host="0.0.0.0", port=8000, reload=True)
-    GenerationErrorCode,
