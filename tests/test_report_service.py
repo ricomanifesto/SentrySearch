@@ -13,6 +13,7 @@ from src.domain.model_routes import generation_fallback_state
 from src.domain.reports import (
     AnalystDisposition,
     ClassificationStatus,
+    EvaluationVerdict,
     ReportFilters,
     ReportSortField,
     ReportStatus,
@@ -1067,3 +1068,174 @@ def test_reconciliation_does_not_rewrite_an_unresolved_unknown_artifact():
 
     assert service._reconcile_artifacts(report, {}) == 0
     assert report.artifacts[1].policy_status == "unknown"
+
+
+def test_evaluation_verdict_sort_expression_ranks_verdicts_with_nulls_last():
+    compiled_desc = compile_sort("evaluation_verdict", "desc")
+    compiled_asc = compile_sort("evaluation_verdict", "asc")
+
+    assert "CASE" in compiled_desc
+    assert "reports.quality_assessment ->>" in compiled_desc
+    assert "DESC NULLS LAST" in compiled_desc
+    assert "ASC NULLS LAST" in compiled_asc
+    assert PaginationParams(sort_by="evaluation_verdict").sort_by == "evaluation_verdict"
+
+
+def test_evaluation_verdict_filter_expressions_cover_v2_legacy_and_unrecorded():
+    for verdicts, expected_tokens in [
+        ((EvaluationVerdict.PASS,), ["evaluation_schema_version", "verdict", "'pass'"]),
+        (
+            (EvaluationVerdict.NEEDS_ENHANCEMENT, EvaluationVerdict.FAIL),
+            ["needs_enhancement", "'fail'"],
+        ),
+        ((EvaluationVerdict.LEGACY_LIKERT,), ["reports.quality_score IS NOT NULL"]),
+        ((EvaluationVerdict.UNRECORDED,), ["reports.quality_score IS NOT NULL", "NOT"]),
+    ]:
+        filters = ReportFilters(evaluation_verdicts=verdicts)
+        compiled = " ".join(
+            str(
+                expr.compile(
+                    dialect=postgresql.dialect(),
+                    compile_kwargs={"literal_binds": True},
+                )
+            )
+            for expr in ReportStorageService._report_filter_expressions(filters)
+        )
+        for token in expected_tokens:
+            assert token in compiled
+
+
+def test_append_report_disposition_accepts_v2_binary_evaluated_report_with_null_quality_score():
+    report = Report(
+        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a35",
+        tool_name="Havoc",
+        status="completed",
+        evaluation_status="completed",
+        evaluation_attempts=2,
+        quality_score=None,
+        evidence_admissibility_status="passed",
+        claim_attribution_version="5",
+        web_sources=[{"url": "https://example.test/advisory"}],
+        quality_assessment={
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "overall_score": None,
+            "checks_passed": 12,
+            "checks_total": 12,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
+        },
+    )
+    added: list[ReportDispositionEvent] = []
+
+    class FakeQuery:
+        def filter(self, *args):
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def first(self):
+            return report
+
+    class FakeSession:
+        def query(self, *args):
+            assert args == (Report,)
+            return FakeQuery()
+
+        def add(self, event):
+            added.append(event)
+
+        def flush(self):
+            event = cast(Any, added[0])
+            event.id = uuid.UUID("bd0a93e1-4d27-4388-83f0-c1c8fa688a35")
+            event.created_at = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
+
+        def refresh(self, _event):
+            return None
+
+        def commit(self):
+            return None
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    result = service.append_report_disposition(
+        str(report.id),
+        disposition=AnalystDisposition.ACCEPTED,
+        note="Verified v2 checks.",
+        reviewer_user_id="analyst-user",
+        owner_user_id="analyst-user",
+    )
+
+    assert result is not None
+    assert result["disposition"] == "accepted"
+    assert report.eligible_for_judgment is True
+    assert report.eligible_for_acceptance is True
+    assert report.eligible_for_handoff is True
+
+
+def test_list_analytics_records_loads_quality_assessment_and_latest_disposition_in_one_query():
+    now = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
+    captured_columns: list[Any] = []
+    v2_payload = {
+        "evaluation_schema_version": 2,
+        "verdict": "pass",
+        "overall_score": None,
+        "checks_passed": 10,
+        "checks_total": 10,
+        "blocking_failures": 0,
+        "advisory_failures": 0,
+    }
+    row = SimpleNamespace(
+        created_at=now,
+        quality_score=None,
+        processing_time_ms=1400,
+        status="completed",
+        threat_type="remote_access_trojan",
+        generation_route=None,
+        synthesis_route={"used_fallback": False},
+        evaluation_status=None,
+        quality_assessment=v2_payload,
+        review_status="reviewable",
+        evidence_admissibility_status="passed",
+        generation_error_code=None,
+        generation_failure_stage=None,
+        analyst_disposition="accepted",
+    )
+
+    class FakeQuery:
+        def filter(self, *_args):
+            return self
+
+        def all(self):
+            return [row]
+
+    class FakeSession:
+        def query(self, *columns):
+            captured_columns.extend(columns)
+            return FakeQuery()
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    records = service.list_analytics_records(created_after=now, user_id="analyst-user")
+
+    assert len(records) == 1
+    assert Report.quality_assessment in captured_columns
+    assert any(getattr(col, "name", None) == "analyst_disposition" for col in captured_columns)
+    assert records[0].quality_assessment == v2_payload
+    assert records[0].evaluation_status.value == "completed"
+    assert records[0].evaluation_verdict is EvaluationVerdict.PASS
+    assert records[0].analyst_disposition is AnalystDisposition.ACCEPTED

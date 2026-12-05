@@ -15,11 +15,16 @@ from src.auth import supabase_auth
 from src.api import main as api_main
 from src.core.markdown_generator import generate_markdown
 from src.domain.reports import (
+    AnalystDisposition,
+    EvaluationStatus,
+    EvaluationVerdict,
+    EvidenceAdmissibilityStatus,
     GenerationErrorCode,
     GenerationProgress,
     GenerationStage,
     ReportAnalyticsRecord,
     ReportStatus,
+    ReviewStatus,
 )
 from src.storage.models import Report
 from dev.smoke_api import configure_local_environment, run_checks
@@ -1430,23 +1435,53 @@ def test_route_performance_separates_primary_fallback_and_legacy_reports():
     ]
 
     comparison = api_main.build_route_performance(records)
-    uncertainty_keys = ("quality_half_width", "quality_interval", "distinguishable_from")
+    uncertainty_keys = (
+        "quality_half_width",
+        "quality_interval",
+        "distinguishable_from",
+        "evaluated_v2_count",
+        "gate_passed_count",
+        "pass_rate",
+        "pass_rate_half_width",
+        "pass_rate_interval",
+        "pass_rate_distinguishable_from",
+    )
     uncertainty = [{key: route.pop(key) for key in uncertainty_keys} for route in comparison]
 
     single_report_width = math.sqrt(math.log(40) / 2) * 5
+    empty_v2 = {
+        "evaluated_v2_count": 0,
+        "gate_passed_count": 0,
+        "pass_rate": None,
+        "pass_rate_half_width": None,
+        "pass_rate_interval": None,
+        "pass_rate_distinguishable_from": [],
+    }
     assert uncertainty == [
         {
             "quality_half_width": pytest.approx(single_report_width),
             "quality_interval": [0.0, 5.0],
             "distinguishable_from": [],
+            **empty_v2,
         },
         {
             "quality_half_width": pytest.approx(single_report_width),
             "quality_interval": [0.0, 5.0],
             "distinguishable_from": [],
+            **empty_v2,
         },
-        {"quality_half_width": None, "quality_interval": None, "distinguishable_from": []},
-        {"quality_half_width": None, "quality_interval": None, "distinguishable_from": []},
+        {
+            "quality_half_width": None,
+            "quality_interval": None,
+            "distinguishable_from": [],
+            **empty_v2,
+        },
+        {
+            "quality_half_width": None,
+            "quality_interval": None,
+            "distinguishable_from": [],
+            **empty_v2,
+        },
     ]
     assert comparison == [
         {
@@ -1722,3 +1757,290 @@ def test_shared_report_contracts_have_one_backend_and_frontend_owner():
     assert "export interface Report" in frontend_contracts
     assert "export const defaultReportQuery" in report_query
     assert "export function toListReportFilters" in report_query
+
+
+def test_report_response_and_filters_expose_v2_evaluation_verdict_contract(monkeypatch):
+    v2_report = {
+        "id": "report-v2-pass",
+        "tool_name": "Havoc",
+        "category": "malware",
+        "threat_type": "post_exploitation_framework",
+        "created_at": datetime(2026, 11, 22, 12, tzinfo=timezone.utc),
+        "status": "completed",
+        "evaluation_status": "completed",
+        "quality_score": None,
+        "quality_assessment": {
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "overall_score": None,
+            "checks_passed": 18,
+            "checks_total": 18,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "summary": {"passed_sections": 5, "failed_sections": 0, "unavailable_sections": 0},
+        },
+        "claim_attribution_version": "5",
+        "evidence_admissibility_status": "passed",
+        "analyst_disposition": "accepted",
+        "web_sources": [{"url": "https://example.test/advisory"}],
+        "user_id": "analyst-user",
+    }
+    captured_list = {}
+    captured_count = {}
+    monkeypatch.setattr(
+        api_main.report_service,
+        "list_reports",
+        lambda **kwargs: captured_list.update(kwargs) or [v2_report],
+    )
+    monkeypatch.setattr(
+        api_main.report_service,
+        "count_reports",
+        lambda **kwargs: captured_count.update(kwargs) or 1,
+    )
+    user = supabase_auth.AuthenticatedUser(
+        user_id="analyst-user",
+        email="analyst@example.com",
+        metadata={"role": "analyst"},
+    )
+
+    response = asyncio.run(
+        api_main.list_reports(
+            api_main.PaginationParams(sort_by="evaluation_verdict", sort_order="desc"),
+            user,
+            evaluation_verdict=[EvaluationVerdict.PASS],
+        )
+    )
+
+    assert captured_list["evaluation_verdicts"] == [EvaluationVerdict.PASS]
+    assert captured_count["evaluation_verdicts"] == [EvaluationVerdict.PASS]
+    assert response["filters"]["evaluation_verdict"] == [EvaluationVerdict.PASS]
+    projected = response["reports"][0]
+    assert projected.quality_score is None
+    assert projected.evaluation_verdict is EvaluationVerdict.PASS
+    assert projected.evaluation_schema_version == 2
+    assert projected.checks_passed == 18
+    assert projected.checks_total == 18
+    assert projected.blocking_failures == 0
+    assert projected.advisory_failures == 0
+    assert projected.review_status is ReviewStatus.REVIEWABLE
+    assert projected.eligible_for_judgment is True
+    assert projected.eligible_for_acceptance is True
+    assert projected.eligible_for_handoff is True
+
+    async def request_filtered_http():
+        api_main.app.dependency_overrides[api_main.verify_jwt_token] = lambda: user
+        try:
+            transport = ASGITransport(app=api_main.app)
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await client.get(
+                    "/api/reports",
+                    params=[
+                        ("evaluation_verdict", "pass"),
+                        ("evaluation_verdict", "legacy_likert"),
+                        ("sort_by", "evaluation_verdict"),
+                        ("sort_order", "desc"),
+                    ],
+                )
+        finally:
+            api_main.app.dependency_overrides.clear()
+
+    http_response = asyncio.run(request_filtered_http())
+    assert http_response.status_code == 200
+    body = http_response.json()
+    assert body["filters"]["evaluation_verdict"] == ["pass", "legacy_likert"]
+    assert body["reports"][0]["evaluation_verdict"] == "pass"
+    assert body["reports"][0]["evaluation_schema_version"] == 2
+    assert body["reports"][0]["checks_passed"] == 18
+    assert body["reports"][0]["checks_total"] == 18
+
+
+def test_search_and_filter_options_expose_evaluation_verdict_contract(monkeypatch):
+    captured_search = {}
+    captured_count = {}
+    monkeypatch.setattr(
+        api_main.report_service,
+        "search_reports",
+        lambda **kwargs: captured_search.update(kwargs) or [],
+    )
+    monkeypatch.setattr(
+        api_main.report_service,
+        "count_search_results",
+        lambda **kwargs: captured_count.update(kwargs) or 0,
+    )
+    monkeypatch.setattr(api_main.report_service, "get_unique_threat_types", lambda **kwargs: [])
+    monkeypatch.setattr(api_main.report_service, "get_unique_categories", lambda **kwargs: [])
+    monkeypatch.setattr(api_main.report_service, "get_popular_tags", lambda **kwargs: [])
+    user = supabase_auth.AuthenticatedUser(
+        user_id="analyst-user",
+        email="analyst@example.com",
+        metadata={"role": "analyst"},
+    )
+
+    search_response = asyncio.run(
+        api_main.search_reports(
+            api_main.SearchFilters(
+                evaluation_verdicts=[EvaluationVerdict.PASS, EvaluationVerdict.LEGACY_LIKERT]
+            ),
+            api_main.PaginationParams(sort_by="evaluation_verdict"),
+            user,
+        )
+    )
+    assert captured_search["evaluation_verdicts"] == [
+        EvaluationVerdict.PASS,
+        EvaluationVerdict.LEGACY_LIKERT,
+    ]
+    assert captured_count["evaluation_verdicts"] == [
+        EvaluationVerdict.PASS,
+        EvaluationVerdict.LEGACY_LIKERT,
+    ]
+    assert search_response["search_params"]["evaluation_verdicts"] == [
+        EvaluationVerdict.PASS,
+        EvaluationVerdict.LEGACY_LIKERT,
+    ]
+
+    filter_options = asyncio.run(api_main.get_search_filters(user))
+    assert filter_options["evaluation_verdict_options"] == [
+        "pass",
+        "needs_enhancement",
+        "fail",
+        "legacy_likert",
+        "unrecorded",
+    ]
+
+
+def test_analytics_and_dashboard_expose_v2_verdicts_and_judge_calibration(monkeypatch):
+    now = datetime.now(timezone.utc)
+    v2_pass = {
+        "evaluation_schema_version": 2,
+        "verdict": "pass",
+        "overall_score": None,
+        "checks_passed": 16,
+        "checks_total": 16,
+        "blocking_failures": 0,
+        "advisory_failures": 0,
+        "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
+    }
+    v2_fail = {
+        "evaluation_schema_version": 2,
+        "verdict": "fail",
+        "overall_score": None,
+        "checks_passed": 10,
+        "checks_total": 16,
+        "blocking_failures": 2,
+        "advisory_failures": 1,
+        "summary": {"passed_sections": 2, "failed_sections": 2, "unavailable_sections": 0},
+    }
+    records = [
+        ReportAnalyticsRecord(
+            created_at=now,
+            quality_score=None,
+            processing_time_ms=1200,
+            status=ReportStatus.COMPLETED,
+            threat_type="remote_access_trojan",
+            evaluation_status=EvaluationStatus.COMPLETED,
+            quality_assessment=v2_pass,
+            source_count=2,
+            evidence_admissibility_status=EvidenceAdmissibilityStatus.PASSED,
+            review_status=ReviewStatus.REVIEWABLE,
+            analyst_disposition=AnalystDisposition.ACCEPTED,
+        ),
+        ReportAnalyticsRecord(
+            created_at=now,
+            quality_score=None,
+            processing_time_ms=1500,
+            status=ReportStatus.COMPLETED,
+            threat_type="remote_access_trojan",
+            evaluation_status=EvaluationStatus.COMPLETED,
+            quality_assessment=v2_fail,
+            source_count=2,
+            evidence_admissibility_status=EvidenceAdmissibilityStatus.PASSED,
+            review_status=ReviewStatus.NEEDS_ATTENTION,
+            analyst_disposition=AnalystDisposition.REJECTED,
+        ),
+        ReportAnalyticsRecord(
+            created_at=now,
+            quality_score=4.4,
+            processing_time_ms=2000,
+            status=ReportStatus.COMPLETED,
+            threat_type="malware",
+            evaluation_status=EvaluationStatus.COMPLETED,
+            quality_assessment={"overall_score": 4.4, "summary": {"passed_sections": 4}},
+            source_count=1,
+            evidence_admissibility_status=EvidenceAdmissibilityStatus.PASSED,
+            review_status=ReviewStatus.REVIEWABLE,
+            analyst_disposition=AnalystDisposition.UNREVIEWED,
+        ),
+    ]
+    recent_row = {
+        "id": "report-recent-v2",
+        "tool_name": "Noodle RAT",
+        "category": "malware",
+        "threat_type": "remote_access_trojan",
+        "created_at": now,
+        "status": "completed",
+        "evaluation_status": "completed",
+        "quality_score": None,
+        "quality_assessment": v2_pass,
+        "claim_attribution_version": "5",
+        "evidence_admissibility_status": "passed",
+        "analyst_disposition": "accepted",
+        "web_sources": [{"url": "https://example.test/advisory"}],
+        "user_id": "analyst-user",
+    }
+
+    monkeypatch.setattr(api_main.report_service, "count_reports", lambda **kwargs: 3)
+    monkeypatch.setattr(api_main.report_service, "list_analytics_records", lambda **kwargs: records)
+    monkeypatch.setattr(api_main.report_service, "list_reports", lambda **kwargs: [recent_row])
+    monkeypatch.setattr(api_main.report_service, "get_threat_type_stats", lambda **kwargs: {})
+    monkeypatch.setattr(
+        api_main.report_service,
+        "get_quality_score_distribution",
+        lambda **kwargs: {"average": 4.4, "distribution": {}, "total_scored": 1},
+    )
+    user = supabase_auth.AuthenticatedUser(
+        user_id="analyst-user",
+        email="analyst@example.com",
+        metadata={"role": "analyst"},
+    )
+
+    analytics = asyncio.run(api_main.get_analytics("30d", user))
+    assert analytics["overview"]["evaluated_v2_reports"] == 2
+    assert analytics["overview"]["gate_passed_reports"] == 1
+    assert analytics["overview"]["gate_needs_enhancement_reports"] == 0
+    assert analytics["overview"]["gate_failed_reports"] == 1
+    assert analytics["overview"]["legacy_likert_reports"] == 1
+    assert analytics["overview"]["rubric_pass_rate"] == pytest.approx(0.5)
+    assert [
+        (item["verdict"], item["count"])
+        for item in analytics["trends"]["evaluation_verdict_distribution"]
+    ] == [
+        ("pass", 1),
+        ("needs_enhancement", 0),
+        ("fail", 1),
+        ("legacy_likert", 1),
+        ("unrecorded", 0),
+    ]
+    assert analytics["judge_calibration"]["calibrated_count"] == 2
+    assert analytics["judge_calibration"]["uncalibrated_evaluated_count"] == 1
+    assert analytics["judge_calibration"]["true_pass_count"] == 1
+    assert analytics["judge_calibration"]["true_flag_count"] == 1
+    assert analytics["judge_calibration"]["false_pass_count"] == 0
+    assert analytics["judge_calibration"]["false_flag_count"] == 0
+    assert analytics["judge_calibration"]["agreement_rate"] == pytest.approx(1.0)
+    assert analytics["judge_calibration"]["false_pass_rate"] == pytest.approx(0.0)
+    assert analytics["recent_activity"][0]["evaluation_verdict"] is EvaluationVerdict.PASS
+    assert analytics["recent_activity"][0]["checks_passed"] == 16
+    assert analytics["recent_activity"][0]["checks_total"] == 16
+    assert analytics["recent_activity"][0]["blocking_failures"] == 0
+
+    dashboard = asyncio.run(api_main.get_dashboard_analytics(user))
+    assert dashboard["summary"]["evaluated_v2_reports"] == 2
+    assert dashboard["summary"]["gate_passed_reports"] == 1
+    assert dashboard["summary"]["gate_needs_enhancement_reports"] == 0
+    assert dashboard["summary"]["gate_failed_reports"] == 1
+    assert dashboard["summary"]["legacy_likert_reports"] == 1
+    assert dashboard["summary"]["rubric_pass_rate"] == pytest.approx(0.5)
+    assert dashboard["recent_activity"][0]["evaluation_verdict"] is EvaluationVerdict.PASS
+    assert dashboard["recent_activity"][0]["checks_passed"] == 16
+    assert dashboard["recent_activity"][0]["checks_total"] == 16
+    assert dashboard["recent_activity"][0]["blocking_failures"] == 0

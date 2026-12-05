@@ -18,13 +18,16 @@ from src.domain.reports import (
     ClassificationStatus,
     EvidenceAdmissibilityStatus,
     EvaluationStatus,
+    EvaluationVerdict,
     GenerationErrorCode,
     GenerationStage,
     ReportStatus,
     ReviewStatus,
 )
 
-ReportSortKey = Literal["created_at", "quality_score", "tool_name", "processing_time_ms"]
+ReportSortKey = Literal[
+    "created_at", "quality_score", "evaluation_verdict", "tool_name", "processing_time_ms"
+]
 SortDirection = Literal["asc", "desc"]
 
 
@@ -67,6 +70,12 @@ class ReportResponse(BaseModel):
     generation_retryable: bool | None = None
     generation_failure: dict[str, Any] | None = None
     evaluation_status: EvaluationStatus = EvaluationStatus.UNRECORDED
+    evaluation_verdict: EvaluationVerdict = EvaluationVerdict.UNRECORDED
+    evaluation_schema_version: int | None = None
+    checks_passed: int | None = None
+    checks_total: int | None = None
+    blocking_failures: int | None = None
+    advisory_failures: int | None = None
     evaluation_error_code: str | None = None
     evaluation_attempts: int = 0
     evaluated_at: datetime | None = None
@@ -171,6 +180,7 @@ class SearchFilters(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=50)
     statuses: list[ReportStatus] = Field(default_factory=list, max_length=10)
     review_statuses: list[ReviewStatus] = Field(default_factory=list, max_length=10)
+    evaluation_verdicts: list[EvaluationVerdict] = Field(default_factory=list, max_length=10)
     analyst_dispositions: list[AnalystDisposition] = Field(default_factory=list, max_length=10)
     requires_action: bool = False
     eligible_for_handoff: bool = False

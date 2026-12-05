@@ -13,7 +13,7 @@ import uuid
 import math
 from urllib.parse import urlsplit
 from psycopg.errors import LockNotAvailable
-from sqlalchemy import and_, asc, delete, desc, func, or_, select
+from sqlalchemy import and_, asc, case, delete, desc, func, not_, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -46,6 +46,7 @@ from src.domain.reports import (
     ClassificationStatus,
     EvidenceAdmissibilityStatus,
     EvaluationStatus,
+    EvaluationVerdict,
     GenerationErrorCode,
     GenerationLifecycleState,
     GenerationStage,
@@ -227,13 +228,16 @@ class ReportStorageService:
 
         model = cast(Any, report)
         quality_score = float(model.quality_score) if model.quality_score is not None else None
+        quality_assessment = cls._quality_assessment(report)
         state = derive_reader_state(
             report_status=model.status or ReportStatus.COMPLETED.value,
             evaluation_status=coerce_evaluation_status(
-                model.evaluation_status, quality_score=quality_score
+                model.evaluation_status,
+                quality_score=quality_score,
+                quality_assessment=quality_assessment,
             ),
             quality_score=quality_score,
-            quality_assessment=cls._quality_assessment(report),
+            quality_assessment=quality_assessment,
             source_count=cls._source_count(report),
             evidence_admissibility_status=cls._evidence_status(report),
             analyst_disposition=analyst_disposition or cls._current_disposition(report),
@@ -589,6 +593,55 @@ class ReportStorageService:
         )
 
     @staticmethod
+    def _evaluation_verdict_sql_parts():
+        """Build NULL-safe SQLAlchemy predicates partitioning reports by evaluation verdict."""
+
+        eval_effective = or_(
+            Report.evaluation_status.is_(None),
+            Report.evaluation_status == EvaluationStatus.COMPLETED.value,
+        )
+        schema_version_text = func.coalesce(
+            Report.quality_assessment["evaluation_schema_version"].astext,
+            "",
+        )
+        verdict_text = func.coalesce(
+            Report.quality_assessment["verdict"].astext,
+            "",
+        )
+        is_v2_pass = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.PASS.value,
+        )
+        is_v2_enhance = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+        )
+        is_v2_fail = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.FAIL.value,
+        )
+        is_v2_any = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text.in_(
+                [
+                    EvaluationVerdict.PASS.value,
+                    EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+                    EvaluationVerdict.FAIL.value,
+                ]
+            ),
+        )
+        is_legacy_likert = and_(
+            eval_effective,
+            not_(is_v2_any),
+            Report.quality_score.isnot(None),
+        )
+        return is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert
+
+    @staticmethod
     def _report_sort_expression(sort_by: str, sort_order: str):
         try:
             sort_field = ReportSortField(sort_by)
@@ -599,7 +652,19 @@ class ReportStorageService:
         except ValueError:
             direction = SortOrder.DESCENDING
 
-        sort_column = getattr(Report, sort_field.value)
+        if sort_field is ReportSortField.EVALUATION_VERDICT:
+            is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
+                ReportStorageService._evaluation_verdict_sql_parts()
+            )
+            sort_column: Any = case(
+                (is_v2_pass, 4),
+                (is_v2_enhance, 3),
+                (is_v2_fail, 2),
+                (is_legacy_likert, 1),
+                else_=None,
+            )
+        else:
+            sort_column = getattr(Report, sort_field.value)
 
         if direction is SortOrder.ASCENDING:
             return asc(sort_column).nulls_last()
@@ -642,6 +707,22 @@ class ReportStorageService:
         if filters.review_statuses:
             expressions.append(
                 Report.review_status.in_([status.value for status in filters.review_statuses])
+            )
+        if filters.evaluation_verdicts:
+            is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert = (
+                ReportStorageService._evaluation_verdict_sql_parts()
+            )
+            predicate_by_verdict = {
+                EvaluationVerdict.PASS: is_v2_pass,
+                EvaluationVerdict.NEEDS_ENHANCEMENT: is_v2_enhance,
+                EvaluationVerdict.FAIL: is_v2_fail,
+                EvaluationVerdict.LEGACY_LIKERT: is_legacy_likert,
+                EvaluationVerdict.UNRECORDED: and_(not_(is_v2_any), not_(is_legacy_likert)),
+            }
+            requested_verdicts = dict.fromkeys(filters.evaluation_verdicts)
+            verdict_clauses = [predicate_by_verdict[verdict] for verdict in requested_verdicts]
+            expressions.append(
+                or_(*verdict_clauses) if len(verdict_clauses) > 1 else verdict_clauses[0]
             )
         latest_disposition = ReportStorageService._latest_disposition_expression()
         if filters.analyst_dispositions:
@@ -726,6 +807,7 @@ class ReportStorageService:
         tags: Optional[List[str]] = None,
         statuses: Optional[Sequence[ReportStatus | str]] = None,
         review_statuses: Optional[Sequence[ReviewStatus | str]] = None,
+        evaluation_verdicts: Optional[Sequence[EvaluationVerdict | str]] = None,
         analyst_dispositions: Optional[Sequence[AnalystDisposition | str]] = None,
         requires_action: bool = False,
         eligible_for_handoff: bool = False,
@@ -754,6 +836,9 @@ class ReportStorageService:
             tags=tuple(tags or ()),
             statuses=tuple(ReportStatus(value) for value in statuses or ()),
             review_statuses=tuple(ReviewStatus(value) for value in review_statuses or ()),
+            evaluation_verdicts=tuple(
+                EvaluationVerdict(value) for value in evaluation_verdicts or ()
+            ),
             analyst_dispositions=tuple(
                 AnalystDisposition(value) for value in analyst_dispositions or ()
             ),
@@ -2036,37 +2121,38 @@ class ReportStorageService:
             report = query.with_for_update().first()
             if report is None:
                 return None
+            quality_score = (
+                float(report.quality_score) if report.quality_score is not None else None
+            )
+            quality_assessment = self._quality_assessment(report)
             evaluation_status = coerce_evaluation_status(
                 report.evaluation_status,
-                quality_score=(
-                    float(report.quality_score) if report.quality_score is not None else None
-                ),
+                quality_score=quality_score,
+                quality_assessment=quality_assessment,
             )
             if not is_judgment_eligible(
                 report_status=report.status or ReportStatus.COMPLETED.value,
                 evaluation_status=evaluation_status,
-                quality_score=(
-                    float(report.quality_score) if report.quality_score is not None else None
-                ),
+                quality_score=quality_score,
+                quality_assessment=quality_assessment,
             ):
                 raise ValueError("Only completed, evaluated reports can be dispositioned")
             if normalized is AnalystDisposition.ACCEPTED and not is_reuse_eligible(
                 report_status=report.status or ReportStatus.COMPLETED.value,
                 evaluation_status=evaluation_status,
-                quality_score=(
-                    float(report.quality_score) if report.quality_score is not None else None
-                ),
+                quality_score=quality_score,
                 evidence_admissibility_status=(
                     report.evidence_admissibility_status
                     or EvidenceAdmissibilityStatus.UNASSESSED.value
                 ),
+                quality_assessment=quality_assessment,
             ):
                 raise ValueError(
                     "Only reports that passed evidence admissibility can be accepted for reuse"
                 )
             if (
                 normalized is AnalystDisposition.ACCEPTED
-                and evaluation_conflict_count(report.quality_assessment) > 0
+                and evaluation_conflict_count(quality_assessment) > 0
                 and clean_note is None
             ):
                 raise ValueError(
@@ -2101,6 +2187,7 @@ class ReportStorageService:
         tags: Optional[List[str]] = None,
         statuses: Optional[Sequence[ReportStatus | str]] = None,
         review_statuses: Optional[Sequence[ReviewStatus | str]] = None,
+        evaluation_verdicts: Optional[Sequence[EvaluationVerdict | str]] = None,
         analyst_dispositions: Optional[Sequence[AnalystDisposition | str]] = None,
         requires_action: bool = False,
         eligible_for_handoff: bool = False,
@@ -2120,6 +2207,7 @@ class ReportStorageService:
                 tags=tags,
                 statuses=statuses,
                 review_statuses=review_statuses,
+                evaluation_verdicts=evaluation_verdicts,
                 analyst_dispositions=analyst_dispositions,
                 requires_action=requires_action,
                 eligible_for_handoff=eligible_for_handoff,
@@ -2265,6 +2353,7 @@ class ReportStorageService:
                 tags=filters.get("tags"),
                 statuses=filters.get("statuses"),
                 review_statuses=filters.get("review_statuses"),
+                evaluation_verdicts=filters.get("evaluation_verdicts"),
                 analyst_dispositions=filters.get("analyst_dispositions"),
                 requires_action=bool(filters.get("requires_action", False)),
                 eligible_for_handoff=bool(filters.get("eligible_for_handoff", False)),
@@ -2308,6 +2397,7 @@ class ReportStorageService:
                         tags=spec.get("tags"),
                         statuses=spec.get("statuses"),
                         review_statuses=spec.get("review_statuses"),
+                        evaluation_verdicts=spec.get("evaluation_verdicts"),
                         analyst_dispositions=spec.get("analyst_dispositions"),
                         requires_action=bool(spec.get("requires_action", False)),
                         eligible_for_handoff=bool(spec.get("eligible_for_handoff", False)),
@@ -2363,56 +2453,69 @@ class ReportStorageService:
                         Report.generation_route,
                         Report.synthesis_route,
                         Report.evaluation_status,
+                        Report.quality_assessment,
                         Report.review_status,
                         Report.evidence_admissibility_status,
                         Report.generation_error_code,
                         Report.generation_failure_stage,
+                        self._latest_disposition_expression().label("analyst_disposition"),
                     )
                     .filter(*self._report_filter_expressions(filters))
                     .all()
                 )
-                return [
-                    ReportAnalyticsRecord(
-                        created_at=row.created_at,
-                        quality_score=(
-                            float(row.quality_score) if row.quality_score is not None else None
-                        ),
-                        processing_time_ms=row.processing_time_ms,
-                        status=ReportStatus(row.status or ReportStatus.COMPLETED.value),
-                        threat_type=row.threat_type,
-                        generation_used_fallback=generation_fallback_state(
-                            row.synthesis_route or row.generation_route
-                        ),
-                        generation_route_scope=derive_generation_route_scope(
-                            synthesis_route=row.synthesis_route,
-                            generation_route=row.generation_route,
-                        ),
-                        evaluation_status=coerce_evaluation_status(
-                            row.evaluation_status,
-                            quality_score=(
-                                float(row.quality_score) if row.quality_score is not None else None
-                            ),
-                        ),
-                        review_status=(
-                            ReviewStatus(row.review_status) if row.review_status else None
-                        ),
-                        evidence_admissibility_status=EvidenceAdmissibilityStatus(
-                            row.evidence_admissibility_status
-                            or EvidenceAdmissibilityStatus.UNASSESSED.value
-                        ),
-                        generation_error_code=(
-                            GenerationErrorCode(row.generation_error_code)
-                            if row.generation_error_code
-                            else None
-                        ),
-                        generation_failure_stage=(
-                            GenerationStage(row.generation_failure_stage)
-                            if row.generation_failure_stage
-                            else None
-                        ),
+                results: List[ReportAnalyticsRecord] = []
+                for row in rows:
+                    quality_score = (
+                        float(row.quality_score) if row.quality_score is not None else None
                     )
-                    for row in rows
-                ]
+                    quality_assessment = (
+                        row.quality_assessment if isinstance(row.quality_assessment, dict) else None
+                    )
+                    results.append(
+                        ReportAnalyticsRecord(
+                            created_at=row.created_at,
+                            quality_score=quality_score,
+                            processing_time_ms=row.processing_time_ms,
+                            status=ReportStatus(row.status or ReportStatus.COMPLETED.value),
+                            threat_type=row.threat_type,
+                            generation_used_fallback=generation_fallback_state(
+                                row.synthesis_route or row.generation_route
+                            ),
+                            generation_route_scope=derive_generation_route_scope(
+                                synthesis_route=row.synthesis_route,
+                                generation_route=row.generation_route,
+                            ),
+                            evaluation_status=coerce_evaluation_status(
+                                row.evaluation_status,
+                                quality_score=quality_score,
+                                quality_assessment=quality_assessment,
+                            ),
+                            quality_assessment=quality_assessment,
+                            review_status=(
+                                ReviewStatus(row.review_status) if row.review_status else None
+                            ),
+                            evidence_admissibility_status=EvidenceAdmissibilityStatus(
+                                row.evidence_admissibility_status
+                                or EvidenceAdmissibilityStatus.UNASSESSED.value
+                            ),
+                            generation_error_code=(
+                                GenerationErrorCode(row.generation_error_code)
+                                if row.generation_error_code
+                                else None
+                            ),
+                            generation_failure_stage=(
+                                GenerationStage(row.generation_failure_stage)
+                                if row.generation_failure_stage
+                                else None
+                            ),
+                            analyst_disposition=(
+                                AnalystDisposition(row.analyst_disposition)
+                                if row.analyst_disposition
+                                else AnalystDisposition.UNREVIEWED
+                            ),
+                        )
+                    )
+                return results
         except Exception as e:
             logger.error(f"Error listing analytics records: {e}")
             raise

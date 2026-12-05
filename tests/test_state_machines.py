@@ -792,6 +792,46 @@ def test_post_fence_evaluation_helpers_support_mocked_evaluation_report_seam():
     assert commits == 2
 
 
+def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_quality_score():
+    v2_report = Report(
+        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a31",
+        tool_name="Havoc",
+        status=ReportStatus.COMPLETED.value,
+        evaluation_status=None,
+        quality_score=None,
+        quality_assessment={
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "overall_score": None,
+            "checks_passed": 12,
+            "checks_total": 12,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+        },
+        evaluation_attempts=1,
+    )
+    state = EvaluationLifecycleState.from_persisted(v2_report)
+    assert state.evaluation_status is EvaluationStatus.COMPLETED
+    assert state.phase() is EvaluationLeasePhase.COMPLETED
+
+    unavailable_v2 = Report(
+        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a32",
+        tool_name="Havoc",
+        status=ReportStatus.COMPLETED.value,
+        evaluation_status=None,
+        quality_score=None,
+        quality_assessment={
+            "evaluation_schema_version": 2,
+            "verdict": "unavailable",
+            "overall_score": None,
+        },
+        evaluation_attempts=1,
+    )
+    unavail_state = EvaluationLifecycleState.from_persisted(unavailable_v2)
+    assert unavail_state.evaluation_status is EvaluationStatus.UNRECORDED
+    assert unavail_state.phase() is EvaluationLeasePhase.UNRECORDED
+
+
 # ---------------------------------------------------------------------------
 # 4. Worker Supervisor Lifecycle & Health Machine
 # ---------------------------------------------------------------------------

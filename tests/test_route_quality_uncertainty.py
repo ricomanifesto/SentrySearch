@@ -6,7 +6,12 @@ import pytest
 
 from src.api import main as api_main
 from src.core.sample_bounds import half_width
-from src.domain.reports import GenerationRouteScope, ReportAnalyticsRecord, ReportStatus
+from src.domain.reports import (
+    EvaluationStatus,
+    GenerationRouteScope,
+    ReportAnalyticsRecord,
+    ReportStatus,
+)
 
 CREATED_AT = datetime(2026, 8, 14, 12, 0, tzinfo=timezone.utc)
 
@@ -16,6 +21,8 @@ def completed(
     *,
     used_fallback: bool | None = False,
     scope: GenerationRouteScope = GenerationRouteScope.SYNTHESIS,
+    evaluation_status: EvaluationStatus = EvaluationStatus.UNRECORDED,
+    quality_assessment: dict | None = None,
 ) -> ReportAnalyticsRecord:
     return ReportAnalyticsRecord(
         created_at=CREATED_AT,
@@ -25,6 +32,31 @@ def completed(
         threat_type="malware",
         generation_used_fallback=used_fallback,
         generation_route_scope=scope,
+        evaluation_status=evaluation_status,
+        quality_assessment=quality_assessment,
+    )
+
+
+def v2_completed(
+    verdict: str,
+    *,
+    used_fallback: bool | None = False,
+    scope: GenerationRouteScope = GenerationRouteScope.SYNTHESIS,
+) -> ReportAnalyticsRecord:
+    return completed(
+        None,
+        used_fallback=used_fallback,
+        scope=scope,
+        evaluation_status=EvaluationStatus.COMPLETED,
+        quality_assessment={
+            "evaluation_schema_version": 2,
+            "verdict": verdict,
+            "overall_score": None,
+            "checks_passed": 10 if verdict == "pass" else 7,
+            "checks_total": 10,
+            "blocking_failures": 0 if verdict != "fail" else 1,
+            "advisory_failures": 1 if verdict == "needs_enhancement" else 0,
+        },
     )
 
 
@@ -133,4 +165,41 @@ def test_legacy_and_unrecorded_routes_keep_existing_fields():
         "quality_half_width",
         "quality_interval",
         "distinguishable_from",
+        "evaluated_v2_count",
+        "gate_passed_count",
+        "pass_rate",
+        "pass_rate_half_width",
+        "pass_rate_interval",
+        "pass_rate_distinguishable_from",
     ]
+
+
+def test_v2_route_pass_rate_intervals_and_distinguishability():
+    # Primary: 200 v2 reports with 95% pass rate; Fallback: 200 v2 reports with 40% pass rate.
+    records = [v2_completed("pass") for _ in range(190)]
+    records += [v2_completed("fail") for _ in range(10)]
+    records += [v2_completed("pass", used_fallback=True) for _ in range(80)]
+    records += [v2_completed("needs_enhancement", used_fallback=True) for _ in range(120)]
+    # Legacy Likert record must not inflate evaluated_v2_count.
+    records.append(completed(4.5))
+
+    routes = by_route(records)
+
+    assert routes["primary"]["evaluated_v2_count"] == 200
+    assert routes["primary"]["gate_passed_count"] == 190
+    assert routes["primary"]["pass_rate"] == pytest.approx(0.95)
+    assert routes["primary"]["pass_rate_half_width"] == pytest.approx(half_width(200, 0.05))
+    assert routes["primary"]["pass_rate_interval"] == [
+        pytest.approx(0.95 - half_width(200, 0.05)),
+        1.0,
+    ]
+    assert routes["primary"]["pass_rate_distinguishable_from"] == ["fallback"]
+    assert routes["fallback"]["evaluated_v2_count"] == 200
+    assert routes["fallback"]["gate_passed_count"] == 80
+    assert routes["fallback"]["pass_rate"] == pytest.approx(0.40)
+    assert routes["fallback"]["pass_rate_distinguishable_from"] == ["primary"]
+    assert routes["unrecorded"]["evaluated_v2_count"] == 0
+    assert routes["unrecorded"]["pass_rate"] is None
+    assert routes["unrecorded"]["pass_rate_half_width"] is None
+    assert routes["unrecorded"]["pass_rate_interval"] is None
+    assert routes["unrecorded"]["pass_rate_distinguishable_from"] == []

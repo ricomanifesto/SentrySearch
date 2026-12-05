@@ -25,6 +25,25 @@ class EvaluationStatus(StrEnum):
     FAILED = "failed"
 
 
+class EvaluationVerdict(StrEnum):
+    """Gate verdict derived from persisted v2 binary or retained v1 Likert evaluation."""
+
+    PASS = "pass"
+    NEEDS_ENHANCEMENT = "needs_enhancement"
+    FAIL = "fail"
+    LEGACY_LIKERT = "legacy_likert"
+    UNRECORDED = "unrecorded"
+
+
+V2_COMPLETED_VERDICTS: frozenset[str] = frozenset(
+    {
+        EvaluationVerdict.PASS.value,
+        EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+        EvaluationVerdict.FAIL.value,
+    }
+)
+
+
 class ReviewStatus(StrEnum):
     """Reader-facing readiness derived from generation, evaluation, and evidence."""
 
@@ -314,6 +333,7 @@ class ReportSortField(StrEnum):
 
     CREATED_AT = "created_at"
     QUALITY_SCORE = "quality_score"
+    EVALUATION_VERDICT = "evaluation_verdict"
     TOOL_NAME = "tool_name"
     PROCESSING_TIME = "processing_time_ms"
 
@@ -341,6 +361,7 @@ class ReportFilters:
     tags: tuple[str, ...] = ()
     statuses: tuple[ReportStatus, ...] = ()
     review_statuses: tuple[ReviewStatus, ...] = ()
+    evaluation_verdicts: tuple[EvaluationVerdict, ...] = ()
     analyst_dispositions: tuple[AnalystDisposition, ...] = ()
     requires_action: bool = False
     eligible_for_handoff: bool = False
@@ -361,6 +382,11 @@ class ReportFilters:
             self,
             "review_statuses",
             tuple(ReviewStatus(value) for value in self.review_statuses),
+        )
+        object.__setattr__(
+            self,
+            "evaluation_verdicts",
+            tuple(EvaluationVerdict(value) for value in self.evaluation_verdicts),
         )
         object.__setattr__(
             self,
@@ -392,6 +418,15 @@ class ReportAnalyticsRecord:
     generation_failure_stage: GenerationStage | None = None
     # Stored at write time; analytics reads it instead of recomputing it.
     review_status: "ReviewStatus | None" = None
+    analyst_disposition: AnalystDisposition = AnalystDisposition.UNREVIEWED
+
+    @property
+    def evaluation_verdict(self) -> EvaluationVerdict:
+        return derive_evaluation_verdict(
+            evaluation_status=self.evaluation_status,
+            quality_score=self.quality_score,
+            quality_assessment=self.quality_assessment,
+        )
 
 
 def derive_generation_route_scope(
@@ -406,19 +441,140 @@ def derive_generation_route_scope(
     return GenerationRouteScope.UNRECORDED
 
 
+def has_completed_v2_evaluation(quality_assessment: Mapping[str, Any] | None) -> bool:
+    """Return whether ``quality_assessment`` carries a completed v2 binary gate verdict."""
+
+    if not isinstance(quality_assessment, Mapping):
+        return False
+    version = quality_assessment.get("evaluation_schema_version")
+    if isinstance(version, bool) or version != 2:
+        return False
+    return quality_assessment.get("verdict") in V2_COMPLETED_VERDICTS
+
+
+def has_completed_evaluation_payload(
+    *,
+    quality_score: float | None = None,
+    quality_assessment: Mapping[str, Any] | None = None,
+) -> bool:
+    """Return whether a report has either a retained v1 score or a completed v2 verdict."""
+
+    return quality_score is not None or has_completed_v2_evaluation(quality_assessment)
+
+
 def coerce_evaluation_status(
     value: str | EvaluationStatus | None,
     *,
     quality_score: float | None = None,
+    quality_assessment: Mapping[str, Any] | None = None,
 ) -> EvaluationStatus:
-    """Keep legacy scored reports useful while leaving unknown history explicit."""
+    """Keep legacy scored and v2 evaluated reports useful while leaving unknown history explicit."""
 
     if value:
         try:
             return EvaluationStatus(value)
         except ValueError:
             pass
-    return EvaluationStatus.COMPLETED if quality_score is not None else EvaluationStatus.UNRECORDED
+    return (
+        EvaluationStatus.COMPLETED
+        if has_completed_evaluation_payload(
+            quality_score=quality_score,
+            quality_assessment=quality_assessment,
+        )
+        else EvaluationStatus.UNRECORDED
+    )
+
+
+def _optional_metric_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def derive_evaluation_verdict(
+    *,
+    evaluation_status: EvaluationStatus | str | None,
+    quality_score: float | None = None,
+    quality_assessment: Mapping[str, Any] | None = None,
+) -> EvaluationVerdict:
+    """Derive a reader-safe evaluation verdict without fabricating v2 metrics for v1 rows."""
+
+    coerced = coerce_evaluation_status(
+        evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    )
+    if coerced in (EvaluationStatus.PENDING, EvaluationStatus.FAILED):
+        return EvaluationVerdict.UNRECORDED
+    if coerced is EvaluationStatus.UNRECORDED and not has_completed_evaluation_payload(
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    ):
+        return EvaluationVerdict.UNRECORDED
+    if has_completed_v2_evaluation(quality_assessment):
+        assert quality_assessment is not None
+        return EvaluationVerdict(str(quality_assessment["verdict"]))
+    if quality_score is not None:
+        return EvaluationVerdict.LEGACY_LIKERT
+    return EvaluationVerdict.UNRECORDED
+
+
+def extract_evaluation_summary_metrics(
+    *,
+    evaluation_status: EvaluationStatus | str | None,
+    quality_score: float | None = None,
+    quality_assessment: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract evaluation verdict, schema version, and honest binary check counts."""
+
+    verdict = derive_evaluation_verdict(
+        evaluation_status=evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    )
+    if verdict in (
+        EvaluationVerdict.PASS,
+        EvaluationVerdict.NEEDS_ENHANCEMENT,
+        EvaluationVerdict.FAIL,
+    ):
+        assessment = quality_assessment if isinstance(quality_assessment, Mapping) else {}
+        summary = assessment.get("summary")
+        summary_map = summary if isinstance(summary, Mapping) else {}
+
+        def _metric(key: str) -> int | None:
+            top = _optional_metric_int(assessment.get(key))
+            if top is not None:
+                return top
+            return _optional_metric_int(summary_map.get(key))
+
+        return {
+            "evaluation_verdict": verdict,
+            "evaluation_schema_version": 2,
+            "checks_passed": _metric("checks_passed"),
+            "checks_total": _metric("checks_total"),
+            "blocking_failures": _metric("blocking_failures"),
+            "advisory_failures": _metric("advisory_failures"),
+        }
+    if verdict is EvaluationVerdict.LEGACY_LIKERT:
+        return {
+            "evaluation_verdict": verdict,
+            "evaluation_schema_version": 1,
+            "checks_passed": None,
+            "checks_total": None,
+            "blocking_failures": None,
+            "advisory_failures": None,
+        }
+    return {
+        "evaluation_verdict": EvaluationVerdict.UNRECORDED,
+        "evaluation_schema_version": None,
+        "checks_passed": None,
+        "checks_total": None,
+        "blocking_failures": None,
+        "advisory_failures": None,
+    }
 
 
 def is_judgment_eligible(
@@ -426,15 +582,23 @@ def is_judgment_eligible(
     report_status: ReportStatus | str,
     evaluation_status: EvaluationStatus | str | None,
     quality_score: float | None,
+    quality_assessment: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return whether the current evaluation vintage can receive analyst judgment."""
 
     status = ReportStatus(report_status)
-    evaluator = coerce_evaluation_status(evaluation_status, quality_score=quality_score)
+    evaluator = coerce_evaluation_status(
+        evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    )
     return (
         status is ReportStatus.COMPLETED
         and evaluator is EvaluationStatus.COMPLETED
-        and quality_score is not None
+        and has_completed_evaluation_payload(
+            quality_score=quality_score,
+            quality_assessment=quality_assessment,
+        )
     )
 
 
@@ -444,6 +608,7 @@ def is_reuse_eligible(
     evaluation_status: EvaluationStatus | str | None,
     quality_score: float | None,
     evidence_admissibility_status: EvidenceAdmissibilityStatus | str,
+    quality_assessment: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return whether an analyst may accept the current vintage for reuse."""
 
@@ -451,6 +616,7 @@ def is_reuse_eligible(
         report_status=report_status,
         evaluation_status=evaluation_status,
         quality_score=quality_score,
+        quality_assessment=quality_assessment,
     ) and (
         EvidenceAdmissibilityStatus(evidence_admissibility_status)
         is EvidenceAdmissibilityStatus.PASSED
@@ -464,6 +630,7 @@ def is_handoff_eligible(
     quality_score: float | None,
     evidence_admissibility_status: EvidenceAdmissibilityStatus | str,
     analyst_disposition: AnalystDisposition | str,
+    quality_assessment: Mapping[str, Any] | None = None,
 ) -> bool:
     """Return whether the current accepted vintage may leave the workspace."""
 
@@ -473,6 +640,7 @@ def is_handoff_eligible(
             evaluation_status=evaluation_status,
             quality_score=quality_score,
             evidence_admissibility_status=evidence_admissibility_status,
+            quality_assessment=quality_assessment,
         )
         and AnalystDisposition(analyst_disposition) is AnalystDisposition.ACCEPTED
     )
@@ -510,10 +678,17 @@ def derive_review_status(
     if status is ReportStatus.FAILED:
         return ReviewStatus.GENERATION_FAILED
 
-    evaluator = coerce_evaluation_status(evaluation_status, quality_score=quality_score)
+    evaluator = coerce_evaluation_status(
+        evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    )
     if evaluator is EvaluationStatus.PENDING:
         return ReviewStatus.EVALUATION_PENDING
-    if evaluator is not EvaluationStatus.COMPLETED or quality_score is None:
+    if evaluator is not EvaluationStatus.COMPLETED or not has_completed_evaluation_payload(
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    ):
         return ReviewStatus.NEEDS_EVALUATION
     if source_count < 1:
         return ReviewStatus.NEEDS_ATTENTION
@@ -526,6 +701,17 @@ def derive_review_status(
     assessment = quality_assessment or {}
     summary = assessment.get("summary")
     summary = summary if isinstance(summary, Mapping) else {}
+    if has_completed_v2_evaluation(assessment):
+        if assessment.get("verdict") != EvaluationVerdict.PASS.value:
+            return ReviewStatus.NEEDS_ATTENTION
+        if int(assessment.get("blocking_failures") or 0) > 0:
+            return ReviewStatus.NEEDS_ATTENTION
+        if int(assessment.get("advisory_failures") or 0) > 0:
+            return ReviewStatus.NEEDS_ATTENTION
+        if int(summary.get("blocking_failures") or 0) > 0:
+            return ReviewStatus.NEEDS_ATTENTION
+        if int(summary.get("advisory_failures") or 0) > 0:
+            return ReviewStatus.NEEDS_ATTENTION
     if assessment.get("unverified_recommendations"):
         return ReviewStatus.NEEDS_ATTENTION
     if assessment.get("critical_issues") or assessment.get("needs_improvement") is True:
@@ -538,8 +724,11 @@ def derive_review_status(
         return ReviewStatus.NEEDS_ATTENTION
 
     consistency = assessment.get("consistency")
-    if isinstance(consistency, Mapping) and consistency.get("inconsistencies"):
-        return ReviewStatus.NEEDS_ATTENTION
+    if isinstance(consistency, Mapping):
+        if consistency.get("passed") is False:
+            return ReviewStatus.NEEDS_ATTENTION
+        if consistency.get("inconsistencies"):
+            return ReviewStatus.NEEDS_ATTENTION
     return ReviewStatus.REVIEWABLE
 
 
@@ -584,12 +773,14 @@ def derive_reader_state(
             report_status=report_status,
             evaluation_status=evaluation_status,
             quality_score=quality_score,
+            quality_assessment=quality_assessment,
         ),
         eligible_for_acceptance=is_reuse_eligible(
             report_status=report_status,
             evaluation_status=evaluation_status,
             quality_score=quality_score,
             evidence_admissibility_status=evidence_admissibility_status,
+            quality_assessment=quality_assessment,
         ),
         eligible_for_handoff=is_handoff_eligible(
             report_status=report_status,
@@ -597,5 +788,6 @@ def derive_reader_state(
             quality_score=quality_score,
             evidence_admissibility_status=evidence_admissibility_status,
             analyst_disposition=analyst_disposition,
+            quality_assessment=quality_assessment,
         ),
     )

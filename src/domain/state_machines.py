@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -117,6 +118,15 @@ class EvaluationLifecycleState:
             if getattr(report, "quality_score", None) is not None
             else None
         )
+        quality_assessment = getattr(report, "quality_assessment", None)
+        if not isinstance(quality_assessment, Mapping):
+            threat_data = getattr(report, "threat_data", None)
+            profile_assessment = (
+                threat_data.get("_quality_assessment") if isinstance(threat_data, Mapping) else None
+            )
+            quality_assessment = (
+                profile_assessment if isinstance(profile_assessment, Mapping) else None
+            )
         return cls(
             report_status=ReportStatus(
                 getattr(report, "status", None) or ReportStatus.COMPLETED.value
@@ -124,6 +134,7 @@ class EvaluationLifecycleState:
             evaluation_status=coerce_evaluation_status(
                 getattr(report, "evaluation_status", None),
                 quality_score=quality_score,
+                quality_assessment=quality_assessment,
             ),
             evaluation_lease_id=(
                 str(report.evaluation_lease_id)

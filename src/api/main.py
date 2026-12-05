@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Query, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from typing import List, Optional, Dict, Any
+from typing import Annotated, List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
 import uvicorn
 from dotenv import load_dotenv
@@ -28,6 +28,7 @@ from src.core.report_content_policy import (
     public_report_content,
     reader_safe_threat_data,
 )
+from src.core.eval_calibration import build_judge_calibration, resolve_record_review_status
 from src.core.sample_bounds import half_width
 from src.core.threat_profile_generator import ThreatProfileGenerator
 from src.core.report_evaluator import evaluate_saved_report
@@ -76,6 +77,7 @@ from src.domain.reports import (
     ClassificationStatus,
     EvidenceAdmissibilityStatus,
     EvaluationStatus,
+    EvaluationVerdict,
     GenerationErrorCode,
     GenerationProgress,
     GenerationRouteScope,
@@ -86,6 +88,7 @@ from src.domain.reports import (
     coerce_evaluation_status,
     derive_generation_route_scope,
     derive_review_status,
+    extract_evaluation_summary_metrics,
     is_handoff_eligible,
     is_judgment_eligible,
     is_reuse_eligible,
@@ -371,6 +374,7 @@ def get_evaluation_status(report: Dict[str, Any]) -> EvaluationStatus:
     return coerce_evaluation_status(
         report.get("evaluation_status"),
         quality_score=get_quality_score(report),
+        quality_assessment=get_quality_assessment(report),
     )
 
 
@@ -496,7 +500,13 @@ def _report_response_fields_from_checked(
     """Project a policy-checked stored row through the shared lifecycle contract."""
 
     quality_score = get_quality_score(report)
+    assessment = get_quality_assessment(report)
     evaluation_status = get_evaluation_status(report)
+    eval_metrics = extract_evaluation_summary_metrics(
+        evaluation_status=evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=assessment,
+    )
     report_status = get_report_status(report)
     evidence_admissibility = get_evidence_admissibility(report)
     try:
@@ -524,7 +534,6 @@ def _report_response_fields_from_checked(
     reader_state = stored_reader_state(report)
     if reader_state is None:
         resolved_sources = sources if sources is not None else get_report_sources(report)
-        assessment = get_quality_assessment(report)
         reader_state = {
             "review_status": derive_review_status(
                 report_status=report_status,
@@ -538,12 +547,14 @@ def _report_response_fields_from_checked(
                 report_status=report_status,
                 evaluation_status=evaluation_status,
                 quality_score=quality_score,
+                quality_assessment=assessment,
             ),
             "eligible_for_acceptance": is_reuse_eligible(
                 report_status=report_status,
                 evaluation_status=evaluation_status,
                 quality_score=quality_score,
                 evidence_admissibility_status=evidence_status,
+                quality_assessment=assessment,
             ),
             "eligible_for_handoff": is_handoff_eligible(
                 report_status=report_status,
@@ -551,6 +562,7 @@ def _report_response_fields_from_checked(
                 quality_score=quality_score,
                 evidence_admissibility_status=evidence_status,
                 analyst_disposition=analyst_disposition,
+                quality_assessment=assessment,
             ),
         }
     return {
@@ -582,6 +594,12 @@ def _report_response_fields_from_checked(
         "generation_retryable": report.get("generation_retryable"),
         "generation_failure": report.get("generation_failure"),
         "evaluation_status": evaluation_status,
+        "evaluation_verdict": eval_metrics["evaluation_verdict"],
+        "evaluation_schema_version": eval_metrics["evaluation_schema_version"],
+        "checks_passed": eval_metrics["checks_passed"],
+        "checks_total": eval_metrics["checks_total"],
+        "blocking_failures": eval_metrics["blocking_failures"],
+        "advisory_failures": eval_metrics["advisory_failures"],
         "evaluation_error_code": report.get("evaluation_error_code"),
         "evaluation_attempts": report.get("evaluation_attempts") or 0,
         "evaluated_at": report.get("evaluated_at"),
@@ -733,16 +751,7 @@ def _build_report_detail(
 def analytics_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
     """The stored review state; records built without one derive it."""
 
-    if record.review_status is not None:
-        return record.review_status
-    return derive_review_status(
-        report_status=record.status,
-        evaluation_status=record.evaluation_status,
-        quality_score=record.quality_score,
-        quality_assessment=record.quality_assessment,
-        source_count=record.source_count,
-        evidence_admissibility_status=record.evidence_admissibility_status,
-    )
+    return resolve_record_review_status(record)
 
 
 def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
@@ -874,6 +883,7 @@ def build_analytics_trends(
         "1.0-1.9": 0,
         "0.0-0.9": 0,
     }
+    verdict_counts = {verdict.value: 0 for verdict in EvaluationVerdict}
 
     for record in records:
         report_date = record.created_at.date()
@@ -895,9 +905,11 @@ def build_analytics_trends(
                 quality_buckets["1.0-1.9"] += 1
             else:
                 quality_buckets["0.0-0.9"] += 1
+        verdict_counts[record.evaluation_verdict.value] += 1
 
     threat_total = sum(threat_counts.values())
     quality_total = sum(quality_buckets.values())
+    verdict_total = sum(verdict_counts.values())
     return {
         "daily_reports": [
             {"date": date.isoformat(), "count": daily_counts[date]} for date in dates
@@ -920,6 +932,14 @@ def build_analytics_trends(
             }
             for label, count in quality_buckets.items()
         ],
+        "evaluation_verdict_distribution": [
+            {
+                "verdict": verdict,
+                "count": count,
+                "percentage": (count / verdict_total * 100) if verdict_total else 0.0,
+            }
+            for verdict, count in verdict_counts.items()
+        ],
         "processing_time_trends": [
             {
                 "date": date.isoformat(),
@@ -931,6 +951,28 @@ def build_analytics_trends(
             }
             for date in dates
         ],
+    }
+
+
+def _verdict_overview_counts(records: List[ReportAnalyticsRecord]) -> Dict[str, Any]:
+    verdicts = [record.evaluation_verdict for record in records]
+    gate_passed_reports = sum(v is EvaluationVerdict.PASS for v in verdicts)
+    gate_needs_enhancement_reports = sum(v is EvaluationVerdict.NEEDS_ENHANCEMENT for v in verdicts)
+    gate_failed_reports = sum(v is EvaluationVerdict.FAIL for v in verdicts)
+    evaluated_v2_reports = (
+        gate_passed_reports + gate_needs_enhancement_reports + gate_failed_reports
+    )
+    legacy_likert_reports = sum(v is EvaluationVerdict.LEGACY_LIKERT for v in verdicts)
+    rubric_pass_rate = (
+        gate_passed_reports / evaluated_v2_reports if evaluated_v2_reports > 0 else None
+    )
+    return {
+        "evaluated_v2_reports": evaluated_v2_reports,
+        "gate_passed_reports": gate_passed_reports,
+        "gate_needs_enhancement_reports": gate_needs_enhancement_reports,
+        "gate_failed_reports": gate_failed_reports,
+        "legacy_likert_reports": legacy_likert_reports,
+        "rubric_pass_rate": rubric_pass_rate,
     }
 
 
@@ -971,6 +1013,7 @@ def build_route_performance(records: List[ReportAnalyticsRecord]) -> List[Dict[s
         grouped[route].append(record)
 
     intervals: Dict[str, tuple[float, float]] = {}
+    pass_rate_intervals: Dict[str, tuple[float, float]] = {}
     results = []
     for route, route_records in grouped.items():
         quality_scores = [
@@ -992,6 +1035,27 @@ def build_route_performance(records: List[ReportAnalyticsRecord]) -> List[Dict[s
                 max(QUALITY_SCORE_MIN, avg_quality - quality_half_width),
                 min(QUALITY_SCORE_MAX, avg_quality + quality_half_width),
             )
+        v2_verdicts = [
+            record.evaluation_verdict
+            for record in route_records
+            if record.evaluation_verdict
+            in (
+                EvaluationVerdict.PASS,
+                EvaluationVerdict.NEEDS_ENHANCEMENT,
+                EvaluationVerdict.FAIL,
+            )
+        ]
+        evaluated_v2_count = len(v2_verdicts)
+        gate_passed_count = sum(verdict is EvaluationVerdict.PASS for verdict in v2_verdicts)
+        pass_rate: Optional[float] = None
+        pass_rate_half_width: Optional[float] = None
+        if evaluated_v2_count > 0:
+            pass_rate = gate_passed_count / evaluated_v2_count
+            pass_rate_half_width = half_width(evaluated_v2_count, ROUTE_QUALITY_DELTA)
+            pass_rate_intervals[route] = (
+                max(0.0, pass_rate - pass_rate_half_width),
+                min(1.0, pass_rate + pass_rate_half_width),
+            )
         results.append(
             {
                 "route": route,
@@ -1005,18 +1069,34 @@ def build_route_performance(records: List[ReportAnalyticsRecord]) -> List[Dict[s
                 "quality_half_width": quality_half_width,
                 "quality_interval": list(intervals[route]) if route in intervals else None,
                 "distinguishable_from": [],
+                "evaluated_v2_count": evaluated_v2_count,
+                "gate_passed_count": gate_passed_count,
+                "pass_rate": pass_rate,
+                "pass_rate_half_width": pass_rate_half_width,
+                "pass_rate_interval": (
+                    list(pass_rate_intervals[route]) if route in pass_rate_intervals else None
+                ),
+                "pass_rate_distinguishable_from": [],
             }
         )
 
     for result in results:
         interval = intervals.get(result["route"])
-        if interval is None:
-            continue
-        result["distinguishable_from"] = [
-            other
-            for other, (other_low, other_high) in intervals.items()
-            if other != result["route"] and (other_high < interval[0] or other_low > interval[1])
-        ]
+        if interval is not None:
+            result["distinguishable_from"] = [
+                other
+                for other, (other_low, other_high) in intervals.items()
+                if other != result["route"]
+                and (other_high < interval[0] or other_low > interval[1])
+            ]
+        pr_interval = pass_rate_intervals.get(result["route"])
+        if pr_interval is not None:
+            result["pass_rate_distinguishable_from"] = [
+                other
+                for other, (other_low, other_high) in pass_rate_intervals.items()
+                if other != result["route"]
+                and (other_high < pr_interval[0] or other_low > pr_interval[1])
+            ]
     return results
 
 
@@ -1128,6 +1208,10 @@ async def list_reports(
     ),
     requires_action: bool = Query(False, description="Return unresolved analyst work"),
     eligible_for_handoff: bool = Query(False, description="Return records safe to hand off"),
+    evaluation_verdict: Annotated[
+        Optional[List[EvaluationVerdict]],
+        Query(description="Filter by evaluation gate verdict"),
+    ] = None,
 ):
     """List reports with pagination and filtering"""
     try:
@@ -1145,6 +1229,7 @@ async def list_reports(
                 min_quality_score=min_quality,
                 statuses=status,
                 review_statuses=review_status,
+                evaluation_verdicts=evaluation_verdict,
                 analyst_dispositions=analyst_disposition,
                 requires_action=requires_action,
                 eligible_for_handoff=eligible_for_handoff,
@@ -1156,6 +1241,7 @@ async def list_reports(
                 min_quality_score=min_quality,
                 statuses=status,
                 review_statuses=review_status,
+                evaluation_verdicts=evaluation_verdict,
                 analyst_dispositions=analyst_disposition,
                 requires_action=requires_action,
                 eligible_for_handoff=eligible_for_handoff,
@@ -1186,6 +1272,7 @@ async def list_reports(
                 "min_quality": min_quality,
                 "status": status,
                 "review_status": review_status,
+                "evaluation_verdict": evaluation_verdict,
                 "analyst_disposition": analyst_disposition,
                 "requires_action": requires_action,
                 "eligible_for_handoff": eligible_for_handoff,
@@ -1726,6 +1813,8 @@ async def search_reports(
             search_params["statuses"] = filters.statuses
         if filters.review_statuses:
             search_params["review_statuses"] = filters.review_statuses
+        if filters.evaluation_verdicts:
+            search_params["evaluation_verdicts"] = filters.evaluation_verdicts
         if filters.analyst_dispositions:
             search_params["analyst_dispositions"] = filters.analyst_dispositions
         if filters.requires_action:
@@ -1797,6 +1886,7 @@ async def get_search_filters(user: AuthenticatedUser = Depends(verify_jwt_token)
                 ],
                 "tags": [value for value in tags if not contains_virtual_event_promotion(value)],
                 "quality_range": {"min": 0.0, "max": 5.0},
+                "evaluation_verdict_options": [verdict.value for verdict in EvaluationVerdict],
                 "date_range_options": [
                     {"label": "Last 7 days", "days": 7},
                     {"label": "Last 30 days", "days": 30},
@@ -1909,6 +1999,7 @@ async def get_analytics(
                 else None
             )
             review_states = [analytics_review_status(record) for record in records]
+            verdict_overview = _verdict_overview_counts(records)
 
             projected, excluded_count, scan_limited = _recent_report_fields_sync(
                 limit=10, stored_total=total_reports, user_id=user_id
@@ -1929,6 +2020,10 @@ async def get_analytics(
                         generation_route=report.get("generation_route"),
                     ),
                     "evaluation_status": fields["evaluation_status"],
+                    "evaluation_verdict": fields["evaluation_verdict"],
+                    "checks_passed": fields["checks_passed"],
+                    "checks_total": fields["checks_total"],
+                    "blocking_failures": fields["blocking_failures"],
                     "review_status": fields["review_status"],
                     "analyst_disposition": fields["analyst_disposition"],
                     "eligible_for_judgment": fields["eligible_for_judgment"],
@@ -1965,14 +2060,17 @@ async def get_analytics(
                     ),
                     "unresolved_reports": counts["unresolved_reports"],
                     "accepted_reports": counts["accepted_reports"],
+                    **verdict_overview,
                 },
                 "trends": {
                     "daily_reports": trends["daily_reports"],
                     "threat_type_distribution": threat_distribution,
                     "quality_score_distribution": trends["quality_score_distribution"],
+                    "evaluation_verdict_distribution": trends["evaluation_verdict_distribution"],
                     "processing_time_trends": trends["processing_time_trends"],
                 },
                 "route_performance": build_route_performance(records),
+                "judge_calibration": build_judge_calibration(records),
                 "generation_failure_breakdown": build_generation_failure_breakdown(records),
                 "recent_activity": recent_activity,
                 "recent_activity_excluded_count": excluded_count,
@@ -2020,6 +2118,7 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
             )
             scored_reports = sum(record.quality_score is not None for record in records)
             review_states = [analytics_review_status(record) for record in records]
+            verdict_overview = _verdict_overview_counts(records)
 
             projected, excluded_count, scan_limited = _recent_report_fields_sync(
                 limit=5, stored_total=total_reports, user_id=user_id
@@ -2038,6 +2137,7 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
                         for state in review_states
                     ),
                     "unresolved_reports": counts["unresolved_reports"],
+                    **verdict_overview,
                 },
                 "threat_distribution": threat_stats,
                 "quality_distribution": quality_stats.get("distribution", []),
@@ -2048,6 +2148,10 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
                         "created_at": r["created_at"],
                         "quality_score": r.get("quality_score"),
                         "evaluation_status": fields["evaluation_status"],
+                        "evaluation_verdict": fields["evaluation_verdict"],
+                        "checks_passed": fields["checks_passed"],
+                        "checks_total": fields["checks_total"],
+                        "blocking_failures": fields["blocking_failures"],
                         "review_status": fields["review_status"],
                         "analyst_disposition": fields["analyst_disposition"],
                         "eligible_for_judgment": fields["eligible_for_judgment"],
