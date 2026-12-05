@@ -16,9 +16,9 @@ import {
   countActiveReportFilters,
   dateRangeFilterOptions,
   defaultReportQuery,
+  evaluationGateFilterOptions,
   formatTaxonomyLabel,
-  getQualityLabel,
-  qualityFilterOptions,
+  getEvaluationGatePresentation,
   reviewStateFilterOptions,
   reportSortOptions,
   reportQueryFromSearchParams,
@@ -34,7 +34,7 @@ import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-statu
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';
 
-type ReviewQueueControlKey = 'reviewState' | 'threatType' | 'minQuality' | 'dateRangeDays' | 'sortBy' | 'sortOrder';
+type ReviewQueueControlKey = 'reviewState' | 'threatType' | 'evaluationGate' | 'dateRangeDays' | 'sortBy' | 'sortOrder';
 
 type ReviewQueueControl = {
   key: ReviewQueueControlKey;
@@ -173,14 +173,21 @@ function ReportsWorkspace() {
     })) || []),
   ], [filterOptions]);
 
+  const sortByOptions = useMemo(
+    () => (filters.sortBy === 'quality_score'
+      ? [...reportSortOptions, { value: 'quality_score', label: 'Legacy 0–5 score' }]
+      : reportSortOptions),
+    [filters.sortBy],
+  );
+
   const reviewQueueControls: ReviewQueueControl[] = useMemo(() => [
     { key: 'reviewState', label: 'Review state', options: reviewStateFilterOptions },
     { key: 'threatType', label: 'Threat type', options: threatTypeOptions },
-    { key: 'minQuality', label: 'Minimum content quality', options: qualityFilterOptions },
+    { key: 'evaluationGate', label: 'Evaluation gate', options: evaluationGateFilterOptions },
     { key: 'dateRangeDays', label: 'Date range', options: dateRangeFilterOptions },
-    { key: 'sortBy', label: 'Sort by', options: reportSortOptions },
+    { key: 'sortBy', label: 'Sort by', options: sortByOptions },
     { key: 'sortOrder', label: 'Order', options: sortOrderOptions },
-  ], [threatTypeOptions]);
+  ], [sortByOptions, threatTypeOptions]);
 
   const handleFilterChange = (key: ReviewQueueControlKey, value: string) => {
     lastSyncedQueryRef.current = searchInput;
@@ -220,7 +227,7 @@ function ReportsWorkspace() {
               <p className="text-sm font-medium text-blue-700">Saved intelligence</p>
               <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">Review queue</h1>
               <p className="mt-4 text-lg leading-8 text-zinc-600">
-                Search saved threat profiles, compare content quality, and reopen each
+                Search saved threat profiles, filter by evaluation gate, and reopen each
                 record with its source-backed context.
               </p>
             </div>
@@ -431,15 +438,12 @@ function FailedRunLane({ groups }: { groups: FailedRunGroup[] }) {
 }
 
 function ReportReviewRecord({ report }: { report: Report }) {
-  const qualityLabel = getQualityLabel(report.quality_score);
-  const qualityValue = report.quality_score == null
-    ? qualityLabel
-    : `${qualityLabel} · ${report.quality_score.toFixed(2)}`;
+  const evaluationGate = getEvaluationGatePresentation(report);
   const reportRecordSignals: ReportRecordSignal[] = [
     {
-      label: 'Content quality',
-      value: qualityValue,
-      detail: 'Evaluator content score; readiness is tracked separately',
+      label: 'Evaluation gate',
+      value: evaluationGate.value,
+      detail: evaluationGate.detail,
     },
     {
       label: 'Generated',
@@ -464,8 +468,8 @@ function ReportReviewRecord({ report }: { report: Report }) {
             {report.tool_name}
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <span className="rounded-md bg-blue-50 px-2 py-1 text-sm font-medium text-blue-700">
-              {qualityValue}
+            <span className={`rounded-md px-2 py-1 text-sm font-medium ${evaluationGate.classes}`}>
+              {evaluationGate.value}
             </span>
             <span className={`rounded-md px-2 py-1 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
               {getReviewStatusLabel(report.review_status)}

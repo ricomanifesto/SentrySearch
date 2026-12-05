@@ -7,7 +7,13 @@ import { DashboardBriefingSignals } from '../src/components/DashboardBriefingSig
 import { ReviewStatusBanner } from '../src/components/report/ReviewStatusBanner';
 import { AnalystDispositionPanel } from '../src/components/report/AnalystDispositionPanel';
 import { NavigationSessionActions } from '../src/components/layout/Navigation';
-import type { AnalyticsDashboard, ExportConfig, RoutePerformance, SearchFilters } from '../src/lib/api-contracts';
+import type {
+  AnalyticsDashboard,
+  AnalyticsData,
+  ExportConfig,
+  RoutePerformance,
+  SearchFilters,
+} from '../src/lib/api-contracts';
 import { getRouteQualityPresentation } from '../src/lib/route-quality';
 import { getReportSectionLinks, splitReportContent } from '../src/lib/report-content';
 import { getReviewAttentionSummary } from '../src/lib/review-attention';
@@ -15,15 +21,19 @@ import { getGenerationFailurePresentation } from '../src/lib/generation-failure'
 import { buildReportExport } from '../src/lib/report-export';
 import { getExportScopeState } from '../src/lib/export-readiness';
 import {
+  getEvaluationGatePresentation,
+  getEvaluationVerdictLabel,
   reportQueryFromSearchParams,
   reportQuerySearchParams,
   reviewStatusesForState,
+  toListReportFilters,
   toSearchFilters,
   defaultReportQuery,
 } from '../src/lib/report-query';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
-import { api, ExportHandoffEligibilityError } from '../src/lib/api';
+import { api, ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
 import ReportsPage from '../src/app/reports/page';
+import AnalyticsPage from '../src/app/analytics/page';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
@@ -163,6 +173,12 @@ const emptyDashboard: AnalyticsDashboard = {
     failed_reports_this_week: 0,
     avg_quality_score: null,
     scored_reports: 0,
+    evaluated_v2_reports: 0,
+    gate_passed_reports: 0,
+    gate_needs_enhancement_reports: 0,
+    gate_failed_reports: 0,
+    legacy_likert_reports: 0,
+    rubric_pass_rate: null,
     needs_attention_reports: 0,
     unresolved_reports: 0,
   },
@@ -179,17 +195,63 @@ test('slow analytics renders a named loading state without impersonating an empt
   assert.match(html, /role="status"/);
   assert.match(html, /aria-label="Loading workspace briefing"/);
   assert.doesNotMatch(html, />0</);
-  assert.doesNotMatch(html, /No scored reports yet/);
+  assert.doesNotMatch(html, /No evaluated reports yet/);
 });
 
-test('a genuinely empty workspace states zero reports and no scored reports honestly', () => {
+test('a genuinely empty workspace states zero reports and no evaluated reports honestly', () => {
   const html = renderToStaticMarkup(
     <DashboardBriefingSignals analytics={emptyDashboard} isLoading={false} />,
   );
 
   assert.match(html, /Intelligence library/);
-  assert.match(html, /No scored reports yet/);
+  assert.match(html, /Evaluation gate/);
+  assert.match(html, /No evaluated reports yet/);
   assert.doesNotMatch(html, /Loading workspace briefing/);
+});
+
+test('a legacy-only workspace discloses retained 0-5 reports without grading them as 0% or empty', () => {
+  const legacyOnlyDashboard: AnalyticsDashboard = {
+    ...emptyDashboard,
+    summary: {
+      ...emptyDashboard.summary,
+      total_reports: 3,
+      avg_quality_score: 4.1,
+      scored_reports: 3,
+      evaluated_v2_reports: 0,
+      legacy_likert_reports: 3,
+      rubric_pass_rate: null,
+    },
+  };
+  const html = renderToStaticMarkup(
+    <DashboardBriefingSignals analytics={legacyOnlyDashboard} isLoading={false} />,
+  );
+
+  assert.match(html, /0 binary · 3 legacy/);
+  assert.match(html, /Retained reports use the retired 0–5 rubric; re-run evaluation for binary checks/);
+  assert.doesNotMatch(html, /0% passed|No evaluated reports yet/);
+});
+
+test('a binary-evaluated workspace leads with rubric pass rate and pass counts', () => {
+  const binaryDashboard: AnalyticsDashboard = {
+    ...emptyDashboard,
+    summary: {
+      ...emptyDashboard.summary,
+      total_reports: 5,
+      evaluated_v2_reports: 4,
+      gate_passed_reports: 3,
+      gate_needs_enhancement_reports: 1,
+      gate_failed_reports: 0,
+      legacy_likert_reports: 1,
+      rubric_pass_rate: 0.75,
+      unresolved_reports: 2,
+    },
+  };
+  const html = renderToStaticMarkup(
+    <DashboardBriefingSignals analytics={binaryDashboard} isLoading={false} />,
+  );
+
+  assert.match(html, /75% passed/);
+  assert.match(html, /3 of 4 binary-evaluated/);
 });
 
 test('an unscored saved report offers evaluator-only recovery without hiding its narrative', () => {
@@ -222,14 +284,125 @@ test('session resolution never paints public sign-in controls in an authenticate
   assert.doesNotMatch(html, /Sign up/);
 });
 
-test('report-library filters survive a URL round trip', () => {
+test('report-library filters survive a URL round trip with binary evaluation gates and legacy compatibility', () => {
   const initial = reportQueryFromSearchParams(new URLSearchParams(
-    'query=socgholish&threat_type=loader&min_quality=3.5&date_range=90&review_state=all&sort_by=quality_score&sort_order=asc',
+    'query=socgholish&threat_type=loader&evaluation_gate=fail&date_range=90&review_state=all&sort_by=evaluation_verdict&sort_order=asc',
   ));
   const restored = reportQueryFromSearchParams(reportQuerySearchParams(initial, 3));
 
   assert.deepEqual(restored, initial);
+  assert.equal(restored.evaluationGate, 'fail');
+  assert.equal(restored.sortBy, 'evaluation_verdict');
+  assert.deepEqual(toSearchFilters(initial).evaluation_verdicts, ['fail']);
+  assert.deepEqual(toListReportFilters(initial).evaluation_verdicts, ['fail']);
   assert.equal(reportQuerySearchParams(initial, 3).get('page'), '3');
+
+  // Old bookmarked URLs using min_quality and sort_by=quality_score still round-trip cleanly.
+  const legacyUrl = reportQueryFromSearchParams(new URLSearchParams(
+    'min_quality=3.5&sort_by=quality_score&sort_order=desc',
+  ));
+  assert.equal(legacyUrl.minQuality, '3.5');
+  assert.equal(legacyUrl.sortBy, 'quality_score');
+  assert.deepEqual(reportQueryFromSearchParams(reportQuerySearchParams(legacyUrl, 1)), legacyUrl);
+});
+
+test('evaluation gate presentation formats binary verdicts, check counts, legacy Likert, and unrecorded states', () => {
+  assert.equal(getEvaluationVerdictLabel('pass'), 'Passed all checks');
+  assert.equal(getEvaluationVerdictLabel('needs_enhancement'), 'Needs enhancement');
+  assert.equal(getEvaluationVerdictLabel('fail'), 'Failed gate');
+  assert.equal(getEvaluationVerdictLabel('legacy_likert'), 'Legacy 0–5 rubric');
+  assert.equal(getEvaluationVerdictLabel('unrecorded'), 'Not evaluated');
+
+  const passed = getEvaluationGatePresentation({
+    evaluation_verdict: 'pass',
+    checks_passed: 28,
+    checks_total: 28,
+    blocking_failures: 0,
+    quality_score: null,
+  });
+  assert.equal(passed.value, 'Passed · 28/28');
+  assert.equal(passed.badge, 'Passed rubric');
+  assert.match(passed.detail, /0 blocking failures/);
+
+  const enhance = getEvaluationGatePresentation({
+    evaluation_verdict: 'needs_enhancement',
+    checks_passed: 25,
+    checks_total: 28,
+    blocking_failures: 0,
+    advisory_failures: 3,
+    quality_score: null,
+  });
+  assert.equal(enhance.value, 'Enhance · 25/28');
+  assert.match(enhance.detail, /3 advisory failures/);
+
+  const failed = getEvaluationGatePresentation({
+    evaluation_verdict: 'fail',
+    checks_passed: 22,
+    checks_total: 28,
+    blocking_failures: 2,
+    quality_score: null,
+  });
+  assert.equal(failed.value, 'Failed · 2 blocking');
+  assert.match(failed.detail, /22\/28 checks passed/);
+
+  const legacy = getEvaluationGatePresentation({
+    evaluation_verdict: 'legacy_likert',
+    quality_score: 4.2,
+  });
+  assert.equal(legacy.value, 'Legacy · 4.20/5');
+  assert.match(legacy.detail, /Retired 0–5 rubric/);
+
+  const pending = getEvaluationGatePresentation({
+    evaluation_verdict: 'unrecorded',
+    evaluation_status: 'pending',
+    quality_score: null,
+  });
+  assert.equal(pending.value, 'Evaluation pending');
+});
+
+test('api.getReport preserves completed v2 binary verdicts when quality_score is null and api.listReports serializes evaluation_verdict', async () => {
+  const requests: string[] = [];
+  const testApi = new SentrySearchAPI({
+    adapter: async (config) => {
+      requests.push(config.url ?? '');
+      if (config.url?.startsWith('/api/reports/v2-report')) {
+        return {
+          data: {
+            ...SAMPLE_REPORT,
+            id: 'v2-report',
+            quality_score: null,
+            evaluation_verdict: 'pass',
+            evaluation_schema_version: 2,
+            checks_passed: 28,
+            checks_total: 28,
+            blocking_failures: 0,
+            advisory_failures: 0,
+            evaluation_status: undefined,
+            review_status: undefined,
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        };
+      }
+      return {
+        data: { reports: [], pagination: { page: 1, limit: 20, total: 0, pages: 0 } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      };
+    },
+  });
+
+  const detail = await testApi.getReport('v2-report');
+  assert.equal(detail.evaluation_verdict, 'pass');
+  assert.equal(detail.evaluation_status, 'completed');
+  assert.equal(detail.review_status, 'reviewable');
+
+  await testApi.listReports(1, 20, { evaluation_verdicts: ['pass', 'fail'] });
+  assert.match(requests[1], /evaluation_verdict=pass&evaluation_verdict=fail/);
 });
 
 test('the unresolved queue delegates current-vintage judgment semantics to the API', () => {
@@ -334,6 +507,46 @@ test('unsupported evaluator advice is named instead of presented as verified gui
   assert.match(html, /Unverified evaluator suggestions/);
   assert.match(html, /Populate IPs from the source ledger/);
   assert.match(html, /does not name a concrete admitted source-backed ips value/);
+});
+
+test('failed binary criterion checks surface concisely in the review status banner', () => {
+  const attention = getReviewAttentionSummary({
+    evaluation_schema_version: 2,
+    verdict: 'fail',
+    blocking_failures: 1,
+    advisory_failures: 1,
+    section_validations: {
+      detectionAndMitigation: {
+        verdict: 'fail',
+        checks: [
+          {
+            check_id: 'ioc.no_documentation_ip',
+            label: 'Operational indicators exclude documentation ranges',
+            severity: 'blocking',
+            source: 'deterministic',
+            passed: false,
+            finding: '198.51.100.87 is reserved under RFC 5737 TEST-NET-2.',
+          },
+          {
+            check_id: 'detection.telemetry_depth',
+            label: 'Detection steps specify telemetry sources',
+            severity: 'advisory',
+            source: 'judge',
+            passed: false,
+            finding: 'Name specific Windows event IDs alongside process creation.',
+          },
+        ],
+      },
+    },
+    consistency: { inconsistencies: [], recommendations: [] },
+  }, 2);
+  const html = renderToStaticMarkup(
+    <ReviewStatusBanner status="needs_attention" attention={attention} />,
+  );
+
+  assert.match(html, /Failed evaluation checks/);
+  assert.match(html, /198\.51\.100\.87 is reserved under RFC 5737 TEST-NET-2/);
+  assert.match(html, /Name specific Windows event IDs/);
 });
 
 test('recorded judgment owns operational readiness without erasing machine conflicts', () => {
@@ -531,6 +744,27 @@ test('ineligible report vintages expose no analyst judgment control', () => {
   assert.equal(html, '');
 });
 
+test('retained legacy Likert records offer re-evaluation to upgrade to binary checks without repeating research', () => {
+  const html = renderToStaticMarkup(
+    <AnalystDispositionPanel
+      report={{
+        ...SAMPLE_REPORT,
+        evaluation_verdict: 'legacy_likert',
+        evaluation_schema_version: 1,
+        quality_score: 4.1,
+        current_disposition: null,
+        analyst_disposition: 'unreviewed',
+      }}
+      onRecord={() => undefined}
+      onReevaluate={() => undefined}
+    />,
+  );
+
+  assert.match(html, /retired 0–5 rubric/);
+  assert.match(html, /binary criterion checks without repeating web research/);
+  assert.match(html, /Re-run evaluation/);
+});
+
 test('an empty export scope is named and cannot prepare a package', () => {
   const state = getExportScopeState({
     loading: false,
@@ -614,45 +848,218 @@ function routePerformance(overrides: Partial<RoutePerformance> & Pick<RoutePerfo
   };
 }
 
-test('route quality shows the 95% half-width beside the average in native points', () => {
+test('route quality presents binary rubric pass-rate intervals and separation notes', () => {
   const primary = routePerformance({
-    route: 'primary', report_count: 20, scored_report_count: 20, avg_quality_score: 4, quality_half_width: 1.5186, quality_interval: [2.4814, 5],
-  });
-
-  const presentation = getRouteQualityPresentation(primary, [primary], routeQualityLabels);
-
-  assert.equal(presentation.summary, '4.00 ± 1.52 average content quality');
-  assert.equal(presentation.indistinguishableNote, null);
-});
-
-test('route quality notes scored routes it cannot be distinguished from at 95%', () => {
-  const primary = routePerformance({
-    route: 'primary', scored_report_count: 20, avg_quality_score: 4, quality_half_width: 1.52, quality_interval: [2.48, 5],
+    route: 'primary',
+    report_count: 20,
+    evaluated_v2_count: 20,
+    gate_passed_count: 16,
+    pass_rate: 0.8,
+    pass_rate_half_width: 0.3,
+    pass_rate_interval: [0.5, 1.0],
+    pass_rate_distinguishable_from: [],
   });
   const fallback = routePerformance({
-    route: 'fallback', scored_report_count: 20, avg_quality_score: 3, quality_half_width: 1.52, quality_interval: [1.48, 4.52],
+    route: 'fallback',
+    report_count: 20,
+    evaluated_v2_count: 20,
+    gate_passed_count: 12,
+    pass_rate: 0.6,
+    pass_rate_half_width: 0.3,
+    pass_rate_interval: [0.3, 0.9],
+    pass_rate_distinguishable_from: [],
   });
-  const unscored = routePerformance({ route: 'legacy_aggregate', report_count: 3 });
-  const routes = [primary, fallback, unscored];
+  const unrecorded = routePerformance({ route: 'legacy_aggregate', report_count: 3 });
+  const routes = [primary, fallback, unrecorded];
 
+  const primaryPresentation = getRouteQualityPresentation(primary, routes, routeQualityLabels);
+  assert.equal(primaryPresentation.mode, 'binary');
+  assert.equal(primaryPresentation.summary, '80% ± 30% rubric pass rate');
   assert.equal(
-    getRouteQualityPresentation(primary, routes, routeQualityLabels).indistinguishableNote,
+    primaryPresentation.indistinguishableNote,
     'Not distinguishable from fallback synthesis route at 95% confidence',
   );
-  assert.deepEqual(getRouteQualityPresentation(unscored, routes, routeQualityLabels), {
-    summary: 'Content quality not scored',
+  assert.deepEqual(getRouteQualityPresentation(unrecorded, routes, routeQualityLabels), {
+    mode: 'unrecorded',
+    summary: 'Evaluation gate not recorded',
     indistinguishableNote: null,
+    intervalPercent: null,
+    pointPercent: null,
   });
 });
 
-test('route quality omits the note once intervals separate', () => {
+test('route quality omits the overlap note once binary pass-rate intervals separate and preserves legacy fallback', () => {
   const primary = routePerformance({
-    route: 'primary', scored_report_count: 185, avg_quality_score: 4.5, quality_half_width: 0.5, quality_interval: [4, 5], distinguishable_from: ['fallback'],
+    route: 'primary',
+    report_count: 100,
+    evaluated_v2_count: 100,
+    gate_passed_count: 90,
+    pass_rate: 0.9,
+    pass_rate_half_width: 0.14,
+    pass_rate_interval: [0.76, 1.0],
+    pass_rate_distinguishable_from: ['fallback'],
   });
   const fallback = routePerformance({
-    route: 'fallback', scored_report_count: 185, avg_quality_score: 3, quality_half_width: 0.5, quality_interval: [2.5, 3.5], distinguishable_from: ['primary'],
+    route: 'fallback',
+    report_count: 100,
+    evaluated_v2_count: 100,
+    gate_passed_count: 50,
+    pass_rate: 0.5,
+    pass_rate_half_width: 0.14,
+    pass_rate_interval: [0.36, 0.64],
+    pass_rate_distinguishable_from: ['primary'],
   });
 
   assert.equal(getRouteQualityPresentation(primary, [primary, fallback], routeQualityLabels).indistinguishableNote, null);
-  assert.equal(getRouteQualityPresentation(fallback, [primary, fallback], routeQualityLabels).summary, '3.00 ± 0.50 average content quality');
+  assert.equal(getRouteQualityPresentation(fallback, [primary, fallback], routeQualityLabels).summary, '50% ± 14% rubric pass rate');
+
+  const legacyOnly = routePerformance({
+    route: 'legacy_aggregate',
+    report_count: 10,
+    scored_report_count: 10,
+    evaluated_v2_count: 0,
+    avg_quality_score: 4.1,
+    quality_half_width: 0.5,
+    quality_interval: [3.6, 4.6],
+  });
+  const legacyPresentation = getRouteQualityPresentation(legacyOnly, [legacyOnly], routeQualityLabels);
+  assert.equal(legacyPresentation.mode, 'legacy');
+  assert.equal(legacyPresentation.summary, '4.10 ± 0.50 legacy 0–5 average');
+});
+
+function renderAnalyticsWorkspace(data: AnalyticsData) {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(['analytics', '30d'], data);
+  const workspace = AnalyticsPage().props.children;
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        {workspace}
+      </QueryClientProvider>,
+    );
+  } finally {
+    client.clear();
+  }
+}
+
+const baseAnalyticsData: AnalyticsData = {
+  overview: {
+    total_reports: 10,
+    reports_last_24h: 2,
+    reports_last_7d: 5,
+    reports_in_period: 8,
+    avg_quality_score: null,
+    avg_processing_time_ms: 42000,
+    most_common_threat_type: 'remote_access_trojan',
+    generation_completion_rate: 0.875,
+    terminal_reports: 8,
+    scored_reports: 0,
+    unscored_reports: 8,
+    evaluated_v2_reports: 7,
+    gate_passed_reports: 5,
+    gate_needs_enhancement_reports: 1,
+    gate_failed_reports: 1,
+    legacy_likert_reports: 1,
+    rubric_pass_rate: 5 / 7,
+    evaluation_failed_reports: 0,
+    generation_failed_reports: 1,
+    reviewable_reports: 5,
+    needs_attention_reports: 2,
+    unresolved_reports: 3,
+    accepted_reports: 4,
+  },
+  trends: {
+    daily_reports: [],
+    threat_type_distribution: [{ threat_type: 'remote_access_trojan', count: 5, percentage: 62.5 }],
+    quality_score_distribution: [],
+    evaluation_verdict_distribution: [
+      { verdict: 'pass', count: 5, percentage: 62.5 },
+      { verdict: 'needs_enhancement', count: 1, percentage: 12.5 },
+      { verdict: 'fail', count: 1, percentage: 12.5 },
+    ],
+    processing_time_trends: [],
+  },
+  judge_calibration: {
+    calibrated_count: 6,
+    uncalibrated_evaluated_count: 1,
+    true_pass_count: 3,
+    true_flag_count: 1,
+    false_pass_count: 1,
+    false_flag_count: 1,
+    agreement_rate: 4 / 6,
+    agreement_half_width: 0.35,
+    agreement_interval: [0.31, 1.0],
+    false_pass_rate: 0.25,
+  },
+  route_performance: [
+    routePerformance({
+      route: 'primary',
+      report_count: 7,
+      runtime_recorded_count: 7,
+      evaluated_v2_count: 7,
+      gate_passed_count: 5,
+      pass_rate: 5 / 7,
+      pass_rate_half_width: 0.38,
+      pass_rate_interval: [0.33, 1.0],
+      pass_rate_distinguishable_from: [],
+      avg_processing_time_ms: 42000,
+    }),
+  ],
+  generation_failure_breakdown: [],
+  recent_activity: [
+    {
+      id: 'rep-v2-1',
+      tool_name: 'Noodle RAT',
+      quality_score: null,
+      evaluation_verdict: 'fail',
+      checks_passed: 22,
+      checks_total: 28,
+      blocking_failures: 2,
+      processing_time_ms: 42000,
+      created_at: '2026-08-14T12:00:00.000Z',
+      generation_used_fallback: false,
+      generation_route_scope: 'synthesis',
+      evaluation_status: 'completed',
+      review_status: 'needs_attention',
+      analyst_disposition: 'needs_revision',
+      eligible_for_judgment: true,
+      status: 'completed',
+    },
+  ],
+};
+
+test('analytics renders the Judge-Analyst Calibration 2x2 matrix and binary route pass-rate comparison', () => {
+  const html = renderAnalyticsWorkspace(baseAnalyticsData);
+
+  assert.match(html, /data-contract="Analytics\.JudgeCalibration\.v1"/);
+  assert.match(html, /Judge–analyst calibration/);
+  assert.match(html, /67% ± 35% agreement/);
+  assert.match(html, /Agreed pass/);
+  assert.match(html, /Agreed flag/);
+  assert.match(html, /False pass/);
+  assert.match(html, /False flag/);
+  assert.match(html, /Evaluation gate: Failed · 2 blocking/);
+  assert.match(html, /71% ± 38% rubric pass rate/);
+  assert.doesNotMatch(html, /Content quality:/);
+});
+
+test('analytics renders an honest empty calibration state before dispositions arrive', () => {
+  const html = renderAnalyticsWorkspace({
+    ...baseAnalyticsData,
+    judge_calibration: {
+      calibrated_count: 0,
+      uncalibrated_evaluated_count: 4,
+      true_pass_count: 0,
+      true_flag_count: 0,
+      false_pass_count: 0,
+      false_flag_count: 0,
+      agreement_rate: null,
+      agreement_half_width: null,
+      agreement_interval: null,
+      false_pass_rate: null,
+    },
+  });
+
+  assert.match(html, /Awaiting analyst dispositions/);
+  assert.match(html, /4 evaluated reports awaiting analyst disposition/);
 });

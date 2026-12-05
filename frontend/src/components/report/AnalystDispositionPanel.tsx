@@ -165,7 +165,7 @@ export function AnalystDispositionPanel({
         >
           {gate.status === 'submitting' ? 'Recording judgment…' : 'Record judgment'}
         </button>
-        {report.current_disposition ? (
+        {report.current_disposition || report.evaluation_verdict === 'legacy_likert' ? (
           <button
             type="button"
             disabled={disabled || reevaluationPending}
@@ -177,6 +177,11 @@ export function AnalystDispositionPanel({
         ) : null}
         <p className="text-sm text-zinc-500">Applies to evaluation {report.evaluation_attempts}.</p>
       </div>
+      {report.evaluation_verdict === 'legacy_likert' ? (
+        <p className="mt-3 text-sm leading-6 text-zinc-600">
+          This record uses the retired 0–5 rubric. Use Re-run evaluation to upgrade it to binary criterion checks without repeating web research.
+        </p>
+      ) : null}
       {failed ? (
         <p className="mt-3 text-sm text-red-700" role="alert">
           The judgment was not recorded. The existing audit history is unchanged.

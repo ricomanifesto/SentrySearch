@@ -7,10 +7,56 @@ import type {
 export type ReviewAttentionSummary = {
   headline: string;
   evidenceFindings: string[];
+  failedChecks: string[];
   conflicts: string[];
   recommendations: string[];
   unverifiedRecommendations: string[];
 };
+
+function failedCriterionChecks(assessment: Record<string, unknown>): {
+  items: string[];
+  blockingCount: number;
+  advisoryCount: number;
+} {
+  const sections = assessment.section_validations;
+  if (!sections || typeof sections !== 'object') {
+    return { items: [], blockingCount: 0, advisoryCount: 0 };
+  }
+  const blocking: string[] = [];
+  const advisory: string[] = [];
+  for (const validation of Object.values(sections as Record<string, unknown>)) {
+    if (!validation || typeof validation !== 'object') continue;
+    const checks = (validation as Record<string, unknown>).checks;
+    if (!Array.isArray(checks)) continue;
+    for (const entry of checks) {
+      if (!entry || typeof entry !== 'object') continue;
+      const check = entry as Record<string, unknown>;
+      if (check.passed !== false) continue;
+      const severity = check.severity === 'blocking' ? 'blocking' : 'advisory';
+      const label = typeof check.label === 'string' && check.label.trim().length > 0
+        ? check.label.trim()
+        : typeof check.check_id === 'string' && check.check_id.trim().length > 0
+          ? check.check_id.trim()
+          : 'Evaluation criterion';
+      const finding = typeof check.finding === 'string' ? check.finding.trim() : '';
+      const prefix = severity === 'blocking' ? 'Blocking' : 'Advisory';
+      const text = finding ? `${prefix} · ${label}: ${finding}` : `${prefix} · ${label}`;
+      if (severity === 'blocking') {
+        blocking.push(text);
+      } else {
+        advisory.push(text);
+      }
+    }
+  }
+  const deduplicated = [...blocking, ...advisory]
+    .filter((value, index, values) => values.indexOf(value) === index)
+    .slice(0, 8);
+  return {
+    items: deduplicated,
+    blockingCount: blocking.length,
+    advisoryCount: advisory.length,
+  };
+}
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value)
@@ -79,6 +125,7 @@ export function getReviewAttentionSummary(
           ? 'Operational reuse is blocked by deterministic evidence checks.'
           : 'Operational reuse is blocked because evidence admissibility was not assessed.',
         evidenceFindings,
+        failedChecks: [],
         conflicts: [],
         recommendations: [],
         unverifiedRecommendations: [],
@@ -86,7 +133,7 @@ export function getReviewAttentionSummary(
     }
     return sourceCount > 0
       ? null
-      : { headline: 'No structured source evidence is attached.', evidenceFindings: [], conflicts: [], recommendations: [], unverifiedRecommendations: [] };
+      : { headline: 'No structured source evidence is attached.', evidenceFindings: [], failedChecks: [], conflicts: [], recommendations: [], unverifiedRecommendations: [] };
   }
   const summary = assessment.summary && typeof assessment.summary === 'object'
     ? assessment.summary as Record<string, unknown>
@@ -95,6 +142,17 @@ export function getReviewAttentionSummary(
     ? assessment.consistency as Record<string, unknown>
     : {};
   const conflicts = stringList(consistency.inconsistencies);
+  const {
+    items: failedChecks,
+    blockingCount: countedBlocking,
+    advisoryCount: countedAdvisory,
+  } = failedCriterionChecks(assessment);
+  const blockingFailures = Number(assessment.blocking_failures ?? summary.blocking_failures ?? countedBlocking ?? 0);
+  const advisoryFailures = Number(assessment.advisory_failures ?? summary.advisory_failures ?? countedAdvisory ?? 0);
+  const isV2Assessment = assessment.evaluation_schema_version === 2
+    || blockingFailures > 0
+    || advisoryFailures > 0
+    || failedChecks.length > 0;
   const recommendations = [
     ...stringList(assessment.recommendations),
     ...stringList(consistency.recommendations),
@@ -107,9 +165,11 @@ export function getReviewAttentionSummary(
   const enhance = Number(summary.enhance_sections ?? 0);
   const reasons = [
     conflicts.length ? `${conflicts.length} cross-section conflict${conflicts.length === 1 ? '' : 's'}` : '',
-    failed ? `${failed} failed section${failed === 1 ? '' : 's'}` : '',
+    blockingFailures ? `${blockingFailures} blocking criterion failure${blockingFailures === 1 ? '' : 's'}` : '',
+    advisoryFailures ? `${advisoryFailures} advisory criterion failure${advisoryFailures === 1 ? '' : 's'}` : '',
+    !isV2Assessment && failed ? `${failed} failed section${failed === 1 ? '' : 's'}` : '',
     unavailable ? `${unavailable} unavailable section${unavailable === 1 ? '' : 's'}` : '',
-    enhance ? `${enhance} section${enhance === 1 ? '' : 's'} marked to enhance` : '',
+    !isV2Assessment && enhance ? `${enhance} section${enhance === 1 ? '' : 's'} marked to enhance` : '',
     sourceCount < 1 ? 'no operational source evidence' : '',
     evidenceStatus === 'blocked' ? `${evidenceFindings.length || 1} deterministic evidence blocker${evidenceFindings.length === 1 ? '' : 's'}` : '',
     evidenceStatus === 'unassessed' ? 'no deterministic evidence-admissibility record' : '',
@@ -125,6 +185,7 @@ export function getReviewAttentionSummary(
       ? resolveConflictHeadline(reasons, analystDisposition, acceptanceEligible)
       : `Analyst review is required: ${sentenceList(reasons)}.`,
     evidenceFindings,
+    failedChecks,
     conflicts,
     recommendations,
     unverifiedRecommendations,

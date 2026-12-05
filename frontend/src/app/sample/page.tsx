@@ -4,11 +4,13 @@ import { ArrowLeftIcon, ArrowRightIcon } from '@heroicons/react/24/outline';
 import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
 import { ReportNarrative } from '@/components/report/ReportNarrative';
 import { SourceEvidence } from '@/components/report/SourceEvidence';
-import { formatTaxonomyLabel, getQualityLabel } from '@/lib/report-query';
+import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
 
+const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
+
 const sampleSignals = [
-  { label: 'Content quality', value: `${SAMPLE_REPORT.quality_score?.toFixed(2)} / 5.00`, detail: `${getQualityLabel(SAMPLE_REPORT.quality_score)} · readiness tracked separately` },
+  { label: 'Evaluation gate', value: sampleGate.value, detail: `${sampleGate.detail} · readiness tracked separately` },
   { label: 'Category', value: formatTaxonomyLabel(SAMPLE_REPORT.category), detail: 'Canonical report category' },
   { label: 'Threat family', value: formatTaxonomyLabel(SAMPLE_REPORT.threat_type), detail: 'Canonical report classification' },
   { label: 'Sources', value: `${SAMPLE_REPORT.web_sources.length} cited`, detail: 'Open and inspect each source' },
@@ -43,8 +45,8 @@ export default function SampleReport() {
           <p className="text-sm font-medium text-blue-700">Threat intelligence report</p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <h1 className="text-3xl font-semibold tracking-tight text-zinc-950">{SAMPLE_REPORT.tool_name}</h1>
-            <span className="rounded-md bg-blue-50 px-2 py-1 text-sm font-medium text-blue-700">
-              {getQualityLabel(SAMPLE_REPORT.quality_score)}
+            <span className={`rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
+              {sampleGate.badge}
             </span>
           </div>
           <p className="mt-4 max-w-2xl text-lg leading-8 text-zinc-600">

@@ -66,7 +66,7 @@ const expectations = [
   {
     name: 'uses a canonical briefing signals collection',
     source: briefingSignals,
-    pattern: /const signals = \[[\s\S]*label: 'Intelligence library'[\s\S]*label: 'Completed this week'[\s\S]*label: 'Content quality'/,
+    pattern: /const signals = \[[\s\S]*label: 'Intelligence library'[\s\S]*label: 'Completed this week'[\s\S]*label: 'Evaluation gate'/,
   },
   {
     name: 'renders briefing signals from the canonical collection',
@@ -104,9 +104,24 @@ const expectations = [
     pattern: /refetchReports/,
   },
   {
-    name: 'does not grade an unscored workspace as zero',
+    name: 'does not grade an unevaluated workspace as zero',
     source: briefingSignals,
-    pattern: /No scored reports yet/,
+    pattern: /No evaluated reports yet/,
+  },
+  {
+    name: 'discloses retained legacy Likert records honestly when no binary evaluations exist',
+    source: briefingSignals,
+    pattern: /Retained reports use the retired 0–5 rubric/,
+  },
+  {
+    name: 'uses binary evaluation gate labels in the dashboard review queue',
+    source: dashboard,
+    pattern: /getEvaluationGatePresentation\(report\)/,
+  },
+  {
+    name: 'does not render legacy Likert quality labels on the dashboard',
+    source: dashboard,
+    absentPattern: /getQualityLabel|\/ 5\.00/,
   },
   {
     name: 'does not fall back to a zero confidence score',

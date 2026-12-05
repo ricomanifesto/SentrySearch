@@ -38,6 +38,16 @@ const expectations = [
     pattern: /href="\/auth\/signup"/,
   },
   {
+    name: 'uses binary evaluation gate labels on the landing sample card',
+    source: landing,
+    pattern: /getEvaluationGatePresentation\(SAMPLE_REPORT\)/,
+  },
+  {
+    name: 'does not render legacy Likert labels on the landing page',
+    source: landing,
+    absentPattern: /getQualityLabel/,
+  },
+  {
     name: 'keeps mobile overflow guarded',
     source: landing,
     pattern: /overflow-x-hidden/,

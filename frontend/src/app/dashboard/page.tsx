@@ -15,7 +15,7 @@ import { formatRelativeTime } from '@/lib/utils';
 import { ActivityFeed } from '@/components/ActivityFeed';
 import { AuthGuard } from '@/components/AuthGuard';
 import { DashboardBriefingSignals } from '@/components/DashboardBriefingSignals';
-import { getQualityLabel } from '@/lib/report-query';
+import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 
@@ -152,7 +152,7 @@ export default function Dashboard() {
                 ) : recentReports?.reports.length ? (
                   <ul className="divide-y divide-zinc-100">
                     {recentReports.reports.map((report) => {
-                      const qualityLabel = getQualityLabel(report.quality_score);
+                      const evaluationGate = getEvaluationGatePresentation(report);
                       return (
                         <li key={report.id} className="flex items-center justify-between gap-3 py-3 first:pt-0">
                           <div className="min-w-0">
@@ -165,8 +165,8 @@ export default function Dashboard() {
                             <p className="text-sm text-zinc-500">{formatRelativeTime(report.created_at)}</p>
                           </div>
                           <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span className="rounded-md bg-zinc-100 px-2 py-1 text-sm text-zinc-700">
-                              {qualityLabel}{report.quality_score == null ? '' : ` · ${Number(report.quality_score).toFixed(2)}`}
+                            <span className={`rounded-md px-2 py-1 text-sm font-medium ${evaluationGate.classes}`}>
+                              {evaluationGate.value}
                             </span>
                             <span className={`rounded-md px-2 py-1 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
                               {getReviewStatusLabel(report.review_status)}

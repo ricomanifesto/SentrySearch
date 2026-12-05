@@ -18,7 +18,7 @@ import { api, type GenerationStage, type ReportDetail, type StoredAnalystDisposi
 import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } from '@/lib/utils';
 import { portableCitations } from '@/lib/portable-markdown';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
-import { formatTaxonomyLabel, getQualityLabel } from '@/lib/report-query';
+import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReportSectionLinks, splitReportContent, type ReportContentParts, type ReportSectionLink } from '@/lib/report-content';
 import { getReviewAttentionSummary } from '@/lib/review-attention';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';
@@ -44,6 +44,12 @@ const LOCAL_EVIDENCE_COVERAGE_FIXTURE_ID = 'local-evidence-coverage-fixture';
 const localReportDetailFixture: ReportDetail = {
   ...SAMPLE_REPORT,
   id: LOCAL_REPORT_DETAIL_FIXTURE_ID,
+  evaluation_verdict: 'unrecorded',
+  evaluation_schema_version: null,
+  checks_passed: null,
+  checks_total: null,
+  blocking_failures: null,
+  advisory_failures: null,
   quality_score: null,
   evaluation_status: 'failed',
   evaluation_error_code: 'evaluator_unavailable',
@@ -87,6 +93,13 @@ const localReviewAttentionFixture: ReportDetail = {
   ...SAMPLE_REPORT,
   id: LOCAL_REVIEW_ATTENTION_FIXTURE_ID,
   classification_status: 'reconciled',
+  evaluation_verdict: 'needs_enhancement',
+  evaluation_schema_version: 2,
+  checks_passed: 24,
+  checks_total: 28,
+  blocking_failures: 0,
+  advisory_failures: 4,
+  quality_score: null,
   review_status: 'needs_attention',
   analyst_disposition: 'needs_revision',
   eligible_for_acceptance: false,
@@ -118,16 +131,56 @@ const localReviewAttentionFixture: ReportDetail = {
     },
   ],
   quality_assessment: {
-    overall_score: 3.5,
+    evaluation_schema_version: 2,
+    verdict: 'needs_enhancement',
+    overall_score: null,
+    checks_passed: 24,
+    checks_total: 28,
+    blocking_failures: 0,
+    advisory_failures: 4,
+    section_validations: {
+      detectionAndMitigation: {
+        section: 'detectionAndMitigation',
+        is_critical: true,
+        was_evaluated: true,
+        verdict: 'needs_enhancement',
+        checks_passed: 3,
+        checks_total: 5,
+        blocking_failures: 0,
+        advisory_failures: 2,
+        checks: [
+          {
+            check_id: 'detection.direct_source_citation',
+            label: 'Detection claims cite direct operational sources',
+            severity: 'advisory',
+            source: 'judge',
+            passed: false,
+            finding: 'One detection claim needs a direct source link before operational reuse.',
+          },
+        ],
+      },
+    },
     summary: {
       total_sections: 7,
+      evaluated_sections: 7,
       passed_sections: 5,
       enhance_sections: 2,
       failed_sections: 0,
       unavailable_sections: 0,
+      checks_passed: 24,
+      checks_total: 28,
+      blocking_failures: 0,
+      advisory_failures: 4,
     },
     consistency: {
-      consistency_score: 3.5,
+      was_evaluated: true,
+      passed: false,
+      checks_passed: 2,
+      checks_total: 4,
+      timeline_consistent: false,
+      technical_claims_consistent: true,
+      terminology_consistent: true,
+      evidence_boundaries_respected: false,
       inconsistencies: [
         'The observed-use timeline needs reconciliation with the profile metadata date.',
         'One detection claim needs a direct source link before operational reuse.',
@@ -162,6 +215,12 @@ const localFailedGenerationFixture: ReportDetail = {
       },
     ],
   },
+  evaluation_verdict: 'unrecorded',
+  evaluation_schema_version: null,
+  checks_passed: null,
+  checks_total: null,
+  blocking_failures: null,
+  advisory_failures: null,
   evaluation_status: 'unrecorded',
   evaluation_attempts: 0,
   review_status: 'generation_failed',
@@ -182,7 +241,13 @@ const localEvidenceSafetyFixture: ReportDetail = {
   category: 'malware',
   threat_type: 'remote_access_trojan',
   content_preview: 'A local regression fixture for documentation-only infrastructure and training-source exclusion.',
-  quality_score: 4.4,
+  evaluation_verdict: 'fail',
+  evaluation_schema_version: 2,
+  checks_passed: 22,
+  checks_total: 28,
+  blocking_failures: 2,
+  advisory_failures: 4,
+  quality_score: null,
   review_status: 'needs_attention',
   analyst_disposition: 'unreviewed',
   eligible_for_judgment: true,
@@ -274,11 +339,72 @@ const localEvidenceSafetyFixture: ReportDetail = {
   ],
   search_tags: ['noodle-rat', 'adversarial-fixture', 'evidence-safety'],
   quality_assessment: {
-    overall_score: 4.4,
-    needs_improvement: false,
-    critical_issues: [],
-    summary: { passed_sections: 7, failed_sections: 0, unavailable_sections: 0 },
-    consistency: { consistency_score: 4.5, inconsistencies: [], recommendations: [] },
+    evaluation_schema_version: 2,
+    verdict: 'fail',
+    overall_score: null,
+    checks_passed: 22,
+    checks_total: 28,
+    blocking_failures: 2,
+    advisory_failures: 4,
+    needs_improvement: true,
+    critical_issues: [
+      'Operational indicator 198.51.100.87 is documentation-only TEST-NET-2 address space.',
+      'Operational claim cites excluded training scenario source S1.',
+    ],
+    section_validations: {
+      detectionAndMitigation: {
+        section: 'detectionAndMitigation',
+        is_critical: true,
+        was_evaluated: true,
+        verdict: 'fail',
+        checks_passed: 2,
+        checks_total: 4,
+        blocking_failures: 2,
+        advisory_failures: 0,
+        checks: [
+          {
+            check_id: 'evidence.no_documentation_ip',
+            label: 'Operational indicators exclude documentation-only ranges',
+            severity: 'blocking',
+            source: 'deterministic',
+            passed: false,
+            finding: '198.51.100.87 belongs to RFC 5737 TEST-NET-2 documentation space.',
+          },
+          {
+            check_id: 'evidence.operational_source_purpose',
+            label: 'Operational claims cite admitted operational sources',
+            severity: 'blocking',
+            source: 'deterministic',
+            passed: false,
+            finding: 'Operational claim cites S1, which is excluded as a training scenario.',
+          },
+        ],
+      },
+    },
+    summary: {
+      total_sections: 7,
+      evaluated_sections: 7,
+      passed_sections: 6,
+      enhance_sections: 0,
+      failed_sections: 1,
+      unavailable_sections: 0,
+      checks_passed: 22,
+      checks_total: 28,
+      blocking_failures: 2,
+      advisory_failures: 4,
+    },
+    consistency: {
+      was_evaluated: true,
+      passed: false,
+      checks_passed: 3,
+      checks_total: 4,
+      timeline_consistent: true,
+      technical_claims_consistent: true,
+      terminology_consistent: true,
+      evidence_boundaries_respected: false,
+      inconsistencies: [],
+      recommendations: [],
+    },
   },
   threat_data: {
     profileId: 'local-noodle-rat-adversarial-fixture',
@@ -309,6 +435,12 @@ const localEvidenceCoverageFixture: ReportDetail = {
   generation_failure_stage: 'validating',
   generation_error_code: 'evidence_incomplete',
   generation_retryable: true,
+  evaluation_verdict: 'unrecorded',
+  evaluation_schema_version: null,
+  checks_passed: null,
+  checks_total: null,
+  blocking_failures: null,
+  advisory_failures: null,
   evaluation_status: 'unrecorded',
   evaluation_attempts: 0,
   evaluated_at: null,
@@ -706,14 +838,13 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
     case 'completed': {
       const report = viewState.report;
-      const qualityScore = report.quality_score;
-      const qualityLabel = getQualityLabel(qualityScore);
+      const evaluationGate = getEvaluationGatePresentation(report);
 
   const recordSummarySignals = [
     {
-      label: 'Content quality',
-      value: qualityScore == null ? qualityLabel : `${qualityScore.toFixed(2)} / 5.00`,
-      detail: qualityLabel,
+      label: 'Evaluation gate',
+      value: evaluationGate.value,
+      detail: evaluationGate.detail,
     },
     {
       label: 'Category',
@@ -846,7 +977,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           {recordSummarySignals.map((signal) => (
             <div key={signal.label} className="min-w-0">
               <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className="mt-1 truncate text-base font-semibold capitalize text-zinc-950">{signal.value}</dd>
+              <dd className="mt-1 truncate text-base font-semibold text-zinc-950">{signal.value}</dd>
               <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
             </div>
           ))}
@@ -969,7 +1100,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             {appendixOpen ? (
               <>
                 <p className="mt-2 text-sm leading-6 text-zinc-500">
-                  Inspect section scores and recommendations separately from the operational narrative.
+                  Inspect section check results and recommendations separately from the operational narrative.
                 </p>
                 <ReportNarrative markdown={contentParts.appendices} />
               </>

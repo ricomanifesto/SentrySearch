@@ -60,7 +60,7 @@ const expectations = [
   },
   {
     name: 'uses a canonical analytics metric signals collection',
-    pattern: /const metricSignals = \[[\s\S]*label: 'Reports in window'[\s\S]*label: 'Content quality'[\s\S]*label: 'Unresolved work'[\s\S]*label: 'Generation completion'/,
+    pattern: /const metricSignals = \[[\s\S]*label: 'Reports in window'[\s\S]*label: 'Evaluation gate'[\s\S]*label: 'Unresolved work'[\s\S]*label: 'Generation completion'/,
   },
   {
     name: 'renders analytics metric signals from the canonical collection',
@@ -83,12 +83,24 @@ const expectations = [
     absentPattern: /<Card /,
   },
   {
+    name: 'declares the judge-analyst calibration contract and 2x2 matrix',
+    pattern: /const calibrationCells = \[[\s\S]*label: 'Agreed pass'[\s\S]*label: 'Agreed flag'[\s\S]*label: 'False pass'[\s\S]*label: 'False flag'[\s\S]*data-contract="Analytics\.JudgeCalibration\.v1"[\s\S]*Judge–analyst calibration/,
+  },
+  {
+    name: 'surfaces an honest empty calibration state before dispositions arrive',
+    pattern: /uncalibrated_evaluated_count[\s\S]*Awaiting analyst dispositions/,
+  },
+  {
     name: 'frames recent activity as a review timeline',
     pattern: /Review timeline/,
   },
   {
-    name: 'uses content quality language for activity scores',
-    pattern: /Content quality:/,
+    name: 'uses evaluation gate language for activity verdicts',
+    pattern: /Evaluation gate:/,
+  },
+  {
+    name: 'removes legacy Likert activity labels from the review timeline',
+    absentPattern: /Content quality:/,
   },
   {
     name: 'frames threat distribution as a coverage map',
@@ -107,16 +119,20 @@ const expectations = [
     pattern: /primary: 'Requested synthesis route'[\s\S]*fallback: 'Fallback synthesis route'[\s\S]*legacy_aggregate: 'Legacy aggregate route'[\s\S]*unrecorded: 'Legacy \/ unrecorded'/,
   },
   {
-    name: 'compares quality and runtime without fabricating missing values',
-    pattern: /avg_quality_score == null[\s\S]*Content quality not scored[\s\S]*avg_processing_time_ms == null[\s\S]*Runtime not recorded/,
+    name: 'compares evaluation pass rates and runtime without fabricating missing values',
+    pattern: /Evaluation gate not recorded[\s\S]*avg_processing_time_ms == null[\s\S]*Runtime not recorded/,
   },
   {
-    name: 'shows per-route quality uncertainty from the analytics read model',
+    name: 'shows per-route pass-rate uncertainty from the analytics read model',
     pattern: /getRouteQualityPresentation\(route, routePerformance, routeLabels\)[\s\S]*quality\.summary[\s\S]*quality\.indistinguishableNote/,
   },
   {
-    name: 'explains the route quality interval and its ranking limit',
-    pattern: /95% sample-size interval on the 0–5 quality scale[\s\S]*cannot be ranked/,
+    name: 'explains the route pass-rate interval and its ranking limit',
+    pattern: /95% Hoeffding sample-size interval on the \[0%, 100%\] rubric pass-rate scale[\s\S]*cannot be ranked/,
+  },
+  {
+    name: 'does not retain the retired 0-5 route scale explanation',
+    absentPattern: /0–5 quality scale/,
   },
   {
     name: 'marks fallback-built reports in recent activity',
@@ -148,7 +164,7 @@ const expectations = [
   },
   {
     name: 'shows route metric denominators and exclusions explicitly',
-    pattern: /scored_report_count[\s\S]*runtime_recorded_count/,
+    pattern: /evaluated_v2_count[\s\S]*gate_passed_count[\s\S]*runtime_recorded_count/,
   },
   {
     name: 'does not restore the meaningless metric readiness card',

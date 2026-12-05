@@ -11,6 +11,7 @@ import type {
   ActivityEvent,
   AnalyticsDashboard,
   AnalyticsData,
+  EvaluationVerdict,
   ExportConfig,
   ListReportFilters,
   PaginatedResponse,
@@ -73,6 +74,10 @@ export function mapDashboardAnalyticsToActivities(
         : `Completed ${report.tool_name}`,
     metadata: {
       tool_name: report.tool_name,
+      evaluation_verdict: report.evaluation_verdict,
+      checks_passed: report.checks_passed,
+      checks_total: report.checks_total,
+      blocking_failures: report.blocking_failures,
       quality_score: report.quality_score,
       review_status: report.review_status,
     },
@@ -181,6 +186,7 @@ export class SentrySearchAPI {
     if (filters?.query) params.append('query', filters.query);
     if (filters?.threat_type) params.append('threat_type', filters.threat_type);
     if (filters?.min_quality) params.append('min_quality', filters.min_quality.toString());
+    filters?.evaluation_verdicts?.forEach((verdict) => params.append('evaluation_verdict', verdict));
     filters?.statuses?.forEach((status) => params.append('status', status));
     filters?.review_statuses?.forEach((status) => params.append('review_status', status));
     filters?.analyst_dispositions?.forEach((state) => params.append('analyst_disposition', state));
@@ -196,13 +202,26 @@ export class SentrySearchAPI {
   async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
     const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
     const report = response.data as ReportDetail;
+    const assessmentVerdict = report.quality_assessment?.verdict;
+    const derivedVerdict: EvaluationVerdict = report.evaluation_verdict
+      ?? (assessmentVerdict === 'pass' || assessmentVerdict === 'needs_enhancement' || assessmentVerdict === 'fail'
+        ? assessmentVerdict
+        : report.quality_score != null
+          ? 'legacy_likert'
+          : 'unrecorded');
+    const hasCompletedEvaluation = derivedVerdict !== 'unrecorded' || report.evaluation_schema_version === 2;
     return {
       ...report,
+      evaluation_verdict: derivedVerdict,
       generation_stage: report.generation_stage
         ?? (report.status === 'generating' ? 'queued' : report.status ?? 'completed'),
-      evaluation_status: report.evaluation_status ?? (report.quality_score == null ? 'unrecorded' : 'completed'),
+      evaluation_status: report.evaluation_status ?? (hasCompletedEvaluation ? 'completed' : 'unrecorded'),
       evaluation_attempts: report.evaluation_attempts ?? 0,
-      review_status: report.review_status ?? (report.quality_score == null ? 'needs_evaluation' : 'needs_attention'),
+      review_status: report.review_status ?? (
+        hasCompletedEvaluation
+          ? (derivedVerdict === 'pass' ? 'reviewable' : 'needs_attention')
+          : 'needs_evaluation'
+      ),
       analyst_disposition: report.analyst_disposition ?? 'unreviewed',
       eligible_for_judgment: report.eligible_for_judgment === true,
       eligible_for_acceptance: report.eligible_for_acceptance === true,
@@ -317,6 +336,7 @@ export class SentrySearchAPI {
             threat_types: config.threat_types,
             date_range_days: config.date_range_days,
             min_quality_score: config.min_quality_score,
+            evaluation_verdicts: config.evaluation_verdicts,
             review_statuses: config.review_statuses,
             analyst_dispositions: config.analyst_dispositions,
             eligible_for_handoff: true,

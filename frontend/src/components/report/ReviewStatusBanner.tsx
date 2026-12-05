@@ -80,6 +80,14 @@ export function ReviewStatusBanner({
               </ul>
             </div>
           ) : null}
+          {attention.failedChecks.length > 0 ? (
+            <div className="mt-3">
+              <p className="text-sm font-medium text-zinc-900">Failed evaluation checks</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+                {attention.failedChecks.map((check) => <li key={check}>{check}</li>)}
+              </ul>
+            </div>
+          ) : null}
           {attention.conflicts.length > 0 ? (
             <div className="mt-3">
               <p className="text-sm font-medium text-zinc-900">Conflicts to resolve</p>

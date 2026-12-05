@@ -28,6 +28,24 @@ export function DashboardBriefingSignals({
     );
   }
 
+  const evaluatedV2 = analytics?.summary.evaluated_v2_reports ?? 0;
+  const legacyLikert = analytics?.summary.legacy_likert_reports
+    ?? (evaluatedV2 === 0 ? (analytics?.summary.scored_reports ?? 0) : 0);
+  const gatePassed = analytics?.summary.gate_passed_reports ?? 0;
+  const rubricPassRate = analytics?.summary.rubric_pass_rate;
+  const unresolvedCount = analytics?.summary.unresolved_reports ?? 0;
+
+  let gateValue = '—';
+  let gateDetail = 'No evaluated reports yet';
+  if (evaluatedV2 > 0) {
+    const ratePct = Math.round((rubricPassRate ?? (gatePassed / evaluatedV2)) * 100);
+    gateValue = `${ratePct}% passed`;
+    gateDetail = `${gatePassed} of ${evaluatedV2} binary-evaluated · ${unresolvedCount} unresolved${legacyLikert > 0 ? ` · ${legacyLikert} legacy` : ''}`;
+  } else if (legacyLikert > 0) {
+    gateValue = `0 binary · ${legacyLikert} legacy`;
+    gateDetail = 'Retained reports use the retired 0–5 rubric; re-run evaluation for binary checks';
+  }
+
   const signals = [
     {
       label: 'Intelligence library',
@@ -42,13 +60,9 @@ export function DashboardBriefingSignals({
         : 'Completed report records',
     },
     {
-      label: 'Content quality',
-      value: analytics?.summary.avg_quality_score == null
-        ? '—'
-        : analytics.summary.avg_quality_score.toFixed(2),
-      detail: analytics?.summary.avg_quality_score == null
-        ? 'No scored reports yet'
-        : `${analytics.summary.scored_reports} scored · ${analytics.summary.unresolved_reports} unresolved`,
+      label: 'Evaluation gate',
+      value: gateValue,
+      detail: gateDetail,
     },
   ];
 

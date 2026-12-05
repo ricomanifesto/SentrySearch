@@ -7,8 +7,10 @@ import { ArrowRightIcon } from '@heroicons/react/24/outline';
 
 import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
 import { useAuth } from '@/contexts/AuthContext';
-import { getQualityLabel } from '@/lib/report-query';
+import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT, SAMPLE_REPORT_CARD } from '@/lib/sample-report';
+
+const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
 
 const steps = [
   {
@@ -86,8 +88,8 @@ export default function Landing() {
             <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-4">
               <div className="flex items-center gap-3">
                 <span className="text-base font-semibold text-zinc-950">{SAMPLE_REPORT.tool_name}</span>
-                <span className="rounded-md bg-blue-50 px-2 py-1 text-sm font-medium text-blue-700">
-                  {getQualityLabel(SAMPLE_REPORT.quality_score)}
+                <span className={`rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
+                  {sampleGate.badge}
                 </span>
               </div>
               <span className="text-sm text-zinc-400">Example report</span>

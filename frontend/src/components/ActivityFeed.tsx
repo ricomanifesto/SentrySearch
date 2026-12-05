@@ -17,7 +17,9 @@ import {
   DASHBOARD_ANALYTICS_QUERY_KEY,
   mapDashboardAnalyticsToActivities,
   type ActivityEvent,
+  type EvaluationVerdict,
 } from '@/lib/api';
+import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { formatRelativeTime } from '@/lib/utils';
 import { RecentActivityNotice } from '@/components/RecentActivityNotice';
 
@@ -58,6 +60,16 @@ function summarizeActivityMetadata(metadata?: Record<string, unknown>) {
     return undefined;
   }
   if (typeof metadata.tool_name === 'string') {
+    if (typeof metadata.evaluation_verdict === 'string') {
+      const gate = getEvaluationGatePresentation({
+        evaluation_verdict: metadata.evaluation_verdict as EvaluationVerdict,
+        checks_passed: typeof metadata.checks_passed === 'number' ? metadata.checks_passed : null,
+        checks_total: typeof metadata.checks_total === 'number' ? metadata.checks_total : null,
+        blocking_failures: typeof metadata.blocking_failures === 'number' ? metadata.blocking_failures : null,
+        quality_score: typeof metadata.quality_score === 'number' ? metadata.quality_score : null,
+      });
+      return `${metadata.tool_name} · ${gate.value}`;
+    }
     return metadata.tool_name;
   }
   if (typeof metadata.format === 'string' && typeof metadata.count === 'number') {

@@ -65,9 +65,19 @@ const expectations = [
     pattern: /formatTaxonomyLabel\(SAMPLE_REPORT\.threat_type\)/,
   },
   {
-    name: 'separates content quality from analyst readiness',
+    name: 'separates evaluation gate verdict from analyst readiness',
     source: sample,
-    pattern: /label: 'Content quality'/,
+    pattern: /label: 'Evaluation gate'/,
+  },
+  {
+    name: 'does not render legacy Likert 5-point scores on the sample page',
+    source: sample,
+    absentPattern: /\/ 5\.00|getQualityLabel/,
+  },
+  {
+    name: 'uses v2 binary evaluation fields on the sample report fixture',
+    source: sampleReport,
+    pattern: /evaluation_verdict: 'pass'[\s\S]*evaluation_schema_version: 2[\s\S]*checks_passed: 28[\s\S]*checks_total: 28[\s\S]*quality_score: null/,
   },
   {
     name: 'puts source evidence first on narrow screens',

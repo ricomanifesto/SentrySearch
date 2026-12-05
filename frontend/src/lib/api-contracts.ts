@@ -2,6 +2,7 @@
 
 export type ReportStatus = 'generating' | 'completed' | 'failed';
 export type EvaluationStatus = 'unrecorded' | 'pending' | 'completed' | 'failed';
+export type EvaluationVerdict = 'pass' | 'needs_enhancement' | 'fail' | 'legacy_likert' | 'unrecorded';
 export type ReviewStatus = 'generating' | 'generation_failed' | 'evaluation_pending' | 'needs_evaluation' | 'needs_attention' | 'reviewable';
 export type AnalystDisposition = 'unreviewed' | 'accepted' | 'needs_revision' | 'rejected';
 export type StoredAnalystDisposition = Exclude<AnalystDisposition, 'unreviewed'>;
@@ -11,8 +12,87 @@ export type EvidenceAdmissibilityStatus = 'unassessed' | 'passed' | 'blocked';
 export type GenerationErrorCode = 'provider_rate_limited' | 'provider_unavailable' | 'provider_timeout' | 'model_request_rejected' | 'model_output_invalid' | 'evidence_unavailable' | 'evidence_unattested' | 'evidence_incomplete' | 'evidence_inadmissible' | 'persistence_failed' | 'unknown';
 export type GenerationStage = 'queued' | 'researching' | 'synthesizing' | 'validating' | 'finalizing' | 'completed' | 'failed';
 export type GenerationRouteScope = 'synthesis' | 'legacy_aggregate' | 'unrecorded';
-export type ReportSortField = 'created_at' | 'quality_score' | 'tool_name' | 'processing_time_ms';
+export type ReportSortField = 'created_at' | 'evaluation_verdict' | 'quality_score' | 'tool_name' | 'processing_time_ms';
 export type SortOrder = 'asc' | 'desc';
+
+export interface UnverifiedEvaluatorSuggestion {
+  recommendation: string;
+  reason?: string | null;
+  section?: string | null;
+}
+
+export interface CriterionCheck {
+  check_id: string;
+  label: string;
+  severity: 'blocking' | 'advisory';
+  source: 'deterministic' | 'judge';
+  passed: boolean;
+  finding?: string | null;
+}
+
+export interface QualitySectionValidation {
+  section?: string;
+  is_critical?: boolean;
+  was_evaluated?: boolean;
+  verdict?: 'pass' | 'needs_enhancement' | 'fail' | 'unavailable';
+  recommendation?: string;
+  checks_passed?: number;
+  checks_total?: number;
+  blocking_failures?: number;
+  advisory_failures?: number;
+  checks?: CriterionCheck[];
+  strengths?: string[];
+  weaknesses?: string[];
+  missing_elements?: string[];
+  improvement_suggestions?: string[];
+  unverified_suggestions?: UnverifiedEvaluatorSuggestion[];
+}
+
+export interface QualityConsistency {
+  was_evaluated?: boolean;
+  passed?: boolean;
+  checks_passed?: number;
+  checks_total?: number;
+  timeline_consistent?: boolean;
+  technical_claims_consistent?: boolean;
+  terminology_consistent?: boolean;
+  evidence_boundaries_respected?: boolean;
+  consistency_score?: number;
+  inconsistencies?: string[];
+  recommendations?: string[];
+  unverified_recommendations?: UnverifiedEvaluatorSuggestion[];
+}
+
+export interface QualitySummary {
+  total_sections?: number;
+  evaluated_sections?: number;
+  passed_sections?: number;
+  enhance_sections?: number;
+  failed_sections?: number;
+  unavailable_sections?: number;
+  checks_passed?: number;
+  checks_total?: number;
+  blocking_failures?: number;
+  advisory_failures?: number;
+}
+
+export interface QualityAssessment {
+  evaluation_schema_version?: number;
+  verdict?: 'pass' | 'needs_enhancement' | 'fail' | 'unavailable';
+  overall_score?: number | null;
+  checks_passed?: number | null;
+  checks_total?: number | null;
+  blocking_failures?: number;
+  advisory_failures?: number;
+  needs_improvement?: boolean;
+  critical_issues?: string[];
+  recommendations?: string[];
+  unverified_recommendations?: UnverifiedEvaluatorSuggestion[];
+  section_validations?: Record<string, QualitySectionValidation>;
+  consistency?: QualityConsistency;
+  summary?: QualitySummary;
+  [key: string]: unknown;
+}
 
 export interface Report {
   id: string;
@@ -24,6 +104,12 @@ export interface Report {
   claim_attribution_version?: string | null;
   evidence_admissibility_status: EvidenceAdmissibilityStatus;
   evidence_admissibility_version?: string | null;
+  evaluation_verdict?: EvaluationVerdict;
+  evaluation_schema_version?: number | null;
+  checks_passed?: number | null;
+  checks_total?: number | null;
+  blocking_failures?: number | null;
+  advisory_failures?: number | null;
   quality_score: number | null;
   created_at: string;
   processing_time_ms: number;
@@ -55,7 +141,7 @@ export interface ReportDetail extends Report {
   research_route?: ModelRouteProvenance | null;
   synthesis_route?: ModelRouteProvenance | null;
   evaluation_route?: ModelRouteProvenance | null;
-  quality_assessment?: Record<string, unknown> | null;
+  quality_assessment?: QualityAssessment | null;
   claim_attributions: ClaimAttributionEntry[];
   evidence_admissibility?: EvidenceAdmissibility | null;
   current_disposition?: AnalystDispositionEvent | null;
@@ -180,6 +266,7 @@ export interface ListReportFilters {
   query?: string;
   threat_type?: string;
   min_quality?: number;
+  evaluation_verdicts?: EvaluationVerdict[];
   statuses?: ReportStatus[];
   review_statuses?: ReviewStatus[];
   analyst_dispositions?: AnalystDisposition[];
@@ -194,6 +281,7 @@ export interface SearchFilters {
   threat_types?: string[];
   date_range_days?: number;
   min_quality_score?: number;
+  evaluation_verdicts?: EvaluationVerdict[];
   tags?: string[];
   statuses?: ReportStatus[];
   review_statuses?: ReviewStatus[];
@@ -220,6 +308,19 @@ export interface PaginatedResponse<T> {
   };
 }
 
+export interface JudgeCalibration {
+  calibrated_count: number;
+  uncalibrated_evaluated_count: number;
+  true_pass_count: number;
+  true_flag_count: number;
+  false_pass_count: number;
+  false_flag_count: number;
+  agreement_rate: number | null;
+  agreement_half_width: number | null;
+  agreement_interval: [number, number] | null;
+  false_pass_rate: number | null;
+}
+
 export interface AnalyticsDashboard {
   summary: {
     total_reports: number;
@@ -228,6 +329,12 @@ export interface AnalyticsDashboard {
     failed_reports_this_week: number;
     avg_quality_score: number | null;
     scored_reports: number;
+    evaluated_v2_reports?: number;
+    gate_passed_reports?: number;
+    gate_needs_enhancement_reports?: number;
+    gate_failed_reports?: number;
+    legacy_likert_reports?: number;
+    rubric_pass_rate?: number | null;
     needs_attention_reports: number;
     unresolved_reports: number;
   };
@@ -239,6 +346,10 @@ export interface AnalyticsDashboard {
     tool_name: string;
     created_at: string;
     quality_score: number | null;
+    evaluation_verdict?: EvaluationVerdict;
+    checks_passed?: number | null;
+    checks_total?: number | null;
+    blocking_failures?: number | null;
     evaluation_status: EvaluationStatus;
     review_status: ReviewStatus;
     analyst_disposition: AnalystDisposition;
@@ -248,6 +359,7 @@ export interface AnalyticsDashboard {
 }
 
 export type GenerationRoute = 'primary' | 'fallback' | 'legacy_aggregate' | 'unrecorded';
+export type RouteBucket = GenerationRoute;
 
 export interface RoutePerformance {
   route: GenerationRoute;
@@ -262,6 +374,32 @@ export interface RoutePerformance {
   quality_interval: [number, number] | null;
   /** Other routes whose 95% intervals do not overlap this route's interval. */
   distinguishable_from: GenerationRoute[];
+  evaluated_v2_count?: number;
+  gate_passed_count?: number;
+  pass_rate?: number | null;
+  pass_rate_half_width?: number | null;
+  pass_rate_interval?: [number, number] | null;
+  pass_rate_distinguishable_from?: RouteBucket[];
+}
+
+export interface AnalyticsRecentActivity {
+  id: string;
+  tool_name: string;
+  quality_score: number | null;
+  evaluation_verdict?: EvaluationVerdict;
+  checks_passed?: number | null;
+  checks_total?: number | null;
+  blocking_failures?: number | null;
+  processing_time_ms: number | null;
+  created_at: string;
+  threat_type?: string;
+  generation_used_fallback: boolean | null;
+  generation_route_scope: GenerationRouteScope;
+  evaluation_status: EvaluationStatus;
+  review_status: ReviewStatus;
+  analyst_disposition: AnalystDisposition;
+  eligible_for_judgment: boolean;
+  status: ReportStatus;
 }
 
 export interface AnalyticsData {
@@ -277,6 +415,12 @@ export interface AnalyticsData {
     terminal_reports: number;
     scored_reports: number;
     unscored_reports: number;
+    evaluated_v2_reports?: number;
+    gate_passed_reports?: number;
+    gate_needs_enhancement_reports?: number;
+    gate_failed_reports?: number;
+    legacy_likert_reports?: number;
+    rubric_pass_rate?: number | null;
     evaluation_failed_reports: number;
     generation_failed_reports: number;
     reviewable_reports: number;
@@ -288,8 +432,10 @@ export interface AnalyticsData {
     daily_reports: Array<{ date: string; count: number }>;
     threat_type_distribution: Array<{ threat_type: string; count: number; percentage: number }>;
     quality_score_distribution: Array<{ range: string; count: number; percentage: number }>;
+    evaluation_verdict_distribution?: Array<{ verdict: EvaluationVerdict; count: number; percentage: number }>;
     processing_time_trends: Array<{ date: string; avg_time_ms: number }>;
   };
+  judge_calibration?: JudgeCalibration;
   route_performance: RoutePerformance[];
   generation_failure_breakdown: Array<{
     error_code: GenerationErrorCode;
@@ -299,21 +445,7 @@ export interface AnalyticsData {
     utc_hours: Record<string, number>;
   }>;
   recent_activity_scan_limited?: boolean;
-  recent_activity: Array<{
-    id: string;
-    tool_name: string;
-    quality_score: number | null;
-    processing_time_ms: number | null;
-    created_at: string;
-    threat_type?: string;
-    generation_used_fallback: boolean | null;
-    generation_route_scope: GenerationRouteScope;
-    evaluation_status: EvaluationStatus;
-    review_status: ReviewStatus;
-    analyst_disposition: AnalystDisposition;
-    eligible_for_judgment: boolean;
-    status: ReportStatus;
-  }>;
+  recent_activity: AnalyticsRecentActivity[];
 }
 
 export interface SearchFilterOptions {
@@ -335,6 +467,7 @@ export interface ExportConfig extends Record<string, unknown> {
   date_range_days?: number;
   threat_types?: string[];
   min_quality_score?: number;
+  evaluation_verdicts?: EvaluationVerdict[];
   max_reports?: number;
   selected_reports?: string[];
   review_statuses?: ReviewStatus[];

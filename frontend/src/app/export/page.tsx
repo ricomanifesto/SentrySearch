@@ -4,11 +4,12 @@ import React, { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { ArrowDownTrayIcon } from '@heroicons/react/24/outline';
 
-import { api, ExportHandoffEligibilityError, type AnalystDisposition, type ExportConfig, type Report, type ReviewStatus } from '@/lib/api';
+import { api, ExportHandoffEligibilityError, type AnalystDisposition, type EvaluationVerdict, type ExportConfig, type Report, type ReviewStatus } from '@/lib/api';
 import {
   dateRangeFilterOptions,
+  evaluationGateFilterOptions,
   formatTaxonomyLabel,
-  qualityFilterOptions,
+  getEvaluationGatePresentation,
 } from '@/lib/report-query';
 import { formatDate, downloadAsFile } from '@/lib/utils';
 import { AuthGuard } from '@/components/AuthGuard';
@@ -19,7 +20,8 @@ import { getExportScopeState } from '@/lib/export-readiness';
 type ExportEvidenceRecord = {
   id: string;
   title: string;
-  quality: string;
+  gateLabel: string;
+  gateClasses: string;
   date: string;
   threatType?: string;
   reviewStatus: ReviewStatus;
@@ -27,7 +29,7 @@ type ExportEvidenceRecord = {
 };
 
 type PackageScopeControl = {
-  key: 'review_statuses' | 'analyst_dispositions' | 'date_range_days' | 'threat_types' | 'min_quality_score';
+  key: 'review_statuses' | 'analyst_dispositions' | 'date_range_days' | 'threat_types' | 'evaluation_verdicts';
   label: string;
   options: Array<{ value: string; label: string }>;
   value: string;
@@ -46,7 +48,7 @@ const formatOptions = [
 
 const packageContentOptions = [
   { key: 'include_content' as const, label: 'Full narrative', description: 'Report markdown and analyst-readable context.' },
-  { key: 'include_metadata' as const, label: 'Processing metadata', description: 'Timestamps, content-quality scores, lifecycle states, analyst judgments, and route details.' },
+  { key: 'include_metadata' as const, label: 'Processing metadata', description: 'Timestamps, evaluation gate verdicts, check counts, lifecycle states, analyst judgments, and route details.' },
   { key: 'include_sources' as const, label: 'Source evidence', description: 'Canonical source records with URLs, access dates, and key findings.' },
   { key: 'include_tags' as const, label: 'Search context', description: 'Search tags and categorization markers.' },
 ];
@@ -56,7 +58,7 @@ const scopeConfigKeys: Array<keyof ExportConfig> = [
   'analyst_dispositions',
   'date_range_days',
   'threat_types',
-  'min_quality_score',
+  'evaluation_verdicts',
   'max_reports',
 ];
 
@@ -98,12 +100,12 @@ function handoffValueForDispositions(dispositions?: AnalystDisposition[]): strin
 }
 
 function buildExportEvidenceRecord(report: Report): ExportEvidenceRecord {
+  const gate = getEvaluationGatePresentation(report);
   return {
     id: report.id,
     title: report.tool_name,
-    quality: report.quality_score == null
-      ? 'Content quality not scored'
-      : `Content quality ${report.quality_score.toFixed(2)}`,
+    gateLabel: gate.value,
+    gateClasses: gate.classes,
     date: formatDate(report.created_at),
     threatType: report.threat_type ? formatTaxonomyLabel(report.threat_type) : undefined,
     reviewStatus: report.review_status,
@@ -135,14 +137,14 @@ export default function ExportPage() {
       config.analyst_dispositions,
       config.date_range_days,
       config.threat_types,
-      config.min_quality_score,
+      config.evaluation_verdicts,
     ],
     queryFn: () => api.searchReports({
       review_statuses: config.review_statuses,
       analyst_dispositions: config.analyst_dispositions,
       date_range_days: config.date_range_days,
       threat_types: config.threat_types,
-      min_quality_score: config.min_quality_score,
+      evaluation_verdicts: config.evaluation_verdicts,
       eligible_for_handoff: true,
     }, 1, 50),
   });
@@ -256,11 +258,14 @@ export default function ExportPage() {
       onChange: (value) => handleConfigChange('threat_types', value ? [value] : undefined),
     },
     {
-      key: 'min_quality_score',
-      label: 'Minimum content quality',
-      options: qualityFilterOptions,
-      value: config.min_quality_score?.toString() || '',
-      onChange: (value) => handleConfigChange('min_quality_score', value ? parseFloat(value) : undefined),
+      key: 'evaluation_verdicts',
+      label: 'Evaluation gate',
+      options: evaluationGateFilterOptions,
+      value: config.evaluation_verdicts?.[0] || '',
+      onChange: (value) => handleConfigChange(
+        'evaluation_verdicts',
+        value ? [value as EvaluationVerdict] : undefined,
+      ),
     },
   ];
   const packageManifestRows: PackageManifestRow[] = [
@@ -290,7 +295,7 @@ export default function ExportPage() {
     {
       label: 'Scope constraints',
       status: config.max_reports ? `${config.max_reports} record cap` : 'No record cap',
-      description: 'Disposition, lifecycle, review window, threat family, and content-quality constraints apply before packaging.',
+      description: 'Disposition, lifecycle, review window, threat family, and evaluation-gate constraints apply before packaging.',
     },
   ];
 
@@ -366,7 +371,7 @@ export default function ExportPage() {
               <section data-contract="Export.PackageScopeControls.v1" className="border-t border-zinc-200 pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">Handoff constraints</h2>
                 <p className="mt-1 text-sm leading-6 text-zinc-500">
-                  Constrain the package by analyst judgment, lifecycle truth, evidence window, threat family, and content-quality floor.
+                  Constrain the package by analyst judgment, lifecycle truth, evidence window, threat family, and evaluation gate.
                 </p>
                 <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
                   {packageScopeControls.map((control) => (
@@ -397,7 +402,7 @@ export default function ExportPage() {
                   <div className="min-w-0">
                     <h2 className="text-base font-semibold text-zinc-950">Report selection</h2>
                     <p className="mt-1 text-sm leading-6 text-zinc-500">
-                      Visible reports matching the handoff scope, with analyst disposition, readiness, content quality, and threat markers.
+                      Visible reports matching the handoff scope, with analyst disposition, readiness, evaluation gate, and threat markers.
                     </p>
                   </div>
                   <button type="button" onClick={handleSelectAll} disabled={isLoading || Boolean(reportsError) || !reportsData?.reports.length} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
@@ -526,7 +531,7 @@ function ExportEvidenceQueueRecord({
       <span className="min-w-0 flex-1">
         <span className="flex items-start justify-between gap-3">
           <span className="truncate text-sm font-medium text-zinc-950">{record.title}</span>
-          <span className="shrink-0 rounded-md bg-blue-50 px-2 py-0.5 text-sm font-medium text-blue-700">{record.quality}</span>
+          <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm font-medium ${record.gateClasses}`}>{record.gateLabel}</span>
         </span>
         <span className="mt-2 flex flex-wrap items-center gap-2">
           <span className="text-sm text-zinc-500">{record.date}</span>
