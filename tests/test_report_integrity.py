@@ -710,7 +710,10 @@ def test_consistency_request_carries_the_current_utc_date(monkeypatch):
         captured.update(kwargs)
         return SimpleNamespace(
             parsed=ConsistencyEvaluation(
-                consistency_score=4.0,
+                timeline_consistent=True,
+                technical_claims_consistent=True,
+                terminology_consistent=True,
+                evidence_boundaries_respected=True,
                 inconsistencies=[],
                 recommendations=[],
             )

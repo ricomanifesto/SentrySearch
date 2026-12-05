@@ -1162,9 +1162,20 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 # assessment, so no second improvement pass is needed here.
                 json_data["_quality_assessment"] = validation_results
 
-                logger.debug(
-                    f"Quality control complete. Overall score: {validation_results['overall_score']}"
-                )
+                overall_score = validation_results.get("overall_score")
+                if overall_score is None:
+                    logger.debug(
+                        "Quality control complete. Verdict: %s (%s/%s checks passed, %s blocking failures)",
+                        validation_results.get("verdict", "unavailable"),
+                        validation_results.get("checks_passed"),
+                        validation_results.get("checks_total"),
+                        validation_results.get("blocking_failures", 0),
+                    )
+                else:
+                    logger.debug(
+                        "Quality control complete. Overall score: %.2f",
+                        overall_score,
+                    )
 
             emit_progress(1.0, GenerationStage.FINALIZING, "Analysis complete!")
 

@@ -1,15 +1,21 @@
-"""Evaluation rubrics and structured output contracts for threat profile sections."""
+"""Binary evaluation rubrics and structured output contracts for threat profile sections."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 from enum import StrEnum
-from statistics import fmean
 from types import MappingProxyType
-from typing import Annotated, Any, Mapping
+from typing import Annotated, Any, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CheckSeverity = Literal["blocking", "advisory"]
+CheckSource = Literal["deterministic", "judge"]
+SectionVerdict = Literal["pass", "needs_enhancement", "fail", "unavailable"]
+ReportVerdict = Literal["pass", "needs_enhancement", "fail", "unavailable"]
+
+EVALUATION_SCHEMA_VERSION = 2
 
 
 class StrictEvaluationModel(BaseModel):
@@ -24,148 +30,370 @@ class EvaluationRecommendation(StrEnum):
     PASS = "PASS"
     ENHANCE = "ENHANCE"
     RETRY = "RETRY"
-
-
-class EvaluationScores(StrictEvaluationModel):
-    """The five independently scored dimensions in the evaluation rubric."""
-
-    completeness: float = Field(ge=0, le=5)
-    technical_accuracy: float = Field(ge=0, le=5)
-    source_quality: float = Field(ge=0, le=5)
-    actionability: float = Field(ge=0, le=5)
-    relevance: float = Field(ge=0, le=5)
-
-    def average(self) -> float:
-        """Calculate the aggregate score in application code, not in the model."""
-
-        return round(
-            fmean(
-                (
-                    self.completeness,
-                    self.technical_accuracy,
-                    self.source_quality,
-                    self.actionability,
-                    self.relevance,
-                )
-            ),
-            2,
-        )
+    UNAVAILABLE = "UNAVAILABLE"
 
 
 EvaluationNote = Annotated[str, Field(min_length=1, max_length=240)]
 
 
-class SectionEvaluation(StrictEvaluationModel):
-    """Validated output returned by the section evaluator."""
+class JudgeCriterionCheck(StrictEvaluationModel):
+    """One binary criterion judgment returned by the section evaluator."""
 
-    scores: EvaluationScores
-    missing_information: list[EvaluationNote] = Field(max_length=3)
-    weak_areas: list[EvaluationNote] = Field(max_length=3)
-    technical_issues: list[EvaluationNote] = Field(max_length=3)
-    specific_improvements: list[EvaluationNote] = Field(max_length=3)
-    recommendation: EvaluationRecommendation
-    reasoning: str = Field(min_length=1, max_length=480)
+    check_id: str = Field(min_length=1, max_length=64)
+    passed: bool
+    finding: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode="after")
+    def _normalize_finding(self) -> JudgeCriterionCheck:
+        cleaned = self.finding.strip() if isinstance(self.finding, str) else None
+        if not cleaned:
+            cleaned = None
+        if not self.passed and cleaned is None:
+            cleaned = f"Criterion '{self.check_id}' failed without a detailed finding."
+        self.finding = cleaned
+        return self
+
+
+class SectionValidationResult(StrictEvaluationModel):
+    """Validated binary-criterion output returned by the section evaluator."""
+
+    checks: list[JudgeCriterionCheck] = Field(max_length=12)
+    strengths: list[EvaluationNote] = Field(default_factory=list, max_length=3)
+    weaknesses: list[EvaluationNote] = Field(default_factory=list, max_length=3)
+    missing_elements: list[EvaluationNote] = Field(default_factory=list, max_length=3)
+    improvement_suggestions: list[EvaluationNote] = Field(default_factory=list, max_length=3)
 
 
 class ConsistencyEvaluation(StrictEvaluationModel):
-    """Validated output returned by the cross-section consistency evaluator."""
+    """Validated binary consistency output returned across profile sections."""
 
-    consistency_score: float = Field(ge=0, le=5)
-    inconsistencies: list[EvaluationNote] = Field(max_length=5)
-    recommendations: list[EvaluationNote] = Field(max_length=3)
+    timeline_consistent: bool
+    technical_claims_consistent: bool
+    terminology_consistent: bool
+    evidence_boundaries_respected: bool
+    inconsistencies: list[EvaluationNote] = Field(default_factory=list, max_length=5)
+    recommendations: list[EvaluationNote] = Field(default_factory=list, max_length=3)
+
+
+@dataclass(frozen=True)
+class CriterionSpec:
+    """One concrete, falsifiable binary criterion for a profile section."""
+
+    check_id: str
+    label: str
+    question: str
+    severity: CheckSeverity
 
 
 @dataclass(frozen=True)
 class SectionCriteria:
-    """Static rubric configuration for one eligible profile section."""
+    """Static binary rubric configuration for one eligible profile section."""
 
     required_fields: tuple[str, ...]
-    quality_checks: tuple[str, ...]
-    minimum_score: float
+    criteria: tuple[CriterionSpec, ...]
     is_critical: bool
+
+    @property
+    def quality_checks(self) -> tuple[str, ...]:
+        """Human-readable criterion questions for prompts and enhancement helpers."""
+
+        return tuple(f"{spec.label}: {spec.question}" for spec in self.criteria)
 
 
 SECTION_CRITERIA: Mapping[str, SectionCriteria] = MappingProxyType(
     {
         "webSearchSources": SectionCriteria(
             required_fields=("searchQueriesUsed", "primarySources", "searchStrategy"),
-            quality_checks=(
-                "Search queries are specific and varied",
-                "Primary sources include authoritative domains",
-                "Each source includes a URL, title, and key findings",
-                "Source access dates are recent",
-                "The section uses multiple source types",
+            criteria=(
+                CriterionSpec(
+                    check_id="authoritative_sources",
+                    label="Authoritative primary sources",
+                    question=(
+                        "Do primary sources come from credible, verifiable security or vendor "
+                        "domains with concrete URLs, titles, and key findings?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="evidence_boundaries",
+                    label="Evidence admissibility respected",
+                    question=(
+                        "Are operational sources compliant with deterministic evidence "
+                        "admissibility without relying on excluded or rejected sources?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="query_specificity",
+                    label="Specific and varied queries",
+                    question=(
+                        "Are search queries specific to the target and varied across technical, "
+                        "behavioral, and mitigation angles?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="source_recency_diversity",
+                    label="Recent and diverse source coverage",
+                    question=(
+                        "Do sources include current access or publication context and cover "
+                        "multiple source types where available?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=3.5,
             is_critical=True,
         ),
         "technicalDetails": SectionCriteria(
             required_fields=("architecture", "operatingSystems", "capabilities", "dependencies"),
-            quality_checks=(
-                "The architecture description is technical rather than generic",
-                "Operating system versions are included when known",
-                "Capabilities are specific and actionable",
-                "Dependencies include versions when known",
-                "Implementation details support the technical claims",
+            criteria=(
+                CriterionSpec(
+                    check_id="technical_specificity",
+                    label="Specific technical architecture",
+                    question=(
+                        "Does the section describe concrete architecture, execution mechanisms, "
+                        "and capabilities rather than generic filler?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="factual_grounding",
+                    label="Claims supported by evidence",
+                    question=(
+                        "Are technical claims consistent with the attested profile source context "
+                        "and free of unsupported fabrication?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="environment_precision",
+                    label="OS and dependency precision",
+                    question=(
+                        "Are operating system versions and dependency details specified when "
+                        "known in the attested sources?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="operational_utility",
+                    label="Analyst-usable implementation detail",
+                    question=(
+                        "Do implementation details support the technical claims in a way an "
+                        "analyst can use during investigation?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=4.0,
             is_critical=True,
         ),
         "commandAndControl": SectionCriteria(
             required_fields=("communicationMethods", "commonCommands"),
-            quality_checks=(
-                "Communication methods include ports and protocols",
-                "Command protocols describe encoding or encryption when known",
-                "Beaconing patterns include timing information",
-                "The section includes detection guidance for command-and-control traffic",
-                "Common commands use the correct syntax",
+            criteria=(
+                CriterionSpec(
+                    check_id="protocol_specificity",
+                    label="Concrete communication protocols",
+                    question=(
+                        "Do communication methods specify concrete protocols, ports, or transport "
+                        "details rather than vague placeholders?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="command_accuracy",
+                    label="Accurate command and protocol details",
+                    question=(
+                        "Are common commands and command protocols accurately described and "
+                        "supported by the attested sources?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="beaconing_detail",
+                    label="Beaconing timing and patterns",
+                    question=(
+                        "Are beaconing intervals, jitter, or observable traffic patterns "
+                        "documented when known?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="c2_detection_guidance",
+                    label="C2 traffic detection guidance",
+                    question=(
+                        "Does the section include actionable guidance for detecting "
+                        "command-and-control traffic?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=3.5,
             is_critical=True,
         ),
         "detectionAndMitigation": SectionCriteria(
             required_fields=("iocs", "behavioralIndicators"),
-            quality_checks=(
-                "Indicators of compromise are well formed",
-                "Both network and host indicators are included when available",
-                "Behavioral indicators are specific",
-                "Indicators include enough context to explain their relevance",
-                "Detection guidance is actionable",
+            criteria=(
+                CriterionSpec(
+                    check_id="ioc_validity",
+                    label="Well-formed and admissible IOCs",
+                    question=(
+                        "Are indicators of compromise properly formatted, operationally valid, "
+                        "and free of rejected or excluded evidence?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="behavioral_specificity",
+                    label="Specific behavioral indicators",
+                    question=(
+                        "Are behavioral indicators concrete and specific to the threat rather "
+                        "than generic security advice?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="indicator_context",
+                    label="Indicator relevance context",
+                    question=(
+                        "Do indicators explain their operational relevance and cover both host "
+                        "and network surfaces when available?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="detection_actionability",
+                    label="Actionable detection guidance",
+                    question=(
+                        "Can a security team directly operationalize the detection rules or "
+                        "indicators?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=4.0,
             is_critical=True,
         ),
         "threatIntelligence": SectionCriteria(
             required_fields=("entities", "riskAssessment"),
-            quality_checks=(
-                "Threat actor attributions include confidence",
-                "Campaigns include timeframes",
-                "Risk ratings include supporting reasons",
-                "Known tactics and techniques are linked when possible",
+            criteria=(
+                CriterionSpec(
+                    check_id="attribution_discipline",
+                    label="Calibrated attribution and evidence",
+                    question=(
+                        "Are threat actor attributions and campaign claims supported by attested "
+                        "sources with calibrated confidence rather than speculation?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="risk_justification",
+                    label="Supported risk assessment",
+                    question=(
+                        "Do risk ratings include concrete supporting reasons tied to observed "
+                        "capabilities or operational impact?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="campaign_timeframes",
+                    label="Campaign timeframes documented",
+                    question=(
+                        "Do reported campaigns include clear timeframes or activity windows "
+                        "when known?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="ttp_linkage",
+                    label="Tactics and techniques linked",
+                    question=(
+                        "Are known tactics, techniques, or targeting patterns linked clearly to "
+                        "the threat?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=3.0,
             is_critical=False,
         ),
         "forensicArtifacts": SectionCriteria(
             required_fields=("fileSystemArtifacts", "registryArtifacts", "networkArtifacts"),
-            quality_checks=(
-                "Artifacts use specific file paths, registry keys, or network values",
-                "Each artifact explains what it reveals",
-                "The section covers multiple artifact types",
-                "Memory artifacts include concrete search patterns when available",
+            criteria=(
+                CriterionSpec(
+                    check_id="artifact_specificity",
+                    label="Concrete forensic artifacts",
+                    question=(
+                        "Do forensic artifacts cite specific file paths, registry keys, network "
+                        "values, or log events supported by attested evidence?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="evidence_boundaries",
+                    label="Admissible artifact sourcing",
+                    question=(
+                        "Are all forensic artifacts consistent with deterministic evidence "
+                        "admissibility without rejected indicators?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="artifact_context",
+                    label="Investigative meaning explained",
+                    question=(
+                        "Does each artifact category clarify what its presence reveals during "
+                        "incident investigation?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="artifact_breadth",
+                    label="Multi-surface artifact coverage",
+                    question=(
+                        "Does the section cover multiple relevant forensic surfaces (host, "
+                        "registry, network, memory, or logs) when supported?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=3.5,
             is_critical=False,
         ),
         "mitigationAndResponse": SectionCriteria(
             required_fields=("preventiveMeasures", "detectionMethods", "responseActions"),
-            quality_checks=(
-                "Measures are specific and actionable",
-                "Mitigations are prioritized by effectiveness",
-                "Response actions follow incident-response practice",
-                "The section includes technical and procedural measures",
+            criteria=(
+                CriterionSpec(
+                    check_id="actionable_mitigations",
+                    label="Specific and actionable measures",
+                    question=(
+                        "Are preventive measures, detection methods, and response actions "
+                        "concrete and tailored to the threat rather than generic boilerplate?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="ir_soundness",
+                    label="Sound incident-response guidance",
+                    question=(
+                        "Are response actions technically sound, safe to execute, and consistent "
+                        "with attested threat behavior?"
+                    ),
+                    severity="blocking",
+                ),
+                CriterionSpec(
+                    check_id="prioritization",
+                    label="Prioritized effectiveness",
+                    question=(
+                        "Are mitigations prioritized or framed by operational effectiveness and "
+                        "practical containment impact?"
+                    ),
+                    severity="advisory",
+                ),
+                CriterionSpec(
+                    check_id="procedural_and_technical_balance",
+                    label="Technical and procedural coverage",
+                    question=(
+                        "Does the section combine technical controls with procedural containment "
+                        "and recovery guidance?"
+                    ),
+                    severity="advisory",
+                ),
             ),
-            minimum_score=3.5,
             is_critical=True,
         ),
     }
@@ -176,7 +404,7 @@ PROFILE_METADATA_FIELDS = frozenset(
 )
 
 
-SECTION_EVALUATION_PROMPT = """You are a cybersecurity expert evaluating one section of a threat intelligence profile.
+SECTION_EVALUATION_PROMPT = """You are a cybersecurity expert evaluating one section of a threat intelligence profile against binary pass/fail criteria.
 
 Current UTC date: {current_date}
 Treat dates on or before this date as historical or current, never as future dates.
@@ -185,42 +413,40 @@ Section name: {section_name}
 Section content:
 {content}
 
-Score these dimensions from 0 to 5:
-1. Completeness: required fields are populated with meaningful content.
-2. Technical accuracy: claims are accurate and meet the section checks.
-3. Source quality: technical claims use credible, appropriate sources.
-4. Actionability: a security team can act on the information.
-5. Relevance: content is specific to the threat or tool and avoids filler.
-
 Required fields:
 - {required_fields}
 
-Section checks:
-- {quality_checks}
+Binary evaluation criteria (you MUST return one check entry for EVERY check_id listed below):
+{criteria_lines}
 
 Attested profile source context:
 {source_context}
 
-Use this profile-level source context when scoring source quality and checking whether section claims are supported. The deterministicEvidenceAdmissibility block is application-owned ground truth: do not override an exclusion or rejected indicator. Any rejected evidence that survives in operational content requires RETRY. Do not assume that lack of inline citations inside this isolated section means the profile lacks sources.
+Use this profile-level source context when checking whether section claims are supported. The deterministicEvidenceAdmissibility block is application-owned ground truth: do not override an exclusion or rejected indicator. Any rejected evidence that survives in operational content MUST fail the relevant blocking criterion. Do not assume that lack of inline citations inside this isolated section means the profile lacks sources.
 
-Identify only the most important missing information, weak areas, technical issues, and concrete improvements.
-Keep each list to at most 3 concise one-sentence items. Keep reasoning to at most 2 concise sentences.
-Choose one recommendation:
-- PASS: every dimension is at least {minimum_score} and no critical issue remains.
-- ENHANCE: some dimensions are below {minimum_score}, but the content is usable.
-- RETRY: critical information is missing or major technical issues make the content unsafe to use.
+Rules for your response:
+1. Evaluate EVERY listed check_id strictly as passed=true or passed=false.
+2. Whenever passed=false, provide a concrete, falsifiable one-sentence finding naming the exact defect.
+3. Keep strengths, weaknesses, missing_elements, and improvement_suggestions to at most 3 concise one-sentence items each.
+4. Do NOT emit numeric scores, verdicts, or recommendations; the application computes section verdicts deterministically from binary checks.
 
-Return one evaluation object that matches the provided response schema. Do not calculate an overall score; the application calculates it from the five dimensions."""
+Return one structured object matching the provided response schema."""
 
 
-CONSISTENCY_PROMPT = """Evaluate consistency across these threat profile sections.
+CONSISTENCY_PROMPT = """Evaluate cross-section consistency across these threat profile sections using four explicit binary checks.
 
 Current UTC date: {current_date}
 Treat dates on or before this date as historical or current, never as future dates.
 
 {sections}
 
-Check technical claims, timelines, source use, and terminology. Treat evidenceAdmissibility as application-owned ground truth and never override a rejected indicator or excluded source. Score consistency from 0 to 5 using the same five-point scale as the section evaluations; this is not a 0 to 1 probability. Return at most 5 concise inconsistencies and 3 concise recommendations. Return one consistency evaluation that matches the provided response schema."""
+Evaluate each binary check strictly as true or false:
+- timeline_consistent: dates, campaign windows, and first-seen/last-updated claims agree across sections.
+- technical_claims_consistent: architecture, capabilities, protocols, artifacts, and detections do not contradict one another.
+- terminology_consistent: threat names, aliases, indicator labels, and classifications are used consistently.
+- evidence_boundaries_respected: evidenceAdmissibility is treated as application-owned ground truth and no rejected indicator or excluded source survives into operational sections.
+
+Return at most 5 concise inconsistencies and 3 concise recommendations. Whenever any check is false, explain the concrete contradiction in inconsistencies. Do not emit numeric scores. Return one consistency evaluation matching the provided response schema."""
 
 
 def build_section_evaluation_prompt(
@@ -231,18 +457,22 @@ def build_section_evaluation_prompt(
     current_date: str,
     source_context: Mapping[str, Any] | None = None,
 ) -> str:
-    """Render the model prompt from one explicit rubric."""
+    """Render the binary evaluation prompt from one explicit section rubric."""
 
     if not current_date.strip():
         raise ValueError("Evaluation prompts require the host-owned current UTC date")
+
+    criteria_lines = "\n".join(
+        f"- {spec.check_id} [{spec.severity.upper()}] ({spec.label}): {spec.question}"
+        for spec in criteria.criteria
+    )
 
     return SECTION_EVALUATION_PROMPT.format(
         section_name=section_name,
         content=json.dumps(content, indent=2),
         required_fields="\n- ".join(criteria.required_fields),
-        quality_checks="\n- ".join(criteria.quality_checks),
+        criteria_lines=criteria_lines,
         source_context=json.dumps(source_context or {}, indent=2),
-        minimum_score=criteria.minimum_score,
         current_date=current_date,
     )
 
@@ -261,8 +491,35 @@ def select_profile_sections(
     return selected, skipped
 
 
-def parse_section_evaluation_response(response: Any, *, minimum_score: float) -> dict[str, Any]:
-    """Return a validated evaluation with host-owned aggregate decisions."""
+def compute_section_verdict(
+    *,
+    was_evaluated: bool,
+    is_critical: bool,
+    blocking_failures: int,
+    advisory_failures: int,
+) -> tuple[SectionVerdict, EvaluationRecommendation]:
+    """Derive section verdict and action deterministically from check counts."""
+
+    if not was_evaluated:
+        return "unavailable", EvaluationRecommendation.UNAVAILABLE
+    if blocking_failures > 0:
+        recommendation = (
+            EvaluationRecommendation.RETRY if is_critical else EvaluationRecommendation.ENHANCE
+        )
+        return "fail", recommendation
+    if advisory_failures > 0:
+        return "needs_enhancement", EvaluationRecommendation.ENHANCE
+    return "pass", EvaluationRecommendation.PASS
+
+
+def parse_section_evaluation_response(
+    response: Any,
+    *,
+    criteria: SectionCriteria,
+    section_name: str,
+    deterministic_checks: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Return a validated binary section evaluation with application-owned verdict logic."""
 
     parsed = getattr(response, "parsed", None)
     if parsed is None:
@@ -270,25 +527,87 @@ def parse_section_evaluation_response(response: Any, *, minimum_score: float) ->
 
     evaluation = (
         parsed
-        if isinstance(parsed, SectionEvaluation)
-        else SectionEvaluation.model_validate(parsed)
+        if isinstance(parsed, SectionValidationResult)
+        else SectionValidationResult.model_validate(parsed)
     )
-    result = evaluation.model_dump(mode="json")
-    result["scores"]["overall"] = evaluation.scores.average()
-    result["was_evaluated"] = True
-    dimension_scores = evaluation.scores.model_dump().values()
-    pass_requirements_met = (
-        all(score >= minimum_score for score in dimension_scores)
-        and not evaluation.missing_information
-        and not evaluation.technical_issues
+
+    returned_by_id: dict[str, JudgeCriterionCheck] = {}
+    for check in evaluation.checks:
+        existing = returned_by_id.get(check.check_id)
+        if existing is None or (existing.passed and not check.passed):
+            returned_by_id[check.check_id] = check
+
+    judge_checks: list[dict[str, Any]] = []
+    for spec in criteria.criteria:
+        returned = returned_by_id.get(spec.check_id)
+        if returned is None:
+            judge_checks.append(
+                {
+                    "check_id": spec.check_id,
+                    "label": spec.label,
+                    "severity": spec.severity,
+                    "source": "judge",
+                    "passed": False,
+                    "finding": (
+                        f"Evaluator omitted required criterion '{spec.label}' "
+                        f"({spec.check_id}); failed closed."
+                    ),
+                }
+            )
+            continue
+
+        finding = returned.finding
+        if not returned.passed and not (finding and finding.strip()):
+            finding = (
+                f"Criterion '{spec.label}' ({spec.check_id}) failed without a detailed finding."
+            )
+        judge_checks.append(
+            {
+                "check_id": spec.check_id,
+                "label": spec.label,
+                "severity": spec.severity,
+                "source": "judge",
+                "passed": returned.passed,
+                "finding": finding if not returned.passed else None,
+            }
+        )
+
+    combined_checks = [dict(check) for check in deterministic_checks] + judge_checks
+    checks_total = len(combined_checks)
+    checks_passed = sum(1 for check in combined_checks if check["passed"])
+    blocking_failures = sum(
+        1 for check in combined_checks if not check["passed"] and check["severity"] == "blocking"
     )
-    if evaluation.recommendation == EvaluationRecommendation.PASS and not pass_requirements_met:
-        result["recommendation"] = EvaluationRecommendation.ENHANCE.value
-    return result
+    advisory_failures = sum(
+        1 for check in combined_checks if not check["passed"] and check["severity"] == "advisory"
+    )
+    verdict, recommendation = compute_section_verdict(
+        was_evaluated=True,
+        is_critical=criteria.is_critical,
+        blocking_failures=blocking_failures,
+        advisory_failures=advisory_failures,
+    )
+
+    return {
+        "section": section_name,
+        "is_critical": criteria.is_critical,
+        "was_evaluated": True,
+        "verdict": verdict,
+        "recommendation": recommendation.value,
+        "checks_passed": checks_passed,
+        "checks_total": checks_total,
+        "blocking_failures": blocking_failures,
+        "advisory_failures": advisory_failures,
+        "checks": combined_checks,
+        "strengths": list(evaluation.strengths),
+        "weaknesses": list(evaluation.weaknesses),
+        "missing_elements": list(evaluation.missing_elements),
+        "improvement_suggestions": list(evaluation.improvement_suggestions),
+    }
 
 
 def parse_consistency_evaluation_response(response: Any) -> dict[str, Any]:
-    """Return a validated consistency evaluation from structured model output."""
+    """Return a validated binary consistency evaluation from structured model output."""
 
     parsed = getattr(response, "parsed", None)
     if parsed is None:
@@ -299,4 +618,44 @@ def parse_consistency_evaluation_response(response: Any) -> dict[str, Any]:
         if isinstance(parsed, ConsistencyEvaluation)
         else ConsistencyEvaluation.model_validate(parsed)
     )
-    return {**evaluation.model_dump(mode="json"), "was_evaluated": True}
+
+    inconsistencies = [item.strip() for item in evaluation.inconsistencies if item.strip()]
+    recommendations = [item.strip() for item in evaluation.recommendations if item.strip()]
+
+    timeline_consistent = evaluation.timeline_consistent
+    technical_claims_consistent = evaluation.technical_claims_consistent
+    terminology_consistent = evaluation.terminology_consistent
+    evidence_boundaries_respected = evaluation.evidence_boundaries_respected
+
+    if inconsistencies and all(
+        (
+            timeline_consistent,
+            technical_claims_consistent,
+            terminology_consistent,
+            evidence_boundaries_respected,
+        )
+    ):
+        technical_claims_consistent = False
+
+    flags = (
+        timeline_consistent,
+        technical_claims_consistent,
+        terminology_consistent,
+        evidence_boundaries_respected,
+    )
+    checks_total = 4
+    checks_passed = sum(1 for flag in flags if flag)
+    passed = all(flags) and len(inconsistencies) == 0
+
+    return {
+        "was_evaluated": True,
+        "passed": passed,
+        "checks_passed": checks_passed,
+        "checks_total": checks_total,
+        "timeline_consistent": timeline_consistent,
+        "technical_claims_consistent": technical_claims_consistent,
+        "terminology_consistent": terminology_consistent,
+        "evidence_boundaries_respected": evidence_boundaries_respected,
+        "inconsistencies": inconsistencies,
+        "recommendations": recommendations,
+    }

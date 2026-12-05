@@ -57,8 +57,177 @@ def _markdown_table_cell(value: Any) -> str:
     return str(value).replace("\n", " ").replace("|", r"\|")
 
 
+def _format_verdict_label(verdict: Any) -> str:
+    """Format a v2 binary evaluation gate verdict as an uppercase label."""
+
+    normalized = str(verdict or "unavailable").strip().lower()
+    mapping = {
+        "pass": "PASS",
+        "needs_enhancement": "NEEDS ENHANCEMENT",
+        "fail": "FAIL",
+        "unavailable": "UNAVAILABLE",
+    }
+    return mapping.get(normalized, normalized.upper() or "UNAVAILABLE")
+
+
+def format_quality_gate(quality: Mapping[str, Any]) -> str:
+    """Format a concise header summary for a v2 binary quality assessment."""
+
+    verdict_label = _format_verdict_label(quality.get("verdict"))
+    checks_passed = quality.get("checks_passed")
+    checks_total = quality.get("checks_total")
+    blocking_failures = int(quality.get("blocking_failures", 0) or 0)
+    advisory_failures = int(quality.get("advisory_failures", 0) or 0)
+
+    if checks_passed is None or checks_total is None:
+        return f"{verdict_label} (evaluator unavailable)"
+    details = [f"{checks_passed}/{checks_total} checks passed"]
+    if blocking_failures:
+        details.append(f"{blocking_failures} blocking")
+    if advisory_failures:
+        details.append(f"{advisory_failures} advisory")
+    return f"{verdict_label} ({', '.join(details)})"
+
+
+def _render_v2_quality_assessment(quality: Mapping[str, Any]) -> str:
+    """Render a v2 deterministic + binary criterion quality assessment appendix."""
+
+    summary = quality.get("summary", {})
+    section_validations = quality.get("section_validations", {})
+    verdict_label = _format_verdict_label(quality.get("verdict"))
+    checks_passed = quality.get("checks_passed")
+    checks_total = quality.get("checks_total")
+    checks_display = (
+        f"{checks_passed}/{checks_total}"
+        if checks_passed is not None and checks_total is not None
+        else "Unavailable"
+    )
+    blocking_failures = int(quality.get("blocking_failures", 0) or 0)
+    advisory_failures = int(quality.get("advisory_failures", 0) or 0)
+    evaluated_sections = summary.get("evaluated_sections", 0)
+    total_sections = summary.get("total_sections", len(section_validations))
+
+    lines = [
+        "## Quality Assessment Report",
+        "",
+        "### Summary",
+        "",
+        f"- **Quality Gate Verdict**: {verdict_label}",
+        f"- **Checks Passed**: {checks_display}",
+        f"- **Blocking Failures**: {blocking_failures}",
+        f"- **Advisory Failures**: {advisory_failures}",
+        f"- **Sections Evaluated**: {evaluated_sections}/{total_sections}",
+        f"- **Sections Passed**: {summary.get('passed_sections', 0)}",
+        f"- **Sections to Enhance**: {summary.get('enhance_sections', 0)}",
+        f"- **Sections Failed**: {summary.get('failed_sections', 0)}",
+        f"- **Sections Unavailable**: {summary.get('unavailable_sections', 0)}",
+    ]
+
+    if section_validations:
+        lines.extend(
+            [
+                "",
+                "### Section Criterion Checks",
+                "",
+                "| Section | Gate | Checks Passed | Blocking Failures | Action |",
+                "|---------|------|---------------|-------------------|--------|",
+            ]
+        )
+        for section_name, validation in sorted(section_validations.items()):
+            label = _markdown_table_cell(_humanize_section_name(section_name))
+            gate = _markdown_table_cell(_format_verdict_label(validation.get("verdict")))
+            if validation.get("was_evaluated", True):
+                section_checks = (
+                    f"{validation.get('checks_passed', 0)}/{validation.get('checks_total', 0)}"
+                )
+                section_blocking = str(validation.get("blocking_failures", 0))
+            else:
+                section_checks = "Unavailable"
+                section_blocking = "-"
+            action = _markdown_table_cell(str(validation.get("recommendation", "UNKNOWN")))
+            lines.append(f"| {label} | {gate} | {section_checks} | {section_blocking} | {action} |")
+
+        failed_sections_with_checks: list[tuple[str, list[Mapping[str, Any]]]] = []
+        for section_name, validation in sorted(section_validations.items()):
+            failed_checks = [
+                check
+                for check in validation.get("checks", [])
+                if isinstance(check, Mapping) and check.get("passed") is False
+            ]
+            if failed_checks:
+                failed_sections_with_checks.append((section_name, failed_checks))
+
+        if failed_sections_with_checks:
+            lines.extend(["", "### Failed Criterion Findings"])
+            for section_name, failed_checks in failed_sections_with_checks:
+                lines.extend(["", f"#### {_humanize_section_name(section_name)}", ""])
+                for check in failed_checks:
+                    severity = str(check.get("severity", "advisory")).upper()
+                    source = str(check.get("source", "judge"))
+                    check_id = str(check.get("check_id", "check"))
+                    check_label = str(check.get("label") or check_id)
+                    finding = str(check.get("finding") or "Criterion did not pass.").strip()
+                    lines.append(
+                        f"- **[{severity} / {source}]** `{check_id}` ({check_label}): {finding}"
+                    )
+
+    recommendations = quality.get("recommendations", [])
+    if recommendations:
+        lines.extend(["", "### Improvement Recommendations", ""])
+        lines.extend(
+            f"{position}. {recommendation}"
+            for position, recommendation in enumerate(recommendations[:5], start=1)
+        )
+
+    unverified = quality.get("unverified_recommendations", [])
+    if unverified:
+        lines.extend(["", "### Unverified Recommendations", ""])
+        for item in unverified:
+            if isinstance(item, Mapping):
+                rec_text = str(item.get("recommendation") or "").strip()
+                reason = str(item.get("reason") or "Unverified against admitted sources.").strip()
+                if rec_text:
+                    lines.append(f"- {rec_text} ({reason})")
+
+    skipped_sections = quality.get("skipped_sections", [])
+    if skipped_sections:
+        lines.extend(["", "### Sections Not Evaluated", ""])
+        lines.extend(
+            f"- {_humanize_section_name(section_name)}" for section_name in skipped_sections
+        )
+
+    consistency = quality.get("consistency", {})
+    if consistency:
+        lines.extend(["", "### Cross-Section Consistency", ""])
+        if consistency.get("was_evaluated", False):
+            gate = "PASS" if consistency.get("passed") else "FAIL"
+            c_passed = consistency.get("checks_passed", 0)
+            c_total = consistency.get("checks_total", 4)
+            lines.append(f"**Status**: {gate} ({c_passed}/{c_total} checks passed)")
+            lines.extend(
+                [
+                    "",
+                    f"- **Timeline Consistent**: {'PASS' if consistency.get('timeline_consistent') else 'FAIL'}",
+                    f"- **Technical Claims Consistent**: {'PASS' if consistency.get('technical_claims_consistent') else 'FAIL'}",
+                    f"- **Terminology Consistent**: {'PASS' if consistency.get('terminology_consistent') else 'FAIL'}",
+                    f"- **Evidence Boundaries Respected**: {'PASS' if consistency.get('evidence_boundaries_respected') else 'FAIL'}",
+                ]
+            )
+            inconsistencies = consistency.get("inconsistencies", [])
+            if inconsistencies:
+                lines.extend(["", "**Issues Found:**"])
+                lines.extend(f"- {issue}" for issue in inconsistencies)
+        else:
+            lines.append("**Status**: Not evaluated")
+
+    return "\n".join(lines)
+
+
 def render_quality_assessment(quality: Mapping[str, Any]) -> str:
-    """Render the inspectable score summary for an evaluated threat profile."""
+    """Render the inspectable quality summary for v2 binary or retained v1 profiles."""
+
+    if quality.get("evaluation_schema_version") == 2:
+        return _render_v2_quality_assessment(quality)
 
     summary = quality.get("summary", {})
     section_validations = quality.get("section_validations", {})
@@ -67,7 +236,7 @@ def render_quality_assessment(quality: Mapping[str, Any]) -> str:
         "",
         "### Summary",
         "",
-        f"- **Overall Quality Score**: {format_quality_score(quality.get('overall_score', 0))}",
+        f"- **Overall Quality Score**: {format_quality_score(quality.get('overall_score'))}",
         f"- **Sections Evaluated**: {summary.get('total_sections', 0)}",
         f"- **Sections Passed**: {summary.get('passed_sections', 0)}",
         f"- **Sections to Enhance**: {summary.get('enhance_sections', 0)}",
@@ -91,7 +260,9 @@ def render_quality_assessment(quality: Mapping[str, Any]) -> str:
             label = _markdown_table_cell(_humanize_section_name(section_name))
             status = _markdown_table_cell(recommendation)
             score_label = (
-                f"{overall:.1f}/5.0" if isinstance(overall, (int, float)) else "Not scored"
+                f"{overall:.1f}/5.0"
+                if isinstance(overall, (int, float)) and not isinstance(overall, bool)
+                else "Not scored"
             )
             lines.append(f"| {label} | {score_label} | {status} |")
 
@@ -103,6 +274,16 @@ def render_quality_assessment(quality: Mapping[str, Any]) -> str:
             for position, recommendation in enumerate(recommendations[:5], start=1)
         )
 
+    unverified = quality.get("unverified_recommendations", [])
+    if unverified:
+        lines.extend(["", "### Unverified Recommendations", ""])
+        for item in unverified:
+            if isinstance(item, Mapping):
+                rec_text = str(item.get("recommendation") or "").strip()
+                reason = str(item.get("reason") or "Unverified against admitted sources.").strip()
+                if rec_text:
+                    lines.append(f"- {rec_text} ({reason})")
+
     skipped_sections = quality.get("skipped_sections", [])
     if skipped_sections:
         lines.extend(["", "### Sections Not Scored", ""])
@@ -113,8 +294,13 @@ def render_quality_assessment(quality: Mapping[str, Any]) -> str:
     consistency = quality.get("consistency", {})
     if consistency:
         lines.extend(["", "### Cross-Section Consistency", ""])
-        if consistency.get("was_evaluated", True):
-            lines.append(f"**Consistency Score**: {consistency['consistency_score']}/5.0")
+        consistency_score = consistency.get("consistency_score")
+        if (
+            consistency.get("was_evaluated", True)
+            and isinstance(consistency_score, (int, float))
+            and not isinstance(consistency_score, bool)
+        ):
+            lines.append(f"**Consistency Score**: {consistency_score}/5.0")
             inconsistencies = consistency.get("inconsistencies", [])
             if inconsistencies:
                 lines.extend(["", "**Issues Found:**"])
@@ -192,8 +378,11 @@ def generate_markdown(data):
 
         if "_quality_assessment" in data:
             quality = data["_quality_assessment"]
-            overall_score = quality.get("overall_score")
-            md.append(f"**Quality Score**: {format_quality_score(overall_score)}")
+            if quality.get("evaluation_schema_version") == 2:
+                md.append(f"**Quality Gate**: {format_quality_gate(quality)}")
+            else:
+                overall_score = quality.get("overall_score")
+                md.append(f"**Quality Score**: {format_quality_score(overall_score)}")
             md.append("")
 
         md.append("---")

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Any, Callable, List, Optional
@@ -16,12 +17,15 @@ from src.core.openrouter_client import (
     evaluation_request_options,
     synthesis_request_options,
 )
+from src.core.source_ledger import CLAIM_CLASS_SECTIONS
 from src.core.threat_profile_schema import EVIDENCE_ENHANCEMENT_MODELS
 from src.core.validation_criteria import (
     CONSISTENCY_PROMPT,
+    EVALUATION_SCHEMA_VERSION,
     SECTION_CRITERIA,
     ConsistencyEvaluation,
-    SectionEvaluation,
+    SectionCriteria,
+    SectionValidationResult,
     build_section_evaluation_prompt,
     parse_consistency_evaluation_response,
     parse_section_evaluation_response,
@@ -38,7 +42,95 @@ CLAIM_EVIDENCE_SECTIONS = frozenset(
         "mitigationAndResponse",
     }
 )
+PROTECTED_CLAIM_BOUND_SECTIONS = frozenset(CLAIM_CLASS_SECTIONS.values()) | {
+    "forensicsAndIncidentResponse"
+}
 MAX_EVALUATION_EVIDENCE_CHARS = 24_000
+
+_PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bno verified information\b", re.IGNORECASE),
+    re.compile(r"\binsufficient public information\b", re.IGNORECASE),
+    re.compile(r"\bnot specified in (?:the )?(?:available|attested) sources?\b", re.IGNORECASE),
+    re.compile(r"\bnot available in (?:the )?(?:available|attested) sources?\b", re.IGNORECASE),
+    re.compile(r"\bno public(?:ly available)? (?:information|details|data)\b", re.IGNORECASE),
+    re.compile(r"\bplaceholder\b", re.IGNORECASE),
+    re.compile(r"\btbd\b", re.IGNORECASE),
+    re.compile(r"\bto be determined\b", re.IGNORECASE),
+    re.compile(r"\blorem ipsum\b", re.IGNORECASE),
+    re.compile(r"^\s*(?:n/a|none available|not applicable|coming soon|todo)\s*$", re.IGNORECASE),
+)
+
+
+def _is_populated(value: Any) -> bool:
+    """Return True when a structured field contains meaningful non-empty content."""
+
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, list):
+        return len(value) > 0 and any(_is_populated(item) for item in value)
+    if isinstance(value, Mapping):
+        return len(value) > 0 and any(_is_populated(item) for item in value.values())
+    return True
+
+
+def _find_placeholder_locations(value: Any, prefix: str = "") -> list[str]:
+    """Return field paths whose string values rely on placeholder boilerplate."""
+
+    matches: list[str] = []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped and any(pattern.search(stripped) for pattern in _PLACEHOLDER_PATTERNS):
+            matches.append(prefix or "section")
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            matches.extend(_find_placeholder_locations(item, path))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            path = f"{prefix}[{index}]" if prefix else f"[{index}]"
+            matches.extend(_find_placeholder_locations(item, path))
+    return matches
+
+
+def is_monotonic_improvement(previous: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
+    """Accept an enhanced section iff blocking failures do not rise and passed checks increase."""
+
+    if previous.get("was_evaluated") is not True or candidate.get("was_evaluated") is not True:
+        return False
+    old_blocking = previous.get("blocking_failures")
+    new_blocking = candidate.get("blocking_failures")
+    old_passed = previous.get("checks_passed")
+    new_passed = candidate.get("checks_passed")
+    if any(
+        isinstance(metric, bool) or not isinstance(metric, int)
+        for metric in (old_blocking, new_blocking, old_passed, new_passed)
+    ):
+        return False
+    assert isinstance(old_blocking, int)
+    assert isinstance(new_blocking, int)
+    assert isinstance(old_passed, int)
+    assert isinstance(new_passed, int)
+    return new_blocking <= old_blocking and new_passed > old_passed
+
+
+def claim_bound_sections_for_profile(profile: Mapping[str, Any]) -> frozenset[str]:
+    """Return sections protected from prose rewrites by the active claim-attribution ledger."""
+
+    attribution = profile.get("claimAttribution")
+    if isinstance(attribution, Mapping) and attribution.get("schemaVersion") in {
+        "2",
+        "3",
+        "4",
+        "5",
+    }:
+        return PROTECTED_CLAIM_BOUND_SECTIONS
+    return frozenset()
 
 
 class SectionValidator(RetryingModelRequests):
@@ -282,19 +374,94 @@ class SectionValidator(RetryingModelRequests):
         logger.debug("No valid JSON found in %s characters of response text", len(text))
         return None
 
+    def _run_deterministic_step_checks(
+        self,
+        section_name: str,
+        content: Mapping[str, Any],
+        criteria: SectionCriteria,
+    ) -> list[dict[str, Any]]:
+        """Run deterministic pre-judge checks against structured section and profile state."""
+
+        step_severity = "blocking" if criteria.is_critical else "advisory"
+        checks: list[dict[str, Any]] = []
+
+        missing_fields = [
+            field for field in criteria.required_fields if not _is_populated(content.get(field))
+        ]
+        checks.append(
+            {
+                "check_id": "required_fields_populated",
+                "label": "Required fields populated",
+                "severity": step_severity,
+                "source": "deterministic",
+                "passed": not missing_fields,
+                "finding": (
+                    f"Missing or empty required fields: {', '.join(missing_fields)}"
+                    if missing_fields
+                    else None
+                ),
+            }
+        )
+
+        placeholder_locations = _find_placeholder_locations(content)
+        checks.append(
+            {
+                "check_id": "no_placeholder_filler",
+                "label": "No placeholder filler",
+                "severity": step_severity,
+                "source": "deterministic",
+                "passed": not placeholder_locations,
+                "finding": (
+                    "Placeholder or synthesis-failure boilerplate detected in: "
+                    + ", ".join(placeholder_locations[:3])
+                    if placeholder_locations
+                    else None
+                ),
+            }
+        )
+
+        admissibility_status = self.profile_evidence_admissibility.get("status")
+        if section_name == "webSearchSources" and admissibility_status:
+            is_blocked = admissibility_status == "blocked"
+            blocking_findings = self.profile_evidence_admissibility.get("blockingFindings") or []
+            finding_detail = (
+                "; ".join(str(item).strip() for item in blocking_findings[:2] if str(item).strip())
+                if isinstance(blocking_findings, list)
+                else ""
+            )
+            blocked_message = (
+                f"Evidence admissibility status is blocked: {finding_detail}"
+                if finding_detail
+                else "Evidence admissibility status is blocked."
+            )
+            checks.append(
+                {
+                    "check_id": "evidence_admissibility_gate",
+                    "label": "Evidence admissibility gate",
+                    "severity": "blocking",
+                    "source": "deterministic",
+                    "passed": not is_blocked,
+                    "finding": blocked_message if is_blocked else None,
+                }
+            )
+
+        return checks
+
     def validate_section(self, section_name: str, content: dict) -> dict:
         """
-        Validate a specific section using LLM-as-a-Judge approach
+        Validate a specific section using deterministic step checks and binary LLM criteria.
 
         Args:
             section_name: Name of the section to validate
             content: Section content to validate
         Returns:
-            Validation results including scores and recommendations
+            Binary validation result with deterministic and judge checks
         """
         criteria = SECTION_CRITERIA.get(section_name)
         if criteria is None:
             raise ValueError(f"No evaluation rubric is defined for {section_name!r}")
+
+        deterministic_checks = self._run_deterministic_step_checks(section_name, content, criteria)
 
         source_context: dict[str, Any] = {
             "sourceLedger": self.profile_source_context,
@@ -315,22 +482,21 @@ class SectionValidator(RetryingModelRequests):
         )
 
         try:
-            # Call LLM for validation with retry logic
             response = self._request_model(
                 **evaluation_request_options(),
                 max_tokens=2000,
                 temperature=0.3,
                 messages=[{"role": "user", "content": prompt}],
-                response_format=SectionEvaluation,
+                response_format=SectionValidationResult,
             )
 
             validation_result = parse_section_evaluation_response(
-                response, minimum_score=criteria.minimum_score
+                response,
+                criteria=criteria,
+                section_name=section_name,
+                deterministic_checks=deterministic_checks,
             )
-
-            validation_result["section_name"] = section_name
             validation_result["timestamp"] = datetime.now(timezone.utc).isoformat()
-            validation_result["is_critical"] = criteria.is_critical
 
             with self._state_lock:
                 self.validation_history.append(validation_result)
@@ -348,7 +514,7 @@ class SectionValidator(RetryingModelRequests):
         tool_name: str | None = None,
     ) -> dict:
         """
-        Validate all sections of a threat intelligence profile with iterative improvement
+        Validate all sections of a threat intelligence profile with monotonic enhancement.
 
         Args:
             profile: Complete threat intelligence profile
@@ -356,154 +522,241 @@ class SectionValidator(RetryingModelRequests):
             tool_name: Name of the tool being analyzed (for web search enhancement)
 
         Returns:
-            Complete validation results with summary
+            Complete v2 binary validation results with summary
         """
-        results: dict[str, Any] = {
-            "section_validations": {},
-            "overall_score": None,
-            "needs_improvement": False,
-            "critical_issues": [],
-            "summary": {},
-            "recommendations": [],
-            "validation_attempts": {},
-            "skipped_sections": [],
-        }
-
-        sections_to_validate, results["skipped_sections"] = select_profile_sections(profile)
+        sections_to_validate, skipped_sections = select_profile_sections(profile)
         self.profile_source_context = dict(profile.get("webSearchSources") or {})
         self.profile_claim_attribution = dict(profile.get("claimAttribution") or {})
         self.profile_evidence_admissibility = dict(profile.get("evidenceAdmissibility") or {})
         self.profile_evidence_text = ""
 
+        results: dict[str, Any] = {
+            "evaluation_schema_version": EVALUATION_SCHEMA_VERSION,
+            "verdict": "unavailable",
+            "overall_score": None,
+            "checks_passed": None,
+            "checks_total": None,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "needs_improvement": True,
+            "critical_issues": [],
+            "section_validations": {},
+            "consistency": {},
+            "summary": {},
+            "recommendations": [],
+            "validation_attempts": {},
+            "skipped_sections": skipped_sections,
+        }
+
         total_sections = len(sections_to_validate)
         completed = 0
         max_validation_attempts = 3
 
-        # Initial validation pass
         for section_name, section_content in sections_to_validate.items():
-            if progress_callback:
+            if progress_callback and total_sections > 0:
                 progress = 0.8 + (0.15 * completed / total_sections)
                 progress_callback(progress, f"Validating {section_name}...")
 
             validation = self.validate_section(section_name, section_content)
             results["section_validations"][section_name] = validation
             results["validation_attempts"][section_name] = 1
-
-            # Track critical issues
-            if validation.get("recommendation") == "RETRY" and validation.get("is_critical"):
-                results["critical_issues"].append(
-                    {"section": section_name, "issues": validation.get("missing_information", [])}
-                )
-
             completed += 1
 
-        # Iterative improvement for sections scoring under 4.0
         if tool_name:
-            sections_needing_improvement = []
-            for section_name, validation in results["section_validations"].items():
-                overall_score = validation.get("scores", {}).get("overall")
-                minimum_score = SECTION_CRITERIA[section_name].minimum_score
-                logger.debug(f"Section {section_name} has overall score: {overall_score}")
-                if isinstance(overall_score, (int, float)) and 0 < overall_score < minimum_score:
-                    sections_needing_improvement.append(section_name)
-                    logger.debug(
-                        f"Added {section_name} to improvement list (score: {overall_score})"
-                    )
-                elif isinstance(overall_score, (int, float)) and overall_score >= minimum_score:
-                    logger.debug(f"Section {section_name} has sufficient score: {overall_score}")
-                else:
-                    logger.debug(f"Section {section_name} has score 0 (likely validation error)")
+            claim_bound_sections = claim_bound_sections_for_profile(profile)
+            sections_needing_improvement = [
+                section_name
+                for section_name, validation in results["section_validations"].items()
+                if validation.get("was_evaluated") is True
+                and validation.get("verdict") in {"fail", "needs_enhancement"}
+                and section_name not in claim_bound_sections
+            ]
 
-            logger.debug(
-                f"{len(sections_needing_improvement)} sections need improvement: {sections_needing_improvement}"
-            )
-
-            # Perform iterative improvements
             for attempt in range(2, max_validation_attempts + 1):
                 if not sections_needing_improvement:
                     break
 
-                improved_sections = []
+                finished_sections = []
 
                 for i, section_name in enumerate(sections_needing_improvement):
                     if progress_callback:
                         progress_callback(0.85, f"Enhancing {section_name} (attempt {attempt})...")
 
                     try:
-                        # Add small delay between enhancements to avoid rate limiting
                         if i > 0:
-                            time.sleep(2)  # 2 second delay between enhancements
+                            time.sleep(2)
 
-                        # Enhance section with web search
                         enhanced_content = self._enhance_section_with_web_search(
                             section_name, profile[section_name], tool_name
                         )
 
                         if enhanced_content and enhanced_content != profile[section_name]:
-                            # Store old score before updating
-                            old_score = (
-                                results["section_validations"][section_name]
-                                .get("scores", {})
-                                .get("overall", 0)
-                            )
-
-                            # Update profile with enhanced content
-                            profile[section_name] = enhanced_content
-
-                            # Re-validate enhanced section
+                            old_validation = results["section_validations"][section_name]
                             new_validation = self.validate_section(section_name, enhanced_content)
-                            results["section_validations"][section_name] = new_validation
-                            results["validation_attempts"][section_name] = attempt
-
-                            new_score = new_validation.get("scores", {}).get("overall", 0)
-
-                            logger.debug(
-                                f"Enhanced {section_name} - Score improved from {old_score} to {new_score}"
-                            )
-
-                            # Check if section still needs improvement
-                            if new_score >= SECTION_CRITERIA[section_name].minimum_score:
-                                improved_sections.append(section_name)
+                            if is_monotonic_improvement(old_validation, new_validation):
+                                profile[section_name] = enhanced_content
+                                new_validation["enhanced"] = True
+                                results["section_validations"][section_name] = new_validation
+                                results["validation_attempts"][section_name] = attempt
+                                if new_validation.get("verdict") == "pass":
+                                    finished_sections.append(section_name)
+                            else:
+                                finished_sections.append(section_name)
                         else:
-                            # No enhancement possible, mark as improved to avoid retry
-                            improved_sections.append(section_name)
+                            finished_sections.append(section_name)
 
                     except Exception as e:
                         logger.warning("Enhancement failed for %s: %s", section_name, e)
-                        improved_sections.append(section_name)  # Don't retry failed enhancements
+                        finished_sections.append(section_name)
 
-                # Remove improved sections from retry list
                 sections_needing_improvement = [
-                    s for s in sections_needing_improvement if s not in improved_sections
+                    s for s in sections_needing_improvement if s not in finished_sections
                 ]
 
-        # Check cross-section consistency
         if progress_callback:
             progress_callback(0.95, "Checking consistency...")
 
-        consistency_check = self._check_consistency(profile)
-        results["consistency"] = consistency_check
+        results["consistency"] = self._check_consistency(profile)
+        return self._finalize_validation_results(results)
 
-        # Enhancement can resolve an initial critical issue, so derive this list
-        # from the final validation state rather than incrementally maintaining it.
-        results["critical_issues"] = self._find_critical_issues(results["section_validations"])
+    def _finalize_validation_results(self, results: dict[str, Any]) -> dict[str, Any]:
+        """Compute canonical v2 gate verdict, check totals, summary, and issues."""
 
-        # Calculate overall score
-        results["overall_score"] = self._calculate_overall_score(results)
+        section_validations: dict[str, dict[str, Any]] = results["section_validations"]
+        consistency: dict[str, Any] = results.get("consistency") or {}
 
-        # Determine if improvement is needed
-        results["needs_improvement"] = len(results["critical_issues"]) > 0 or (
-            results["overall_score"] is None or results["overall_score"] < 3.5
+        total_sections = len(section_validations)
+        evaluated_sections = sum(
+            1 for v in section_validations.values() if v.get("was_evaluated") is True
+        )
+        passed_sections = sum(1 for v in section_validations.values() if v.get("verdict") == "pass")
+        enhance_sections = sum(
+            1 for v in section_validations.values() if v.get("verdict") == "needs_enhancement"
+        )
+        failed_sections = sum(1 for v in section_validations.values() if v.get("verdict") == "fail")
+        unavailable_sections = sum(
+            1
+            for v in section_validations.values()
+            if v.get("was_evaluated") is False or v.get("verdict") == "unavailable"
         )
 
-        # Generate summary and recommendations
-        results["summary"] = self._generate_summary(results)
-        results["recommendations"] = self._generate_recommendations(results)
+        section_checks_passed = sum(
+            int(v.get("checks_passed", 0))
+            for v in section_validations.values()
+            if v.get("was_evaluated") is True
+        )
+        section_checks_total = sum(
+            int(v.get("checks_total", 0))
+            for v in section_validations.values()
+            if v.get("was_evaluated") is True
+        )
+        section_blocking_failures = sum(
+            int(v.get("blocking_failures", 0))
+            for v in section_validations.values()
+            if v.get("was_evaluated") is True
+        )
+        section_advisory_failures = sum(
+            int(v.get("advisory_failures", 0))
+            for v in section_validations.values()
+            if v.get("was_evaluated") is True
+        )
 
+        consistency_evaluated = consistency.get("was_evaluated") is True
+        consistency_checks_passed = (
+            int(consistency.get("checks_passed", 0)) if consistency_evaluated else 0
+        )
+        consistency_checks_total = (
+            int(consistency.get("checks_total", 0)) if consistency_evaluated else 0
+        )
+        consistency_failed = consistency_evaluated and not bool(consistency.get("passed"))
+        consistency_blocking_failures = (
+            max(consistency_checks_total - consistency_checks_passed, 1)
+            if consistency_failed
+            else 0
+        )
+
+        profile_blocking_issues: list[str] = []
+        extra_blocking_failures = 0
+        if self.profile_evidence_admissibility.get("status") == "blocked":
+            ws_validation = section_validations.get("webSearchSources")
+            recorded_on_sources = isinstance(ws_validation, Mapping) and any(
+                check.get("check_id") == "evidence_admissibility_gate"
+                and check.get("passed") is False
+                for check in ws_validation.get("checks", [])
+                if isinstance(check, Mapping)
+            )
+            if not recorded_on_sources:
+                extra_blocking_failures = 1
+                blocking_findings = (
+                    self.profile_evidence_admissibility.get("blockingFindings") or []
+                )
+                detail = (
+                    "; ".join(
+                        str(item).strip() for item in blocking_findings[:2] if str(item).strip()
+                    )
+                    if isinstance(blocking_findings, list)
+                    else ""
+                )
+                profile_blocking_issues.append(
+                    f"evidenceAdmissibility: blocked ({detail})"
+                    if detail
+                    else "evidenceAdmissibility: evidence admissibility status is blocked."
+                )
+
+        total_checks_passed = section_checks_passed + consistency_checks_passed
+        total_checks_total = section_checks_total + consistency_checks_total
+        total_blocking_failures = (
+            section_blocking_failures + consistency_blocking_failures + extra_blocking_failures
+        )
+        total_advisory_failures = section_advisory_failures
+
+        if evaluated_sections == 0:
+            verdict = "unavailable"
+            top_checks_passed: int | None = None
+            top_checks_total: int | None = None
+        elif total_blocking_failures > 0 or failed_sections > 0 or consistency_failed:
+            verdict = "fail"
+            top_checks_passed = total_checks_passed
+            top_checks_total = total_checks_total
+        elif total_advisory_failures > 0 or enhance_sections > 0 or unavailable_sections > 0:
+            verdict = "needs_enhancement"
+            top_checks_passed = total_checks_passed
+            top_checks_total = total_checks_total
+        else:
+            verdict = "pass"
+            top_checks_passed = total_checks_passed
+            top_checks_total = total_checks_total
+
+        results["evaluation_schema_version"] = EVALUATION_SCHEMA_VERSION
+        results["verdict"] = verdict
+        results["overall_score"] = None
+        results["checks_passed"] = top_checks_passed
+        results["checks_total"] = top_checks_total
+        results["blocking_failures"] = total_blocking_failures
+        results["advisory_failures"] = total_advisory_failures
+        results["needs_improvement"] = verdict in {"needs_enhancement", "fail", "unavailable"}
+        results["critical_issues"] = self._find_critical_issues(
+            section_validations,
+            consistency=consistency,
+            profile_issues=profile_blocking_issues,
+        )
+        results["summary"] = {
+            "total_sections": total_sections,
+            "evaluated_sections": evaluated_sections,
+            "passed_sections": passed_sections,
+            "enhance_sections": enhance_sections,
+            "failed_sections": failed_sections,
+            "unavailable_sections": unavailable_sections,
+            "checks_passed": total_checks_passed,
+            "checks_total": total_checks_total,
+            "blocking_failures": total_blocking_failures,
+            "advisory_failures": total_advisory_failures,
+        }
+        results["recommendations"] = self._generate_recommendations(results)
         return results
 
     def _check_consistency(self, profile: dict) -> dict:
-        """Check consistency across sections"""
+        """Check cross-section consistency using binary criteria."""
         sections = {
             name: content
             for name, content in profile.items()
@@ -529,146 +782,141 @@ class SectionValidator(RetryingModelRequests):
             logger.warning("Consistency check failed: %s", e)
 
         return {
-            "consistency_score": None,
+            "was_evaluated": False,
+            "passed": False,
+            "checks_passed": 0,
+            "checks_total": 0,
+            "timeline_consistent": False,
+            "technical_claims_consistent": False,
+            "terminology_consistent": False,
+            "evidence_boundaries_respected": False,
             "inconsistencies": [],
             "recommendations": [],
-            "was_evaluated": False,
-        }
-
-    def _calculate_overall_score(self, results: dict) -> float | None:
-        """Calculate weighted overall score"""
-        validations = list(results["section_validations"].values())
-        if not validations or any(
-            validation.get("was_evaluated", True) is False
-            or not isinstance(validation.get("scores", {}).get("overall"), (int, float))
-            for validation in validations
-        ):
-            return None
-
-        total_score = 0
-        total_weight = 0
-
-        for validation in validations:
-            scores = validation.get("scores", {})
-            overall = scores["overall"]
-
-            # Weight critical sections more heavily
-            weight = 1.5 if validation.get("is_critical") else 1.0
-
-            total_score += overall * weight
-            total_weight += weight
-
-        # Include consistency score
-        consistency = results.get("consistency", {})
-        consistency_score = consistency.get("consistency_score")
-        if consistency.get("was_evaluated", True) and consistency_score is not None:
-            total_score += consistency_score * 0.5
-            total_weight += 0.5
-
-        return round(total_score / total_weight, 2) if total_weight > 0 else None
-
-    def _generate_summary(self, results: dict) -> dict:
-        """Generate summary of validation results"""
-        section_scores = {}
-        for section, validation in results["section_validations"].items():
-            score = validation.get("scores", {}).get("overall")
-            if isinstance(score, (int, float)):
-                section_scores[section] = score
-
-        return {
-            "total_sections": len(results["section_validations"]),
-            "passed_sections": sum(
-                1
-                for v in results["section_validations"].values()
-                if v.get("recommendation") == "PASS"
-            ),
-            "enhance_sections": sum(
-                1
-                for v in results["section_validations"].values()
-                if v.get("recommendation") == "ENHANCE"
-            ),
-            "failed_sections": sum(
-                1
-                for v in results["section_validations"].values()
-                if v.get("recommendation") == "RETRY"
-            ),
-            "unavailable_sections": sum(
-                1
-                for v in results["section_validations"].values()
-                if v.get("was_evaluated", True) is False
-            ),
-            "average_score": results["overall_score"],
-            "weakest_sections": sorted(section_scores.items(), key=lambda x: x[1])[:3],
-            "strongest_sections": sorted(section_scores.items(), key=lambda x: x[1], reverse=True)[
-                :3
-            ],
         }
 
     def _generate_recommendations(self, results: dict) -> List[str]:
-        """Generate actionable recommendations"""
-        recommendations = []
+        """Generate actionable recommendations from blocking failures and suggestions."""
+        recommendations: list[str] = []
 
-        # Critical issues first
-        if results["critical_issues"]:
-            for issue in results["critical_issues"]:
-                recommendations.append(
-                    f"CRITICAL: Fix {issue['section']} - " + ", ".join(issue["issues"][:2])
-                )
+        for issue in results.get("critical_issues", []):
+            if isinstance(issue, str) and issue.strip():
+                recommendations.append(f"CRITICAL: {issue.strip()}")
 
-        critical_sections = {issue["section"] for issue in results["critical_issues"]}
-
-        # Surface the evaluator's concrete action for every non-critical section
-        # that did not pass. A fixed 3.0 threshold would hide valid ENHANCE results
-        # from stricter rubrics such as technicalDetails.
-        for section, validation in results["section_validations"].items():
+        for section, validation in results.get("section_validations", {}).items():
             recommendation = validation.get("recommendation")
-            if recommendation in {"ENHANCE", "RETRY"} and section not in critical_sections:
-                improvements = validation.get("specific_improvements", [])
-                if improvements:
-                    recommendations.append(f"Improve {section}: {improvements[0]}")
+            if recommendation not in {"ENHANCE", "RETRY"}:
+                continue
+            suggestions = validation.get("improvement_suggestions") or []
+            if suggestions:
+                recommendations.append(f"Improve {section}: {suggestions[0]}")
+                continue
+            failed_findings = [
+                check.get("finding")
+                for check in validation.get("checks", [])
+                if isinstance(check, Mapping)
+                and check.get("passed") is False
+                and check.get("finding")
+            ]
+            if failed_findings:
+                recommendations.append(f"Improve {section}: {failed_findings[0]}")
 
-        # Consistency issues
-        inconsistencies = results.get("consistency", {}).get("inconsistencies", [])
+        consistency = results.get("consistency") or {}
+        inconsistencies = consistency.get("inconsistencies", [])
         if inconsistencies:
             recommendations.append(f"Fix inconsistencies: {inconsistencies[0]}")
+        for item in consistency.get("recommendations", []):
+            if isinstance(item, str) and item.strip():
+                recommendations.append(item.strip())
 
-        return recommendations[:5]  # Top 5 recommendations
+        return list(dict.fromkeys(recommendations))[:5]
 
     @staticmethod
-    def _find_critical_issues(section_validations: dict) -> list[dict]:
-        """Return critical retry findings from the current validation state."""
+    def _find_critical_issues(
+        section_validations: Mapping[str, Mapping[str, Any]],
+        *,
+        consistency: Mapping[str, Any] | None = None,
+        profile_issues: list[str] | None = None,
+    ) -> list[str]:
+        """Return concrete blocking and consistency failure descriptions."""
 
-        return [
-            {
-                "section": section_name,
-                "issues": validation.get("missing_information", []),
-            }
-            for section_name, validation in section_validations.items()
-            if validation.get("recommendation") == "RETRY" and validation.get("is_critical", False)
-        ]
+        issues: list[str] = []
+        for section_name, validation in section_validations.items():
+            if validation.get("was_evaluated") is False:
+                continue
+            section_found = False
+            for check in validation.get("checks", []):
+                if (
+                    isinstance(check, Mapping)
+                    and check.get("severity") == "blocking"
+                    and check.get("passed") is False
+                ):
+                    finding = str(
+                        check.get("finding")
+                        or check.get("label")
+                        or check.get("check_id")
+                        or "Blocking check failed."
+                    ).strip()
+                    check_id = check.get("check_id", "check")
+                    issues.append(f"{section_name} [{check_id}]: {finding}")
+                    section_found = True
+            if not section_found and (
+                int(validation.get("blocking_failures", 0)) > 0
+                or validation.get("verdict") == "fail"
+            ):
+                issues.append(f"{section_name}: failed blocking evaluation criteria.")
+
+        if isinstance(consistency, Mapping) and consistency.get("was_evaluated") is True:
+            if not bool(consistency.get("passed")):
+                inconsistencies = [
+                    str(item).strip()
+                    for item in consistency.get("inconsistencies", [])
+                    if str(item).strip()
+                ]
+                if inconsistencies:
+                    for item in inconsistencies:
+                        issues.append(f"consistency: {item}")
+                else:
+                    failed_flags = [
+                        flag
+                        for flag in (
+                            "timeline_consistent",
+                            "technical_claims_consistent",
+                            "terminology_consistent",
+                            "evidence_boundaries_respected",
+                        )
+                        if not bool(consistency.get(flag))
+                    ]
+                    issues.append(
+                        "consistency: failed binary checks ("
+                        + ", ".join(failed_flags or ["consistency"])
+                        + ")."
+                    )
+
+        for item in profile_issues or []:
+            if item.strip():
+                issues.append(item.strip())
+
+        return list(dict.fromkeys(issues))
 
     @staticmethod
     def _create_error_validation(section_name: str, is_critical: bool) -> dict:
-        """Create error validation result"""
+        """Create unavailable validation result when the judge cannot evaluate a section."""
         return {
-            "scores": {
-                "completeness": None,
-                "technical_accuracy": None,
-                "source_quality": None,
-                "actionability": None,
-                "relevance": None,
-                "overall": None,
-            },
-            "missing_information": [],
-            "weak_areas": ["The evaluator did not return a valid result"],
-            "technical_issues": ["Evaluator unavailable"],
-            "specific_improvements": ["Retry validation"],
-            "recommendation": "UNAVAILABLE",
-            "reasoning": "The section could not be evaluated",
-            "was_evaluated": False,
-            "section_name": section_name,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "section": section_name,
             "is_critical": is_critical,
+            "was_evaluated": False,
+            "verdict": "unavailable",
+            "recommendation": "UNAVAILABLE",
+            "checks_passed": 0,
+            "checks_total": 0,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "checks": [],
+            "strengths": [],
+            "weaknesses": ["The evaluator did not return a valid result"],
+            "missing_elements": [],
+            "improvement_suggestions": ["Retry validation"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
     def _enhance_section_with_web_search(

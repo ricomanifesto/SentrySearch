@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
-import time
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from src.core.section_validator import SectionValidator
-from src.core.source_ledger import CLAIM_CLASS_SECTIONS
+from src.core.section_validator import (
+    SectionValidator,
+    claim_bound_sections_for_profile,
+    is_monotonic_improvement,
+)
 from src.core.threat_profile_schema import EVIDENCE_ENHANCEMENT_MODELS
-from src.core.validation_criteria import SECTION_CRITERIA, select_profile_sections
+from src.core.validation_criteria import (
+    EVALUATION_SCHEMA_VERSION,
+    SECTION_CRITERIA,
+    select_profile_sections,
+)
 
 ProgressCallback = Callable[[float, str], None]
 logger = logging.getLogger(__name__)
@@ -71,10 +78,17 @@ class ParallelSectionValidator(SectionValidator):
         self.profile_evidence_admissibility = dict(profile.get("evidenceAdmissibility") or {})
         self.profile_evidence_text = evidence_text or ""
         results: dict[str, Any] = {
-            "section_validations": {},
+            "evaluation_schema_version": EVALUATION_SCHEMA_VERSION,
+            "verdict": "unavailable",
             "overall_score": None,
-            "needs_improvement": False,
+            "checks_passed": None,
+            "checks_total": None,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "needs_improvement": True,
             "critical_issues": [],
+            "section_validations": {},
+            "consistency": {},
             "summary": {},
             "recommendations": [],
             "validation_attempts": {},
@@ -120,13 +134,7 @@ class ParallelSectionValidator(SectionValidator):
         if progress_callback:
             progress_callback(0.95, "Checking cross-section consistency...")
         results["consistency"] = self._check_consistency(profile)
-        results["critical_issues"] = self._find_critical_issues(results["section_validations"])
-        results["overall_score"] = self._calculate_overall_score(results)
-        results["needs_improvement"] = bool(results["critical_issues"]) or (
-            results["overall_score"] is None or results["overall_score"] < 3.5
-        )
-        results["summary"] = self._generate_summary(results)
-        results["recommendations"] = self._generate_recommendations(results)
+        self._finalize_validation_results(results)
 
         total_duration = time.perf_counter() - started_at
         results["parallel_metrics"] = {
@@ -189,35 +197,34 @@ class ParallelSectionValidator(SectionValidator):
         progress_callback: Optional[ProgressCallback] = None,
         evidence_text: str | None = None,
     ) -> dict[str, SectionEnhancement]:
-        """Propose and evaluate section enhancements without mutating shared state."""
+        """Propose and evaluate section enhancements using monotonic check dominance."""
 
-        candidates: list[tuple[float, int, str]] = []
-        attribution = profile.get("claimAttribution")
-        claim_bound_sections = (
-            frozenset(CLAIM_CLASS_SECTIONS.values())
-            if isinstance(attribution, dict)
-            and attribution.get("schemaVersion") in {"2", "3", "4", "5"}
-            else frozenset()
-        )
+        candidates: list[tuple[int, int, float, int, str]] = []
+        claim_bound_sections = claim_bound_sections_for_profile(profile)
         for index, (section_name, validation) in enumerate(
             validation_results["section_validations"].items()
         ):
-            score = validation.get("scores", {}).get("overall")
             if (
-                isinstance(score, (int, float))
-                and 0 <= score < SECTION_CRITERIA[section_name].minimum_score
+                validation.get("was_evaluated") is True
+                and validation.get("verdict") in {"fail", "needs_enhancement"}
                 and (not evidence_text or section_name in EVIDENCE_ENHANCEMENT_MODELS)
                 and section_name not in claim_bound_sections
             ):
-                candidates.append((float(score), index, section_name))
-        sections_to_enhance = [section_name for _, _, section_name in sorted(candidates)[:5]]
+                blocking = int(validation.get("blocking_failures", 0))
+                advisory = int(validation.get("advisory_failures", 0))
+                checks_passed = int(validation.get("checks_passed", 0))
+                checks_total = max(int(validation.get("checks_total", 0)), 1)
+                pass_ratio = checks_passed / checks_total
+                candidates.append((-blocking, -advisory, pass_ratio, index, section_name))
+
+        sections_to_enhance = [section_name for *_, section_name in sorted(candidates)[:5]]
         if not sections_to_enhance:
             return {}
 
         if progress_callback:
             progress_callback(
                 0.9,
-                f"Enhancing {len(sections_to_enhance)} low-scoring sections...",
+                f"Enhancing {len(sections_to_enhance)} sections with failed criteria...",
             )
 
         profile_snapshot = deepcopy(profile)
@@ -240,17 +247,8 @@ class ParallelSectionValidator(SectionValidator):
                     return section_name, None
 
                 validation = self.validate_section(section_name, enhanced_content)
-                previous_score = (
-                    validation_results["section_validations"][section_name]
-                    .get("scores", {})
-                    .get("overall")
-                )
-                enhanced_score = validation.get("scores", {}).get("overall")
-                if (
-                    not isinstance(previous_score, (int, float))
-                    or not isinstance(enhanced_score, (int, float))
-                    or enhanced_score <= previous_score
-                ):
+                previous_validation = validation_results["section_validations"][section_name]
+                if not is_monotonic_improvement(previous_validation, validation):
                     return section_name, None
                 validation["enhanced"] = True
                 return section_name, SectionEnhancement(

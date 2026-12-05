@@ -98,13 +98,21 @@ def validate_quality_recommendations(
 
     snapshot_text = _operational_snapshot_text(research_sources, profile)
     unverified: list[dict[str, str]] = []
+    seen_unverified: set[tuple[str, str]] = set()
     evidence: list[dict[str, Any]] = []
-    recommendation_containers: list[dict[str, Any]] = [assessment]
+    seen_evidence: set[str] = set()
+    recommendation_targets: list[tuple[dict[str, Any], str]] = [(assessment, "recommendations")]
     consistency = assessment.get("consistency")
     if isinstance(consistency, dict):
-        recommendation_containers.append(consistency)
-    for container in recommendation_containers:
-        recommendations = container.get("recommendations")
+        recommendation_targets.append((consistency, "recommendations"))
+    section_validations = assessment.get("section_validations")
+    if isinstance(section_validations, dict):
+        for validation in section_validations.values():
+            if isinstance(validation, dict):
+                recommendation_targets.append((validation, "improvement_suggestions"))
+
+    for container, key in recommendation_targets:
+        recommendations = container.get(key)
         if not isinstance(recommendations, list):
             continue
         verified: list[str] = []
@@ -129,26 +137,31 @@ def validate_quality_recommendations(
             }
             missing = [field for field, values in candidates.items() if not values]
             if missing:
-                unverified.append(
-                    {
-                        "recommendation": recommendation,
-                        "reason": (
-                            "The suggestion does not name a concrete admitted source-backed "
-                            + ", ".join(missing)
-                            + " value."
-                        ),
-                    }
+                reason = (
+                    "The suggestion does not name a concrete admitted source-backed "
+                    + ", ".join(missing)
+                    + " value."
                 )
+                dedupe_key = (recommendation, reason)
+                if dedupe_key not in seen_unverified:
+                    seen_unverified.add(dedupe_key)
+                    unverified.append({"recommendation": recommendation, "reason": reason})
                 continue
             verified.append(recommendation)
-            evidence.append(
-                {
-                    "recommendation": recommendation,
-                    "candidateValues": {field: values[:5] for field, values in candidates.items()},
-                }
-            )
-        container["recommendations"] = verified
+            if recommendation not in seen_evidence:
+                seen_evidence.add(recommendation)
+                evidence.append(
+                    {
+                        "recommendation": recommendation,
+                        "candidateValues": {
+                            field: values[:5] for field, values in candidates.items()
+                        },
+                    }
+                )
+        container[key] = verified
     assessment["recommendation_evidence"] = evidence
     assessment["unverified_recommendations"] = unverified
     if unverified:
         assessment["needs_improvement"] = True
+        if assessment.get("verdict") == "pass":
+            assessment["verdict"] = "needs_enhancement"

@@ -1099,12 +1099,33 @@ def test_quality_enhancement_never_rewrites_claim_bound_sections(monkeypatch, th
     monkeypatch.setattr(
         validator,
         "validate_section",
-        lambda _section_name, _content: {"scores": {"overall": 5.0}},
+        lambda section_name, _content: {
+            "section": section_name,
+            "was_evaluated": True,
+            "verdict": "pass",
+            "recommendation": "PASS",
+            "checks_passed": 6,
+            "checks_total": 6,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+        },
     )
+    failing_validation = {
+        "was_evaluated": True,
+        "verdict": "fail",
+        "recommendation": "RETRY",
+        "checks_passed": 2,
+        "checks_total": 6,
+        "blocking_failures": 2,
+        "advisory_failures": 2,
+    }
     results = {
         "section_validations": {
-            "threatIntelligence": {"scores": {"overall": 0.0}},
-            "technicalDetails": {"scores": {"overall": 0.0}},
+            "threatIntelligence": {"section": "threatIntelligence", **failing_validation},
+            "detectionAndMitigation": {"section": "detectionAndMitigation", **failing_validation},
+            "forensicArtifacts": {"section": "forensicArtifacts", **failing_validation},
+            "mitigationAndResponse": {"section": "mitigationAndResponse", **failing_validation},
+            "technicalDetails": {"section": "technicalDetails", **failing_validation},
         }
     }
 

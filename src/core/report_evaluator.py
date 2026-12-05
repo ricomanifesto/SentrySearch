@@ -22,7 +22,37 @@ class SavedReportEvaluation:
 
     @property
     def succeeded(self) -> bool:
-        return isinstance(self.quality_assessment.get("overall_score"), (int, float))
+        assessment = self.quality_assessment
+        summary = assessment.get("summary")
+        evaluated_sections: int | None = None
+        if isinstance(summary, Mapping):
+            raw_evaluated = summary.get("evaluated_sections")
+            if isinstance(raw_evaluated, int) and not isinstance(raw_evaluated, bool):
+                evaluated_sections = raw_evaluated
+        if evaluated_sections is None:
+            section_validations = assessment.get("section_validations")
+            if isinstance(section_validations, Mapping):
+                evaluated_sections = sum(
+                    1
+                    for validation in section_validations.values()
+                    if isinstance(validation, Mapping)
+                    and validation.get("was_evaluated", True) is True
+                )
+
+        if assessment.get("evaluation_schema_version") == 2:
+            verdict = assessment.get("verdict")
+            return (
+                verdict in {"pass", "needs_enhancement", "fail"}
+                and isinstance(evaluated_sections, int)
+                and evaluated_sections > 0
+            )
+
+        overall_score = assessment.get("overall_score")
+        if not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool):
+            return False
+        if evaluated_sections is not None:
+            return evaluated_sections > 0
+        return True
 
 
 def _evaluation_route(client: object) -> dict[str, Any]:
@@ -74,6 +104,9 @@ def evaluate_saved_report(profile: Mapping[str, Any]) -> SavedReportEvaluation:
         primary_sources if isinstance(primary_sources, list) else [],
         clean_profile,
     )
+    if assessment.get("unverified_recommendations") and assessment.get("verdict") == "pass":
+        assessment["verdict"] = "needs_enhancement"
+        assessment["needs_improvement"] = True
     clean_profile["_quality_assessment"] = assessment
     return SavedReportEvaluation(
         profile=clean_profile,
