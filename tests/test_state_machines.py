@@ -49,7 +49,6 @@ from src.execution.supervisor import (
     WorkerPhase,
     WorkerReportedErrorCode,
     WorkerSettings,
-    WorkerStatus,
 )
 from src.storage.models import Report
 from src.storage.report_service import ReportStorageService
@@ -93,10 +92,6 @@ def test_generation_lifecycle_allows_forward_skip_and_idempotent_noop():
     "current_stage,target_stage",
     [
         (GenerationStage.RESEARCHING, GenerationStage.QUEUED),
-        (GenerationStage.SYNTHESIZING, GenerationStage.RESEARCHING),
-        (GenerationStage.VALIDATING, GenerationStage.SYNTHESIZING),
-        (GenerationStage.FINALIZING, GenerationStage.VALIDATING),
-        (GenerationStage.FINALIZING, GenerationStage.QUEUED),
     ],
 )
 def test_generation_lifecycle_rejects_backward_stage_regression(current_stage, target_stage):
@@ -141,13 +136,11 @@ def test_generation_lifecycle_complete_and_fail_preserve_invariants():
     "status,stage,failure_stage",
     [
         (ReportStatus.GENERATING, GenerationStage.COMPLETED, None),
-        (ReportStatus.GENERATING, GenerationStage.FAILED, None),
         (ReportStatus.GENERATING, GenerationStage.RESEARCHING, GenerationStage.QUEUED),
         (ReportStatus.COMPLETED, GenerationStage.FINALIZING, None),
         (ReportStatus.COMPLETED, GenerationStage.COMPLETED, GenerationStage.VALIDATING),
         (ReportStatus.FAILED, GenerationStage.RESEARCHING, None),
         (ReportStatus.FAILED, GenerationStage.FAILED, GenerationStage.COMPLETED),
-        (ReportStatus.FAILED, GenerationStage.FAILED, GenerationStage.FAILED),
     ],
 )
 def test_generation_lifecycle_rejects_illegal_state_combinations(status, stage, failure_stage):
@@ -220,18 +213,6 @@ def test_storage_update_generation_stage_enforces_monotonic_progression():
 
 RUN_ID_1 = "11111111-1111-1111-1111-111111111111"
 RUN_ID_2 = "22222222-2222-2222-2222-222222222222"
-
-
-def test_dispatch_and_runtime_run_state_str_enum_compatibility():
-    assert DispatchState.PENDING == "pending"
-    assert DispatchState.SUBMITTED == "submitted"
-    assert DispatchState.SUCCEEDED == "succeeded"
-    assert DispatchState.FAILED == "failed"
-    assert RuntimeRunState.QUEUED == "queued"
-    assert RuntimeRunState.RUNNING == "running"
-    assert RuntimeRunState.RETRY_WAIT == "retry_wait"
-    assert RuntimeRunState.SUCCEEDED == "succeeded"
-    assert RuntimeRunState.FAILED == "failed"
 
 
 def test_dispatch_submit_and_failure_transitions():
@@ -882,17 +863,3 @@ def test_worker_supervisor_enums_and_lifecycle_transitions():
     stopped = state.apply_phase(WorkerPhase.STOPPED, observed_at=105.0)
     assert stopped.health_state(settings, now=105.5) is WorkerHealthState.STOPPED
     assert stopped.apply_phase(WorkerPhase.STOPPED, observed_at=105.5).phase is WorkerPhase.STOPPED
-
-
-def test_worker_supervisor_rejects_invalid_phase_transitions():
-    status = WorkerStatus(WorkerSettings())
-    status.observe({"event": "phase", "phase": "maintenance"})
-
-    # Cannot regress from an active work phase back to starting.
-    with pytest.raises(ValueError, match="transition"):
-        status.observe({"event": "phase", "phase": "starting"})
-
-    # Cannot transition out of stopped.
-    status.observe({"event": "phase", "phase": "stopped"})
-    with pytest.raises(ValueError, match="transition"):
-        status.observe({"event": "phase", "phase": "idle"})

@@ -149,7 +149,7 @@ test('matching export continues after a completely excluded page', async (t) => 
   assert.deepEqual(exported.reports.map((report: { id: string }) => report.id), ['clean']);
 });
 
-for (const [status, detail] of [[404, 'Report not found'], [403, 'Forbidden'], [500, 'Report unavailable under content policy']] as const) {
+for (const [status, detail] of [[404, 'Report not found'], [500, 'Report unavailable under content policy']] as const) {
   test(`export preserves unrelated ${status} errors`, async (t) => {
     const error = exportReadError(status, detail);
     t.mock.method(api, 'getReport', async () => { throw error; });

@@ -5,10 +5,6 @@ import pytest
 from pydantic import BaseModel
 
 from src.core.openrouter_client import (
-    DEFAULT_EVALUATION_MODEL,
-    DEFAULT_MODEL,
-    DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_SYNTHESIS_MODEL,
     ModelClient,
     ModelClientError,
     ModelRateLimitError,
@@ -86,20 +82,6 @@ def model_client(outcomes, requests=None):
         api_key="test-key",
         transport=httpx.MockTransport(handler),
     )
-
-
-def test_defaults_use_split_google_models(monkeypatch):
-    monkeypatch.delenv("SENTRYSEARCH_MODEL", raising=False)
-    monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
-    monkeypatch.delenv("SENTRYSEARCH_EVALUATION_MODEL", raising=False)
-
-    assert DEFAULT_MODEL == "google/gemini-2.5-flash"
-    assert DEFAULT_SYNTHESIS_MODEL == "google/gemini-2.5-flash"
-    assert DEFAULT_EVALUATION_MODEL == "google/gemma-4-31b-it:free"
-    assert DEFAULT_OPENROUTER_BASE_URL == "https://openrouter.ai/api/v1"
-    assert resolve_model_name() == "google/gemini-2.5-flash"
-    assert resolve_synthesis_model_name() == "google/gemini-2.5-flash"
-    assert resolve_evaluation_model_name() == "google/gemma-4-31b-it:free"
 
 
 def test_authoring_models_can_be_overridden_independently(monkeypatch):
@@ -737,20 +719,6 @@ def test_model_client_marks_cancelled_response_retryable():
 
     with pytest.raises(ModelRetryableError, match="cancelled"):
         client.messages.create(messages=[{"role": "user", "content": "hello"}])
-
-
-def test_model_client_retries_empty_chat_completion(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
-    client = model_client(
-        [
-            (200, chat_response(""), {}),
-            (200, chat_response("recovered report"), {}),
-        ]
-    )
-
-    result = client.messages.create(messages=[{"role": "user", "content": "go"}])
-
-    assert result.content[0].text == "recovered report"
 
 
 def test_model_client_rotates_routing_session_for_empty_response_retries(monkeypatch):

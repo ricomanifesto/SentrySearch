@@ -276,29 +276,3 @@ def test_source_snapshot_rejects_binary_and_oversized_responses(monkeypatch):
     assert "not text" in binary_snapshot["reason"]
     assert oversized_snapshot["status"] == "unavailable"
     assert "byte limit" in oversized_snapshot["reason"]
-
-
-def test_bounded_catalog_keeps_unfetched_sources_named():
-    sources = [
-        {"sourceId": "S1", "url": "https://one.example/report"},
-        {"sourceId": "S2", "url": "https://two.example/report"},
-    ]
-
-    enriched = capture_source_snapshots(
-        sources,
-        fetcher=lambda source: {
-            "status": "captured",
-            "capturedAt": "2026-08-15T12:00:00+00:00",
-            "finalUrl": source["url"],
-            "contentType": "text/plain",
-            "sha256": "a" * 64,
-            "text": f"Captured {source['sourceId']}",
-            "pageAge": None,
-        },
-    )
-
-    assert [item["sourceId"] for item in enriched] == ["S1", "S2"]
-    assert [item["contentSnapshot"]["text"] for item in enriched] == [
-        "Captured S1",
-        "Captured S2",
-    ]

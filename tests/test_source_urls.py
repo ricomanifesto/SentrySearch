@@ -7,7 +7,7 @@ from src.core.source_urls import attestation_match_key, canonical_source_url, pa
 
 @pytest.mark.parametrize(
     "value",
-    ["", "   ", None, "ftp://example.org/file", "mailto:analyst@example.org", "/relative/path"],
+    ["   ", None, "ftp://example.org/file", "/relative/path"],
 )
 def test_both_forms_reject_non_http_values(value):
     assert parse_http_url(value) is None

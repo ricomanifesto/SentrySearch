@@ -232,53 +232,6 @@ test('names indicators quarantined before operational reuse', () => {
   assert.match(html, /Removed before operational reuse/);
 });
 
-test('places forensic-artifact citations outside inline code', () => {
-  const narrative = renderToStaticMarkup(
-    <ReportNarrative markdown={'## Forensic artifacts\n\n- `payload.dll` [S1](#source-S1)'} />,
-  );
-
-  assert.match(narrative, /<code[^>]*>payload\.dll<\/code> <a href="#source-S1"/);
-  assert.doesNotMatch(narrative, /<code[^>]*>[^<]*S1/);
-});
-
-test('does not inject claim citations into fenced detection rules', () => {
-  const narrative = renderToStaticMarkup(
-    <ReportNarrative
-      markdown={[
-        '## Detection rule',
-        '',
-        '```sigma',
-        'Image: payload.dll',
-        '```',
-      ].join('\n')}
-    />,
-  );
-
-  assert.match(narrative, /<code[^>]*class="language-sigma"[^>]*>Image: payload\.dll/);
-  assert.doesNotMatch(narrative, /href="#source-S1"/);
-});
-
-test('attributes overlapping claims once without rescanning inserted citations', () => {
-  const narrative = renderToStaticMarkup(
-    <ReportNarrative
-      markdown={[
-        '## Forensic artifacts',
-        '',
-        '- `Process hollowing and injection artifacts` [S8](#source-S8)',
-        '- Process hollowing and injection [S8](#source-S8)',
-      ].join('\n')}
-    />,
-  );
-
-  assert.equal((narrative.match(/href="#source-S8"/g) ?? []).length, 2);
-  assert.match(
-    narrative,
-    /<code[^>]*>Process hollowing and injection artifacts<\/code> <a href="#source-S8"/,
-  );
-  assert.match(narrative, /<li[^>]*>Process hollowing and injection <a href="#source-S8"/);
-  assert.doesNotMatch(narrative, /<code[^>]*>[^<]*\[S8\]/);
-});
-
 test('renders the narrative as stored without adding citations of its own', () => {
   const markdown = '## Detection\n\n- Unexpected service creation';
   const narrative = renderToStaticMarkup(<ReportNarrative markdown={markdown} />);

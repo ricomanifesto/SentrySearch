@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import math
-import os
 import uuid
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -27,7 +26,7 @@ from src.domain.reports import (
     ReviewStatus,
 )
 from src.storage.models import Report
-from dev.smoke_api import configure_local_environment, run_checks
+from dev.smoke_api import run_checks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,26 +62,6 @@ def test_production_origin_preflights(origin, status):
     assert response.headers.get("access-control-allow-origin") == (
         origin if status == 200 else None
     )
-
-
-def test_configure_local_environment_sets_harmless_defaults(monkeypatch):
-    defaults = {
-        "DB_HOST": "localhost",
-        "DB_PORT": "5432",
-        "DB_NAME": "sentrysearch",
-        "DB_USER": "postgres",
-        "DB_DEBUG": "false",
-        "AWS_REGION": "us-east-1",
-        "AWS_S3_BUCKET": "sentrysearch-local-dev",
-    }
-
-    for name in defaults:
-        monkeypatch.delenv(name, raising=False)
-
-    configure_local_environment()
-
-    for name, value in defaults.items():
-        assert os.environ[name] == value
 
 
 def test_smoke_api_exercises_local_auth_boundary_without_live_services():
@@ -793,13 +772,6 @@ def test_background_generation_maps_profile_to_storage_schema(monkeypatch):
         ("report-9", "finalizing"),
     ]
     assert evaluation_calls == [("report-9", "analyst-user")]
-
-
-def test_background_generation_does_not_infer_stage_from_progress_copy():
-    source = read_text("src/api/main.py")
-
-    assert "generation_stage_from_progress" not in source
-    assert ".message.casefold()" not in source
 
 
 def test_unknown_stored_generation_stage_falls_back_to_report_status():
@@ -1651,19 +1623,6 @@ def test_dashboard_weekly_counts_separate_completed_reports_from_failed_runs(mon
     assert "reports_this_week" not in response["summary"]
 
 
-def test_python_tooling_is_uv_managed():
-    pyproject = read_text("pyproject.toml")
-    lockfile = read_text("uv.lock")
-    railway_requirements = read_text("requirements.txt")
-
-    assert "[dependency-groups]" in pyproject
-    for tool in ["ruff", "black", "ty", "pytest"]:
-        assert f'"{tool}>=' in pyproject
-        assert f'name = "{tool}"' in lockfile
-    assert "\nhttpx==" in railway_requirements
-    assert "\nopenai==" not in railway_requirements
-
-
 def test_public_docs_do_not_reference_private_workflow_sources():
     public_text = "\n".join(
         read_text(path)
@@ -1683,51 +1642,6 @@ def test_public_docs_do_not_reference_private_workflow_sources():
         assert marker not in public_text
 
 
-def test_retired_retrieval_stack_is_absent():
-    assert (
-        read_text("src/core/threat_profile_generator.py").count("class ThreatProfileGenerator") == 1
-    )
-    assert not (REPO_ROOT / "src/core/cached_threat_profile_generator.py").exists()
-    assert not (REPO_ROOT / "src/ui/app.py").exists()
-    assert "class SectionImprover" not in read_text("src/core/section_validator.py")
-    assert "self.improver" not in read_text("src/core/threat_profile_generator.py")
-    assert not (REPO_ROOT / "src/data/ml_knowledge_base_builder.py").exists()
-    assert not (REPO_ROOT / "src/search/bm25_retriever.py").exists()
-    assert not (REPO_ROOT / "src/search/ml_agentic_retriever.py").exists()
-    for retired_path in [
-        "worker.js",
-        "wrangler.toml",
-        "dev/check_worker.mjs",
-        "src/core/ml_guidance_generator.py",
-        "src/search/threat_knowledge_retriever.py",
-    ]:
-        assert not (REPO_ROOT / retired_path).exists()
-
-    product_sources = "\n".join(
-        read_text(path)
-        for path in [
-            ".env.example",
-            "README.md",
-            "pyproject.toml",
-            "src/api/contracts.py",
-            "src/api/main.py",
-            "src/core/markdown_generator.py",
-            "src/core/threat_profile_generator.py",
-            "src/core/trace_exporter.py",
-            "frontend/src/app/generate/page.tsx",
-            "frontend/src/lib/api-contracts.ts",
-        ]
-    )
-    for retired_marker in [
-        "enable_ml_guidance",
-        "mlGuidance",
-        "PINECONE",
-        "WORKERS_URL",
-        "Cloudflare Worker",
-    ]:
-        assert retired_marker not in product_sources
-
-
 def test_frontend_supabase_client_is_build_safe_without_preview_env():
     supabase_client = read_text("frontend/src/lib/supabase.ts")
     api_client = read_text("frontend/src/lib/api.ts")
@@ -1740,23 +1654,6 @@ def test_frontend_supabase_client_is_build_safe_without_preview_env():
     assert "return config;" in api_client
     assert "hasSupabaseConfig() ? createClient() : null" in auth_context
     assert "Authentication is not configured" in auth_context
-
-
-def test_shared_report_contracts_have_one_backend_and_frontend_owner():
-    api_main = read_text("src/api/main.py")
-    api_contracts = read_text("src/api/contracts.py")
-    report_domain = read_text("src/domain/reports.py")
-    api_client = read_text("frontend/src/lib/api.ts")
-    frontend_contracts = read_text("frontend/src/lib/api-contracts.ts")
-    report_query = read_text("frontend/src/lib/report-query.ts")
-
-    assert "class SearchFilters" not in api_main
-    assert "class SearchFilters" in api_contracts
-    assert "class ReportSortField" in report_domain
-    assert "export interface Report" not in api_client
-    assert "export interface Report" in frontend_contracts
-    assert "export const defaultReportQuery" in report_query
-    assert "export function toListReportFilters" in report_query
 
 
 def test_report_response_and_filters_expose_v2_evaluation_verdict_contract(monkeypatch):

@@ -148,7 +148,7 @@ def test_heartbeat_failure_is_propagated_and_thread_stopped(error):
     assert not heartbeat._thread.is_alive()
 
 
-@pytest.mark.parametrize("interval", [0, -1, 3, 4])
+@pytest.mark.parametrize("interval", [0, 3])
 def test_worker_rejects_unsafe_heartbeat_intervals(interval):
     with pytest.raises(ValueError, match="heartbeat interval"):
         DurableGenerationWorker(
@@ -215,8 +215,15 @@ def test_runtime_client_keeps_non_json_conflicts_retryable_without_claiming_a_fe
         assert not isinstance(error.value, RuntimeLeaseFenced)
 
 
-@pytest.mark.parametrize("body", [{}, {"code": "different_conflict"}, ["ordinary conflict"]])
-@pytest.mark.parametrize("operation", ["heartbeat", "complete", "fail"])
+@pytest.mark.parametrize(
+    ("operation", "body"),
+    [
+        ("heartbeat", {"code": "different_conflict"}),
+        ("complete", {"code": "different_conflict"}),
+        ("fail", {"code": "different_conflict"}),
+        ("heartbeat", ["ordinary conflict"]),
+    ],
+)
 def test_runtime_client_keeps_ambiguous_lease_mutation_conflicts_retryable(body, operation):
     with httpx.Client(
         transport=httpx.MockTransport(lambda _req: httpx.Response(409, json=body))

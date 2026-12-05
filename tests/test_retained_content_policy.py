@@ -424,7 +424,15 @@ def test_invalid_retained_job_does_not_terminate_worker_loop(monkeypatch, failur
     producer.close.assert_called_once()
 
 
-@pytest.mark.parametrize("note", MARKERS + ["Security events need review.", None])
+@pytest.mark.parametrize(
+    "note",
+    [
+        "[Virtual Event]",
+        r"\&#91;Virtual&#160;Event\&#93;",
+        "Security events need review.",
+        None,
+    ],
+)
 def test_disposition_note_admission_preserves_clean_report(monkeypatch, note):
     service = Mock()
     row = {**collection_report("retained"), "user_id": "reader"}
@@ -454,7 +462,7 @@ def test_disposition_note_admission_preserves_clean_report(monkeypatch, note):
     assert row == original
 
 
-@pytest.mark.parametrize("note", MARKERS)
+@pytest.mark.parametrize("note", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
 def test_disposition_storage_rejects_prohibited_note_before_transaction(note):
     service = ReportStorageService.__new__(ReportStorageService)
     service.db_manager = Mock()

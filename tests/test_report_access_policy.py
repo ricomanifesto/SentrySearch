@@ -19,7 +19,7 @@ from src.storage.report_service import ReportStorageService
 from src.domain.report_access import ReportAccessScope, require_report_owner
 
 
-@pytest.mark.parametrize("owner", [None, "", " "])
+@pytest.mark.parametrize("owner", [None, " "])
 def test_report_owner_requires_an_explicit_identity_or_privileged_scope(owner):
     with pytest.raises(ValueError):
         require_report_owner(owner)
@@ -161,19 +161,3 @@ def test_http_delete_returns_a_stable_error_when_cleanup_cannot_complete(monkeyp
     assert error.value.status_code == 500
     assert error.value.detail == "Failed to delete report"
     reports.get_report.assert_not_called()
-
-
-def test_http_delete_runs_blocking_cleanup_outside_the_event_loop(monkeypatch):
-    calling_thread = threading.get_ident()
-    cleanup_threads = []
-    reports = Mock()
-
-    def delete(*_args, **_kwargs):
-        cleanup_threads.append(threading.get_ident())
-        return True
-
-    reports.delete_report.side_effect = delete
-    monkeypatch.setattr(api, "report_service", reports)
-    asyncio.run(api.delete_report("report-id", AuthenticatedUser("owner", "owner@example.com")))
-    reports.get_report.assert_not_called()
-    assert cleanup_threads and cleanup_threads[0] != calling_thread

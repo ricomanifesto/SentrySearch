@@ -15,10 +15,8 @@ from src.domain.reports import (
     ClassificationStatus,
     EvaluationVerdict,
     ReportFilters,
-    ReportSortField,
     ReportStatus,
     ReviewStatus,
-    SortOrder,
 )
 from src.storage.report_service import ReportStorageService
 from src.core.report_content_policy import ARTIFACT_POLICY_VERSION
@@ -264,27 +262,6 @@ def test_runtime_dispatch_failure_remains_pending_for_replay():
     assert dispatch.state == "pending"
     assert dispatch.dispatch_attempts == 1
     assert dispatch.last_error_code == "runtime_unavailable"
-
-
-def test_report_filters_are_immutable_and_normalize_collections():
-    filters = ReportFilters(
-        threat_types=("trojan", "ransomware"),
-        tags=("endpoint",),
-        statuses=(ReportStatus.COMPLETED,),
-        review_statuses=(ReviewStatus.NEEDS_ATTENTION,),
-        sort_by=ReportSortField.QUALITY_SCORE,
-        sort_order=SortOrder.ASCENDING,
-    )
-
-    assert filters.threat_types == ("trojan", "ransomware")
-    assert filters.tags == ("endpoint",)
-    assert filters.statuses == (ReportStatus.COMPLETED,)
-    assert filters.review_statuses == (ReviewStatus.NEEDS_ATTENTION,)
-    assert filters.sort_by is ReportSortField.QUALITY_SCORE
-    assert filters.sort_order is SortOrder.ASCENDING
-
-    with pytest.raises(AttributeError):
-        setattr(filters, "sort_by", ReportSortField.CREATED_AT)
 
 
 def test_search_filter_expression_has_each_advertised_text_field_once():

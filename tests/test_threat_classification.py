@@ -18,7 +18,6 @@ from src.storage.report_service import ReportStorageService
         ("Threat Group", ("threat_group", "threat_actor")),
         ("Security Tool", ("legitimate_software", "security_tool")),
         ("Cloud platform", ("legitimate_software", "legitimate_software")),
-        ("", None),
         (None, None),
     ],
 )

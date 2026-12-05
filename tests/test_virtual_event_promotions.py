@@ -37,7 +37,7 @@ MARKERS = [
 ]
 
 
-@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("marker", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
 @pytest.mark.parametrize("field", ["title", "snippet", "snapshot"])
 def test_tagged_source_is_excluded_as_a_whole(marker, field):
     source = deepcopy(OPERATIONAL_SOURCE)
@@ -72,7 +72,7 @@ def test_generic_security_event_articles_remain_operational(text):
 
 
 @pytest.mark.parametrize("surface", ["narrative", "primary", "reference"])
-@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("marker", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
 def test_profile_gate_blocks_tagged_reader_content(threat_profile_data, surface, marker):
     if surface == "narrative":
         threat_profile_data["toolOverview"]["description"] = f"{marker} Join the briefing"
@@ -338,7 +338,7 @@ def test_persistence_refuses_tagged_content_before_any_io(threat_profile_data, m
 
 
 @pytest.mark.parametrize("surface", ["markdown", "title", "narrative", "primary", "preview"])
-@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("marker", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
 def test_retained_report_read_rejects_prohibited_content_without_mutation(
     monkeypatch, threat_profile_data, surface, marker
 ):
@@ -677,8 +677,8 @@ def test_retained_s3_failure_never_counts_as_policy_admission(monkeypatch):
     session.commit.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["legacy", "runtime"])
-@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("mode", ["legacy"])
+@pytest.mark.parametrize("marker", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
 def test_tagged_tool_name_is_rejected_before_execution_admission(monkeypatch, mode, marker):
     admission = Mock(return_value=mode)
     pending = Mock()

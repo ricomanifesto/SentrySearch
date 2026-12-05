@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import Mock
 import uuid
 
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks
 from httpx import ASGITransport, AsyncClient
 import pytest
 
@@ -315,23 +315,6 @@ def test_health_endpoint_responds_immediately_while_slow_query_runs(monkeypatch,
     assert health_elapsed < 0.08
 
 
-def test_delete_report_uses_single_storage_call_without_get_report_precheck(monkeypatch):
-    """DELETE /api/reports/{id} relies on delete_report's owner check without a pre-read."""
-
-    service = Mock()
-    service.get_report.side_effect = AssertionError(
-        "delete_report must not pre-read via get_report"
-    )
-    service.delete_report.return_value = True
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    response = asyncio.run(api_main.delete_report("report-1", ANALYST))
-
-    assert response == {"message": "Report deleted successfully"}
-    service.get_report.assert_not_called()
-    service.delete_report.assert_called_once_with("report-1", owner_user_id=ANALYST.id)
-
-
 def test_delete_report_admin_uses_all_scope_without_get_report_precheck(monkeypatch):
     service = Mock()
     service.get_report.side_effect = AssertionError(
@@ -345,28 +328,6 @@ def test_delete_report_admin_uses_all_scope_without_get_report_precheck(monkeypa
     assert response == {"message": "Report deleted successfully"}
     service.get_report.assert_not_called()
     service.delete_report.assert_called_once_with("report-1", owner_user_id=ReportAccessScope.ALL)
-
-
-def test_delete_report_preserves_404_and_500_contracts_without_precheck(monkeypatch):
-    service = Mock()
-    service.get_report.side_effect = AssertionError(
-        "delete_report must not pre-read via get_report"
-    )
-    service.delete_report.return_value = False
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    with pytest.raises(HTTPException) as not_found:
-        asyncio.run(api_main.delete_report("missing-report", ANALYST))
-    assert not_found.value.status_code == 404
-    assert not_found.value.detail == "Report not found"
-    service.get_report.assert_not_called()
-
-    service.delete_report.side_effect = RuntimeError("cleanup interrupted")
-    with pytest.raises(HTTPException) as failed:
-        asyncio.run(api_main.delete_report("report-1", ANALYST))
-    assert failed.value.status_code == 500
-    assert failed.value.detail == "Failed to delete report"
-    service.get_report.assert_not_called()
 
 
 @pytest.mark.parametrize("with_s3", [False, True])

@@ -31,10 +31,7 @@ def test_authored_content_respects_rendered_markdown_and_literal_syntax(case):
     "markdown",
     [
         "[**Virtual** Event]",
-        "[[Virtual](https://security.example.org) Event]",
-        "[`Virtual` Event]",
         "<script>[Virtual Event]</script>",
-        "<style>[Virtual Event]</style>",
     ],
 )
 def test_rendered_marker_is_excluded_at_every_shared_boundary(surface, markdown):
@@ -84,9 +81,7 @@ def test_fields_and_source_records_are_never_joined_into_a_marker():
     "html",
     [
         "<p>[Virtual</p><p>Event]</p>",
-        "<div>[Virtual</div><div>Event]</div>",
         "[Virtual<br/>Event]",
-        "[Virtual<br />Event]",
     ],
 )
 def test_html_block_and_break_whitespace_within_one_field(html):

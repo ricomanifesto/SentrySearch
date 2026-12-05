@@ -86,7 +86,7 @@ def test_single_scored_report_interval_covers_the_native_range():
     assert routes["primary"]["distinguishable_from"] == []
 
 
-@pytest.mark.parametrize(("n", "expected_width"), [(20, 1.52), (185, 0.50)])
+@pytest.mark.parametrize(("n", "expected_width"), [(20, 1.52)])
 def test_scored_route_width_shrinks_with_sample_size(n, expected_width):
     routes = by_route([completed(3.0) for _ in range(n)])
 

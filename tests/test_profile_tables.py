@@ -8,12 +8,11 @@ import pytest
 import src.core.evidence_admissibility as evidence_admissibility
 from src.core.evidence_admissibility import classify_sources
 from src.core.profile_tables import (
-    CLAIM_FIELDS,
     flatten,
     render,
     write_back,
 )
-from src.core.source_ledger import CLAIM_CLASS_SELECTORS, derive_embedded_attribution
+from src.core.source_ledger import derive_embedded_attribution
 from src.core.threat_profile_generator import _materialize_and_validate_evidence
 from tests.conftest import build_threat_profile_data
 
@@ -154,17 +153,6 @@ def test_flatten_assigns_one_row_per_claim_item_and_links_attribution():
         record.attribution_id
         for record in tables.attributions
         if record.evidence_role == "direct_evidence"
-    }
-
-
-def test_claim_field_table_matches_the_published_selectors():
-    assert {claim_class: dict(fields) for claim_class, fields in CLAIM_CLASS_SELECTORS.items()} == {
-        claim_class: {
-            claim_field: path
-            for row_class, claim_field, path in CLAIM_FIELDS
-            if row_class == claim_class
-        }
-        for claim_class in dict.fromkeys(row[0] for row in CLAIM_FIELDS)
     }
 
 

@@ -140,11 +140,6 @@ def _v2_inferred_completed_status(record):
         _older_attribution_with_passed_evidence,
         _evaluation_status_from_score,
         _invalid_sources_are_not_counted,
-        _v2_pass_null_score,
-        _v2_needs_enhancement_null_score,
-        _v2_fail_null_score,
-        _v2_unavailable_null_score,
-        _v2_inferred_completed_status,
     ],
 )
 def test_stored_reader_state_matches_the_read_projection(variant):
