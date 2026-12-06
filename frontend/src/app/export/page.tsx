@@ -15,7 +15,12 @@ import { formatDate, downloadAsFile } from '@/lib/utils';
 import { AuthGuard } from '@/components/AuthGuard';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
-import { getExportScopeState } from '@/lib/export-readiness';
+import {
+  areAllVisibleSelected,
+  getExportScopeState,
+  reconcileVisibleSelection,
+  toggleAllVisibleSelection,
+} from '@/lib/export-readiness';
 
 type ExportEvidenceRecord = {
   id: string;
@@ -170,21 +175,39 @@ export default function ExportPage() {
     },
   });
 
+  const { reset: resetExportMutation } = exportMutation;
+
   const threatTypeOptions = React.useMemo(() => [
     { value: '', label: 'All threat types' },
     ...(filterOptions?.threat_types?.map((type: string) => ({ value: type, label: formatTaxonomyLabel(type) })) || []),
   ], [filterOptions]);
 
   const handleConfigChange = (key: keyof ExportConfig, value: string | boolean | string[] | number | undefined) => {
+    resetExportMutation();
     setConfig((prev) => ({ ...prev, [key]: value }));
     if (scopeConfigKeys.includes(key)) {
       setSelectedReports([]);
     }
   };
 
+  const visibleReportIds = React.useMemo(
+    () => (reportsData?.reports ?? []).map((report) => report.id),
+    [reportsData?.reports],
+  );
+
+  const reconciledSelectedReports = React.useMemo(
+    () => reconcileVisibleSelection(selectedReports, visibleReportIds),
+    [selectedReports, visibleReportIds],
+  );
+
   const selectedReportSet = React.useMemo(
-    () => new Set(selectedReports),
-    [selectedReports],
+    () => new Set(reconciledSelectedReports),
+    [reconciledSelectedReports],
+  );
+
+  const allVisibleSelected = React.useMemo(
+    () => areAllVisibleSelected(reconciledSelectedReports, visibleReportIds),
+    [reconciledSelectedReports, visibleReportIds],
   );
 
   const exportEvidenceRecords = React.useMemo(
@@ -193,41 +216,68 @@ export default function ExportPage() {
   );
 
   const handleReportSelection = React.useCallback((reportId: string, selected: boolean) => {
+    resetExportMutation();
     setSelectedReports((prev) => {
       if (selected) {
         return prev.includes(reportId) ? prev : [...prev, reportId];
       }
       return prev.filter((id) => id !== reportId);
     });
-  }, []);
+  }, [resetExportMutation]);
 
   const handleSelectAll = () => {
-    if (selectedReports.length === reportsData?.reports.length) {
-      setSelectedReports([]);
-    } else {
-      setSelectedReports(reportsData?.reports.map((r) => r.id) || []);
-    }
+    resetExportMutation();
+    setSelectedReports((prev) => toggleAllVisibleSelection(prev, visibleReportIds));
   };
+
+  const selectedFormat = React.useMemo(
+    () => formatOptions.find((f) => f.value === config.format),
+    [config.format],
+  );
+  const formatPreview = selectedFormat?.description || '';
+  const scopeFailed = Boolean(reportsError);
+  const matchingCount = reportsData?.pagination.total ?? 0;
+  const selectedCount = reconciledSelectedReports.length;
+  const maxReports = config.max_reports;
+  const isPreparing = exportMutation.isPending;
+  const blockedCount = exportMutation.error instanceof ExportHandoffEligibilityError
+    ? exportMutation.error.blockedCount
+    : null;
+  const exportFailed = Boolean(exportMutation.error) && blockedCount === null;
+  const exportScope = React.useMemo(
+    () => getExportScopeState({
+      loading: isLoading,
+      failed: scopeFailed,
+      matchingCount,
+      selectedCount,
+      maxReports,
+      preparing: isPreparing,
+      blockedCount,
+      exportFailed,
+    }),
+    [
+      isLoading,
+      scopeFailed,
+      matchingCount,
+      selectedCount,
+      maxReports,
+      isPreparing,
+      blockedCount,
+      exportFailed,
+    ],
+  );
 
   const handleExport = () => {
     if (!exportScope.canPrepare) return;
     exportMutation.mutate({
       ...config,
-      selected_reports: selectedReports.length > 0 ? selectedReports : undefined,
+      selected_reports: reconciledSelectedReports.length > 0 ? reconciledSelectedReports : undefined,
     });
   };
-
-  const getFormatPreview = () => formatOptions.find((f) => f.value === config.format)?.description || '';
-
-  const selectedFormat = formatOptions.find((f) => f.value === config.format);
-  const exportScope = getExportScopeState({
-    loading: isLoading,
-    failed: Boolean(reportsError),
-    matchingCount: reportsData?.pagination.total ?? 0,
-    selectedCount: selectedReports.length,
-    maxReports: config.max_reports,
-  });
-  const includedEvidenceLabels = packageContentOptions.filter((option) => Boolean(config[option.key])).map((option) => option.label);
+  const includedEvidenceLabels = React.useMemo(
+    () => packageContentOptions.filter((option) => Boolean(config[option.key])).map((option) => option.label),
+    [config],
+  );
   const packageScopeControls: PackageScopeControl[] = [
     {
       key: 'analyst_dispositions',
@@ -268,8 +318,8 @@ export default function ExportPage() {
       ),
     },
   ];
-  const packageManifestRows: PackageManifestRow[] = [
-    { label: 'File type', value: config.format.toUpperCase(), description: getFormatPreview() },
+  const packageManifestRows: PackageManifestRow[] = React.useMemo(() => [
+    { label: 'File type', value: config.format.toUpperCase(), description: formatPreview },
     {
       label: 'Included evidence',
       value: `${includedEvidenceLabels.length} evidence layer${includedEvidenceLabels.length === 1 ? '' : 's'}`,
@@ -280,12 +330,12 @@ export default function ExportPage() {
       value: exportScope.packageScope,
       description: config.max_reports ? `Capped at ${config.max_reports} records before packaging.` : 'No record cap applied before packaging.',
     },
-  ];
-  const packageReadinessRows: PackageReadinessRow[] = [
+  ], [config.format, config.max_reports, exportScope.packageScope, formatPreview, includedEvidenceLabels]);
+  const packageReadinessRows: PackageReadinessRow[] = React.useMemo(() => [
     {
       label: 'File package',
       status: exportScope.readinessStatus === 'Ready' ? selectedFormat?.label ?? config.format.toUpperCase() : exportScope.readinessStatus,
-      description: exportScope.readinessStatus === 'Ready' ? `${getFormatPreview()} ${exportScope.readinessDescription.toLowerCase()}` : exportScope.readinessDescription,
+      description: exportScope.readinessStatus === 'Ready' ? `${formatPreview} ${exportScope.readinessDescription.toLowerCase()}` : exportScope.readinessDescription,
     },
     {
       label: 'Evidence queue',
@@ -297,7 +347,7 @@ export default function ExportPage() {
       status: config.max_reports ? `${config.max_reports} record cap` : 'No record cap',
       description: 'Disposition, lifecycle, review window, threat family, and evaluation-gate constraints apply before packaging.',
     },
-  ];
+  ], [config.format, config.max_reports, exportScope, formatPreview, selectedFormat]);
 
   return (
     <AuthGuard>
@@ -405,8 +455,8 @@ export default function ExportPage() {
                       Visible reports matching the handoff scope, with analyst disposition, readiness, evaluation gate, and threat markers.
                     </p>
                   </div>
-                  <button type="button" onClick={handleSelectAll} disabled={isLoading || Boolean(reportsError) || !reportsData?.reports.length} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
-                    {selectedReports.length > 0 && selectedReports.length === reportsData?.reports.length ? 'Clear selection' : 'Select visible'}
+                  <button type="button" onClick={handleSelectAll} disabled={isLoading || Boolean(reportsError) || visibleReportIds.length === 0} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
+                    {allVisibleSelected ? 'Clear selection' : 'Select visible'}
                   </button>
                 </div>
                 <div className="mt-4">
@@ -474,14 +524,12 @@ export default function ExportPage() {
                       <p className="mt-1 text-sm leading-6 text-zinc-500">{row.description}</p>
                     </div>
                   ))}
-                  {exportMutation.error && (
+                  {(exportScope.phase === 'eligibility_blocked' || exportScope.phase === 'package_failed') && (
                     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                      {exportMutation.error instanceof ExportHandoffEligibilityError
-                        ? `${exportMutation.error.blockedCount} selected ${exportMutation.error.blockedCount === 1 ? 'record is' : 'records are'} no longer eligible for handoff. Refresh the scope before preparing a package.`
-                        : 'The export package could not be prepared. Adjust the package settings and try again.'}
+                      {exportScope.errorBanner ?? 'The export package could not be prepared. Adjust the package settings and try again.'}
                     </div>
                   )}
-                  {exportMutation.isPending && (
+                  {exportScope.phase === 'preparing_package' && (
                     <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
                       Preparing export package for download.
                     </div>
@@ -496,7 +544,7 @@ export default function ExportPage() {
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 <ArrowDownTrayIcon className="h-5 w-5" aria-hidden="true" />
-                {exportMutation.isPending ? 'Preparing package…' : exportScope.actionLabel}
+                {exportScope.actionLabel}
               </button>
             </div>
           </div>

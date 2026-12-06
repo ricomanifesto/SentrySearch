@@ -38,6 +38,7 @@ export class ExportHandoffEligibilityError extends Error {
 // API Configuration
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001';
 const REPORT_BATCH_SIZE = 100;
+const EXPORT_BATCH_CONCURRENCY = 3;
 
 function normalizeReportDetail(report: ReportDetail): ReportDetail {
   const assessmentVerdict = report.quality_assessment?.verdict;
@@ -116,6 +117,7 @@ export class SentrySearchAPI {
   private client: AxiosInstance;
   private supabaseClient: ReturnType<typeof createClient> | null = null;
   private supabaseFactory: () => ReturnType<typeof createClient>;
+  private inflightSessionPromise: Promise<string | null> | null = null;
 
   constructor(options: SentrySearchAPIOptions = {}) {
     this.supabaseFactory = options.supabaseFactory ?? createClient;
@@ -131,14 +133,9 @@ export class SentrySearchAPI {
     // Add auth token interceptor
     this.client.interceptors.request.use(
       async (config) => {
-        const supabase = this.getSupabase();
-        if (!supabase) {
-          return config;
-        }
-
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.access_token) {
-          config.headers.Authorization = `Bearer ${session.access_token}`;
+        const accessToken = await this.getAccessToken();
+        if (accessToken) {
+          config.headers.Authorization = `Bearer ${accessToken}`;
         }
         return config;
       },
@@ -181,6 +178,24 @@ export class SentrySearchAPI {
     }
 
     return this.supabaseClient;
+  }
+
+  private getAccessToken(): Promise<string | null> {
+    const supabase = this.getSupabase();
+    if (!supabase) {
+      return Promise.resolve(null);
+    }
+
+    if (!this.inflightSessionPromise) {
+      this.inflightSessionPromise = supabase.auth
+        .getSession()
+        .then(({ data: { session } }) => session?.access_token ?? null)
+        .finally(() => {
+          this.inflightSessionPromise = null;
+        });
+    }
+
+    return this.inflightSessionPromise;
   }
 
   // Health Check
@@ -301,13 +316,32 @@ export class SentrySearchAPI {
       : 1000;
     const maxReports = Math.min(Math.max(configuredMaximum, 1), 1000);
     const readExportReports = async (ids: string[]): Promise<ReportDetail[]> => {
-      const results: ReportDetail[] = [];
+      const chunks: string[][] = [];
       for (let offset = 0; offset < ids.length; offset += REPORT_BATCH_SIZE) {
-        const chunk = ids.slice(offset, offset + REPORT_BATCH_SIZE);
-        const batch = await this.getReportsBatch(chunk, config.include_content);
-        results.push(...batch);
+        chunks.push(ids.slice(offset, offset + REPORT_BATCH_SIZE));
       }
-      return results;
+      if (chunks.length === 0) {
+        return [];
+      }
+
+      const orderedBatches: ReportDetail[][] = new Array(chunks.length);
+      let nextChunkIndex = 0;
+      const workerCount = Math.min(EXPORT_BATCH_CONCURRENCY, chunks.length);
+
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextChunkIndex < chunks.length) {
+            const chunkIndex = nextChunkIndex;
+            nextChunkIndex += 1;
+            orderedBatches[chunkIndex] = await this.getReportsBatch(
+              chunks[chunkIndex],
+              config.include_content,
+            );
+          }
+        }),
+      );
+
+      return orderedBatches.flat();
     };
     let reports: ReportDetail[];
 

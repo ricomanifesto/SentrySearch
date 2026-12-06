@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useReducer } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -10,11 +10,17 @@ import {
 
 import { api } from '@/lib/api';
 import { getGenerationErrorMessage } from '@/lib/generation-errors';
+import {
+  createGenerateSubmissionState,
+  generateSubmissionReducer,
+  getGenerateSubmissionPresentation,
+  type GenerateAnalysisType,
+} from '@/lib/generate-submission-machine';
 import { AuthGuard } from '@/components/AuthGuard';
 
 interface GenerateFormData {
   tool_name: string;
-  analysis_type: 'comprehensive' | 'quick' | 'custom';
+  analysis_type: GenerateAnalysisType;
 }
 
 type TargetSeedGroup = {
@@ -68,29 +74,38 @@ export default function GeneratePage() {
 function GenerateWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialTarget = searchParams.get('target')?.trim().slice(0, 255) ?? '';
-  const [formData, setFormData] = useState<GenerateFormData>({
-    tool_name: initialTarget,
-    analysis_type: 'comprehensive',
-  });
+  const initialTarget = searchParams.get('target') ?? '';
+  const [submission, dispatch] = useReducer(
+    generateSubmissionReducer,
+    initialTarget,
+    (target) => createGenerateSubmissionState(target, 'comprehensive'),
+  );
 
   const generateMutation = useMutation({
     mutationFn: (data: GenerateFormData) => api.createReport(data),
     onSuccess: (result) => {
+      dispatch({ type: 'SUBMIT_SUCCEEDED', reportId: result.report_id });
       router.push(`/reports/${result.report_id}`);
+    },
+    onError: (mutationError) => {
+      dispatch({ type: 'SUBMIT_FAILED', error: mutationError });
     },
   });
 
+  const presentation = getGenerateSubmissionPresentation(submission);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.tool_name.trim()) return;
-    generateMutation.mutate(formData);
+    if (!presentation.canSubmit) return;
+    dispatch({ type: 'SUBMIT_START' });
+    generateMutation.mutate({
+      tool_name: submission.target,
+      analysis_type: submission.analysisType,
+    });
   };
 
-  const isLoading = generateMutation.isPending;
-  const error = generateMutation.error;
+  const error = presentation.error;
   const errorMessage = error ? getGenerationErrorMessage(error) : null;
-  const targetName = formData.tool_name.trim();
   const fieldClass =
     'mt-2 block h-12 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60';
 
@@ -118,9 +133,9 @@ function GenerateWorkspace() {
                 id="tool_name"
                 type="text"
                 placeholder="ShadowPad or SAP NetWeaver"
-                value={formData.tool_name}
-                onChange={(e) => setFormData((prev) => ({ ...prev, tool_name: e.target.value }))}
-                disabled={isLoading}
+                value={submission.target}
+                onChange={(e) => dispatch({ type: 'EDIT_TARGET', target: e.target.value })}
+                disabled={presentation.isLocked}
                 required
                 className={fieldClass}
               />
@@ -140,12 +155,12 @@ function GenerateWorkspace() {
                 </div>
               )}
 
-              {isLoading && (
+              {presentation.isLocked && (
                 <div role="status" className="mt-6 rounded-lg border border-blue-200 bg-blue-50 p-4">
                   <div className="flex gap-3">
                     <span className="mt-1 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-blue-300 border-t-blue-700" aria-hidden="true" />
                     <div>
-                      <p className="text-sm font-medium text-blue-900">Generating the report</p>
+                      <p className="text-sm font-medium text-blue-900">{presentation.statusHeading}</p>
                       <p className="mt-1 text-sm leading-6 text-blue-800">
                         Research and synthesis can take a few minutes. Keep this page
                         open — you&apos;ll be taken to the report when it&apos;s ready.
@@ -157,11 +172,11 @@ function GenerateWorkspace() {
 
               <button
                 type="submit"
-                disabled={!targetName || isLoading}
+                disabled={!presentation.canSubmit}
                 className="mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 <DocumentMagnifyingGlassIcon className="h-5 w-5" aria-hidden="true" />
-                {isLoading ? 'Generating…' : 'Generate report'}
+                {presentation.submitLabel}
               </button>
             </form>
 
@@ -178,8 +193,8 @@ function GenerateWorkspace() {
                           <button
                             key={example}
                             type="button"
-                            onClick={() => setFormData((prev) => ({ ...prev, tool_name: example }))}
-                            disabled={isLoading}
+                            onClick={() => dispatch({ type: 'APPLY_SEED', target: example })}
+                            disabled={presentation.isLocked}
                             className="rounded-md bg-zinc-100 px-2.5 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {example}

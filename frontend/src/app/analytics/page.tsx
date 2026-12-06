@@ -66,6 +66,120 @@ function AnalyticsReviewWorkspace() {
     queryFn: () => api.getAnalytics(timeRange),
   });
 
+  const {
+    threatEntries,
+    maxThreatCount,
+    shownRecentActivity,
+    generationFailures,
+    calibration,
+    calibratedCount,
+    uncalibratedCount,
+    calibrationCells,
+    metricSignals,
+    routePresentations,
+  } = React.useMemo(() => {
+    const overview = analytics?.overview;
+    const reportsPeriod = overview?.reports_in_period ?? 0;
+    const recentActivity = analytics?.recent_activity ?? [];
+    const threatEntries = analytics?.trends.threat_type_distribution.slice(0, 5) ?? [];
+    const maxThreatCount = Math.max(1, ...threatEntries.map((entry) => entry.count));
+    const shownRecentActivity = recentActivity.slice(0, 5);
+    const routePerformance = analytics?.route_performance ?? [];
+    const generationFailures = analytics?.generation_failure_breakdown ?? [];
+    const calibration = analytics?.judge_calibration;
+    const evaluatedV2 = overview?.evaluated_v2_reports ?? 0;
+    const legacyLikert = overview?.legacy_likert_reports
+      ?? (evaluatedV2 === 0 ? (overview?.scored_reports ?? 0) : 0);
+    const gatePassed = overview?.gate_passed_reports ?? 0;
+    const gateEnhance = overview?.gate_needs_enhancement_reports ?? 0;
+    const gateFailed = overview?.gate_failed_reports ?? 0;
+
+    let gateMetricValue = '—';
+    let gateMetricDetail = 'No evaluated reports yet';
+    if (evaluatedV2 > 0) {
+      const ratePct = Math.round((overview?.rubric_pass_rate ?? (gatePassed / evaluatedV2)) * 100);
+      gateMetricValue = `${ratePct}% passed`;
+      gateMetricDetail = `${gatePassed} passed · ${gateEnhance} enhance · ${gateFailed} failed${legacyLikert > 0 ? ` · ${legacyLikert} legacy` : ''}`;
+    } else if (legacyLikert > 0) {
+      gateMetricValue = `0 binary · ${legacyLikert} legacy`;
+      gateMetricDetail = 'Retained reports use the retired 0–5 rubric; re-run evaluation for binary checks';
+    }
+
+    const calibratedCount = calibration?.calibrated_count ?? 0;
+    const uncalibratedCount = calibration?.uncalibrated_evaluated_count ?? 0;
+    const calibrationCells = [
+      {
+        label: 'Agreed pass',
+        count: calibration?.true_pass_count ?? 0,
+        description: 'Judge cleared as reviewable · analyst accepted for reuse',
+        emphasizeDanger: false,
+      },
+      {
+        label: 'Agreed flag',
+        count: calibration?.true_flag_count ?? 0,
+        description: 'Judge flagged for attention · analyst marked needs revision or rejected',
+        emphasizeDanger: false,
+      },
+      {
+        label: 'False pass',
+        count: calibration?.false_pass_count ?? 0,
+        description: 'Judge cleared as reviewable · analyst marked needs revision or rejected',
+        emphasizeDanger: (calibration?.false_pass_count ?? 0) > 0,
+      },
+      {
+        label: 'False flag',
+        count: calibration?.false_flag_count ?? 0,
+        description: 'Judge flagged for attention · analyst accepted for reuse',
+        emphasizeDanger: false,
+      },
+    ];
+
+    const metricSignals = [
+      {
+        label: 'Reports in window',
+        value: reportsPeriod,
+        detail: `${overview?.total_reports ?? 0} saved across the workspace`,
+      },
+      {
+        label: 'Evaluation gate',
+        value: gateMetricValue,
+        detail: gateMetricDetail,
+      },
+      {
+        label: 'Unresolved work',
+        value: overview?.unresolved_reports ?? 0,
+        detail: `${overview?.accepted_reports ?? 0} accepted · ${overview?.generation_failed_reports ?? 0} generation failures`,
+      },
+      {
+        label: 'Generation completion',
+        value: overview?.generation_completion_rate == null
+          ? '—'
+          : `${Math.round(overview.generation_completion_rate * 100)}%`,
+        detail: overview?.terminal_reports
+          ? `${overview.terminal_reports} terminal generation records`
+          : 'No terminal generation records',
+      },
+    ];
+
+    const routePresentations = routePerformance.map((route) => ({
+      route,
+      quality: getRouteQualityPresentation(route, routePerformance, routeLabels),
+    }));
+
+    return {
+      threatEntries,
+      maxThreatCount,
+      shownRecentActivity,
+      generationFailures,
+      calibration,
+      calibratedCount,
+      uncalibratedCount,
+      calibrationCells,
+      metricSignals,
+      routePresentations,
+    };
+  }, [analytics]);
+
   if (isLoading) {
     return (
       <main
@@ -98,89 +212,6 @@ function AnalyticsReviewWorkspace() {
       </main>
     );
   }
-
-  const overview = analytics?.overview;
-  const reportsPeriod = overview?.reports_in_period ?? 0;
-  const recentActivity = analytics?.recent_activity ?? [];
-  const threatEntries = analytics?.trends.threat_type_distribution.slice(0, 5) ?? [];
-  const maxThreatCount = Math.max(1, ...threatEntries.map((entry) => entry.count));
-  const shownRecentActivity = recentActivity.slice(0, 5);
-  const routePerformance = analytics?.route_performance ?? [];
-  const generationFailures = analytics?.generation_failure_breakdown ?? [];
-  const calibration = analytics?.judge_calibration;
-  const evaluatedV2 = overview?.evaluated_v2_reports ?? 0;
-  const legacyLikert = overview?.legacy_likert_reports
-    ?? (evaluatedV2 === 0 ? (overview?.scored_reports ?? 0) : 0);
-  const gatePassed = overview?.gate_passed_reports ?? 0;
-  const gateEnhance = overview?.gate_needs_enhancement_reports ?? 0;
-  const gateFailed = overview?.gate_failed_reports ?? 0;
-
-  let gateMetricValue = '—';
-  let gateMetricDetail = 'No evaluated reports yet';
-  if (evaluatedV2 > 0) {
-    const ratePct = Math.round((overview?.rubric_pass_rate ?? (gatePassed / evaluatedV2)) * 100);
-    gateMetricValue = `${ratePct}% passed`;
-    gateMetricDetail = `${gatePassed} passed · ${gateEnhance} enhance · ${gateFailed} failed${legacyLikert > 0 ? ` · ${legacyLikert} legacy` : ''}`;
-  } else if (legacyLikert > 0) {
-    gateMetricValue = `0 binary · ${legacyLikert} legacy`;
-    gateMetricDetail = 'Retained reports use the retired 0–5 rubric; re-run evaluation for binary checks';
-  }
-
-  const calibratedCount = calibration?.calibrated_count ?? 0;
-  const uncalibratedCount = calibration?.uncalibrated_evaluated_count ?? 0;
-  const calibrationCells = [
-    {
-      label: 'Agreed pass',
-      count: calibration?.true_pass_count ?? 0,
-      description: 'Judge cleared as reviewable · analyst accepted for reuse',
-      emphasizeDanger: false,
-    },
-    {
-      label: 'Agreed flag',
-      count: calibration?.true_flag_count ?? 0,
-      description: 'Judge flagged for attention · analyst marked needs revision or rejected',
-      emphasizeDanger: false,
-    },
-    {
-      label: 'False pass',
-      count: calibration?.false_pass_count ?? 0,
-      description: 'Judge cleared as reviewable · analyst marked needs revision or rejected',
-      emphasizeDanger: (calibration?.false_pass_count ?? 0) > 0,
-    },
-    {
-      label: 'False flag',
-      count: calibration?.false_flag_count ?? 0,
-      description: 'Judge flagged for attention · analyst accepted for reuse',
-      emphasizeDanger: false,
-    },
-  ];
-
-  const metricSignals = [
-    {
-      label: 'Reports in window',
-      value: reportsPeriod,
-      detail: `${overview?.total_reports ?? 0} saved across the workspace`,
-    },
-    {
-      label: 'Evaluation gate',
-      value: gateMetricValue,
-      detail: gateMetricDetail,
-    },
-    {
-      label: 'Unresolved work',
-      value: overview?.unresolved_reports ?? 0,
-      detail: `${overview?.accepted_reports ?? 0} accepted · ${overview?.generation_failed_reports ?? 0} generation failures`,
-    },
-    {
-      label: 'Generation completion',
-      value: overview?.generation_completion_rate == null
-        ? '—'
-        : `${Math.round(overview.generation_completion_rate * 100)}%`,
-      detail: overview?.terminal_reports
-        ? `${overview.terminal_reports} terminal generation records`
-        : 'No terminal generation records',
-    },
-  ];
 
   return (
     <main data-surface="analytics-review" className="overflow-x-hidden bg-[var(--surface-0)]">
@@ -286,8 +317,7 @@ function AnalyticsReviewWorkspace() {
             Compare completed reports by the synthesis route that authored them. Older aggregate provenance stays separate rather than implying an unrecorded role.
           </p>
           <div className="mt-5 grid gap-x-8 gap-y-5 md:grid-cols-2 xl:grid-cols-4">
-            {routePerformance.map((route) => {
-              const quality = getRouteQualityPresentation(route, routePerformance, routeLabels);
+            {routePresentations.map(({ route, quality }) => {
               const evaluatedCount = route.evaluated_v2_count ?? 0;
               const passedCount = route.gate_passed_count ?? 0;
               return (

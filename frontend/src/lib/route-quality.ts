@@ -33,12 +33,12 @@ export function getRouteQualityPresentation(
     const summary = route.pass_rate_half_width == null
       ? `${ratePct}% rubric pass rate`
       : `${ratePct}% ± ${clampPercent(route.pass_rate_half_width * 100)}% rubric pass rate`;
-    const distinguishable = route.pass_rate_distinguishable_from ?? [];
+    const distinguishable = new Set(route.pass_rate_distinguishable_from ?? []);
     const overlapping = routes.filter((other) => (
       other.route !== route.route
       && (other.evaluated_v2_count ?? 0) > 0
       && other.pass_rate != null
-      && !distinguishable.includes(other.route)
+      && !distinguishable.has(other.route)
     ));
     const intervalPercent: [number, number] | null = route.pass_rate_interval
       ? [clampPercent(route.pass_rate_interval[0] * 100), clampPercent(route.pass_rate_interval[1] * 100)]
@@ -60,11 +60,12 @@ export function getRouteQualityPresentation(
     const summary = route.quality_half_width == null
       ? `${average} legacy 0–5 average`
       : `${average} ± ${route.quality_half_width.toFixed(2)} legacy 0–5 average`;
+    const distinguishable = new Set(route.distinguishable_from ?? []);
     const overlapping = routes.filter((other) => (
       other.route !== route.route
       && (other.evaluated_v2_count ?? 0) === 0
       && other.avg_quality_score != null
-      && !route.distinguishable_from.includes(other.route)
+      && !distinguishable.has(other.route)
     ));
     const intervalPercent: [number, number] | null = route.quality_interval
       ? [clampPercent((route.quality_interval[0] / 5) * 100), clampPercent((route.quality_interval[1] / 5) * 100)]
