@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   buildLlmsTxt,
   buildSampleReportMarkdown,
+  NEWSLETTER_URL,
+  PORTFOLIO_SIBLING_LINKS,
 } from '../src/lib/public-context';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import {
@@ -24,11 +26,33 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
     'https://sentrysearch.ricomanifesto.com/sample',
     'https://sentrysearch.ricomanifesto.com/sample.md',
     'https://sentrysearch.ricomanifesto.com/sitemap.xml',
+    'https://ricomanifesto.com/',
+    'https://newsletter.ricomanifesto.com/',
+    'https://sentrydigest.ricomanifesto.com/',
+    'https://sentryinsight.ricomanifesto.com/',
+    'https://grcinsight.ricomanifesto.com/',
     'https://github.com/ricomanifesto/SentrySearch',
     'https://ricomanifesto.com/projects/sentrysearch/llm-evaluation/',
   ]) {
     assert.ok(text.includes(requiredUrl), `Expected llms.txt to link ${requiredUrl}`);
   }
+
+  assert.match(text, /^## Sibling Portfolio Surfaces$/m);
+  assert.ok(
+    text.includes('- [Security & GRC Notes](https://newsletter.ricomanifesto.com/):'),
+    'Expected llms.txt to list Security & GRC Notes under sibling portfolio surfaces',
+  );
+  assert.equal(NEWSLETTER_URL, 'https://newsletter.ricomanifesto.com/');
+  assert.deepEqual(
+    PORTFOLIO_SIBLING_LINKS.map((link) => link.href),
+    [
+      'https://ricomanifesto.com/',
+      'https://newsletter.ricomanifesto.com/',
+      'https://sentrydigest.ricomanifesto.com/',
+      'https://sentryinsight.ricomanifesto.com/',
+      'https://grcinsight.ricomanifesto.com/',
+    ],
+  );
 
   for (const privateRoute of [
     '/dashboard',

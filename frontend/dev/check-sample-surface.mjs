@@ -184,6 +184,11 @@ const expectations = [
     source: sample,
     absentPattern: /retained schema-4 fixture/,
   },
+  {
+    name: 'offers an accessible Security & GRC Notes newsletter discovery callout below workspace handoff',
+    source: sample,
+    pattern: /<WorkspaceHandoff href="\/generate" \/>[\s\S]*aria-labelledby="newsletter-discovery-heading"[\s\S]*Security &amp; GRC Notes[\s\S]*href=\{NEWSLETTER_URL\}[\s\S]*rel="noopener noreferrer"/,
+  },
 ];
 
 const failures = expectations.filter(({ source, pattern, absentPattern }) => {

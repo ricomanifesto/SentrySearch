@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { User } from '@supabase/supabase-js';
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+
+import Landing from '../src/app/page';
+import SampleReport from '../src/app/sample/page';
 
 import {
   AuthContext,
@@ -319,4 +323,63 @@ test('README documents single-user account isolation instead of multi-tenant wor
   assert.match(readme, /scopes every report query to the authenticated user/);
   assert.doesNotMatch(readme, /signed-in workspace/);
   assert.doesNotMatch(readme, /to its workspace/);
+});
+
+test('public landing footer renders wrapping sibling portfolio and Security & GRC Notes links safely', () => {
+  const html = renderToStaticMarkup(
+    <AppRouterContext.Provider
+      value={{
+        back() {},
+        forward() {},
+        refresh() {},
+        push() {},
+        replace() {},
+        prefetch() {},
+        bfcacheId: 'test',
+      }}
+    >
+      <AuthContext.Provider value={makeAuthValue({ loading: false, user: null })}>
+        <Landing />
+      </AuthContext.Provider>
+    </AppRouterContext.Provider>,
+  );
+
+  assert.match(html, /data-surface="landing"/);
+  assert.match(html, /overflow-x-hidden/);
+  assert.match(html, /<footer[^>]*>[\s\S]*<nav[^>]*aria-label="Portfolio and briefings"/);
+  assert.match(html, /<ul[^>]*flex flex-wrap[^>]*>/);
+
+  for (const [href, label] of [
+    ['https://ricomanifesto.com/', 'ricomanifesto.com'],
+    ['https://newsletter.ricomanifesto.com/', 'Security &amp; GRC Notes'],
+    ['https://sentrydigest.ricomanifesto.com/', 'SentryDigest'],
+    ['https://sentryinsight.ricomanifesto.com/', 'SentryInsight'],
+    ['https://grcinsight.ricomanifesto.com/', 'GRCInsight'],
+  ]) {
+    const escapedHref = href.replaceAll('.', '\\.').replaceAll('/', '\\/');
+    assert.match(
+      html,
+      new RegExp(`<a[^>]*href="${escapedHref}"[^>]*rel="noopener noreferrer"[^>]*>${label}<\\/a>`),
+      `Expected landing footer link for ${label}`,
+    );
+  }
+});
+
+test('public /sample threat profile renders accessible Security & GRC Notes discovery alongside workspace handoff', () => {
+  const html = renderToStaticMarkup(<SampleReport />);
+
+  assert.match(html, /data-surface="sample-report"/);
+  assert.match(html, /data-contract="Report\.SourceEvidence\.v1"/);
+  assert.match(html, /overflow-x-hidden/);
+  assert.match(html, /href="\/generate"/);
+  assert.doesNotMatch(html, /href="\/auth\/signup"/);
+  assert.match(
+    html,
+    /<aside[^>]*aria-labelledby="newsletter-discovery-heading"[^>]*class="[^"]*flex flex-col[^"]*sm:flex-row[^"]*"/,
+  );
+  assert.match(html, /<h2[^>]*id="newsletter-discovery-heading"[^>]*>Security &amp; GRC Notes<\/h2>/);
+  assert.match(
+    html,
+    /<a[^>]*href="https:\/\/newsletter\.ricomanifesto\.com\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>[\s\S]*Read &amp; subscribe[\s\S]*to Security &amp; GRC Notes[\s\S]*<\/a>/,
+  );
 });

@@ -1,9 +1,10 @@
 import Link from 'next/link';
-import { ArrowLeftIcon, ArrowRightIcon } from '@heroicons/react/24/outline';
+import { ArrowLeftIcon, ArrowRightIcon, ArrowUpRightIcon } from '@heroicons/react/24/outline';
 
 import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
 import { ReportNarrative } from '@/components/report/ReportNarrative';
 import { SourceEvidence } from '@/components/report/SourceEvidence';
+import { NEWSLETTER_URL } from '@/lib/public-context';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
 
@@ -135,8 +136,40 @@ export default function SampleReport() {
           </aside>
         </div>
 
-        <div className="mt-16 py-4">
+        <div className="mt-16 space-y-8 py-4">
           <WorkspaceHandoff href="/generate" />
+
+          <aside
+            aria-labelledby="newsletter-discovery-heading"
+            className="flex flex-col gap-5 rounded-xl border border-zinc-200 bg-white px-6 py-5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 max-w-xl">
+              <p className="text-sm font-medium text-zinc-500">Email briefings</p>
+              <h2
+                id="newsletter-discovery-heading"
+                className="mt-1 text-lg font-semibold tracking-tight text-zinc-950"
+              >
+                Security &amp; GRC Notes
+              </h2>
+              <p className="mt-1.5 text-sm leading-6 text-zinc-600">
+                Free email briefings on active exploitation, threat research, and
+                security governance shifts.
+              </p>
+            </div>
+            <a
+              href={NEWSLETTER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tactile-press group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg border border-zinc-300 bg-white px-5 text-sm font-medium text-zinc-900 transition-colors duration-150 hover:border-zinc-400 hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 sm:self-auto"
+            >
+              Read &amp; subscribe
+              <span className="sr-only"> to Security &amp; GRC Notes</span>
+              <ArrowUpRightIcon
+                className="h-4 w-4 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                aria-hidden="true"
+              />
+            </a>
+          </aside>
         </div>
       </article>
     </main>

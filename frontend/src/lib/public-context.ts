@@ -3,6 +3,47 @@ import { portableCitations } from './portable-markdown';
 import { SAMPLE_REPORT } from './sample-report';
 
 export const SITE_ORIGIN = 'https://sentrysearch.ricomanifesto.com';
+export const NEWSLETTER_URL = 'https://newsletter.ricomanifesto.com/';
+
+export type PortfolioSiblingLink = {
+  label: string;
+  name: string;
+  href: string;
+  description: string;
+};
+
+export const PORTFOLIO_SIBLING_LINKS: readonly PortfolioSiblingLink[] = [
+  {
+    label: 'ricomanifesto.com',
+    name: 'Rico Manifesto',
+    href: 'https://ricomanifesto.com/',
+    description: 'Personal portfolio, technical essays, and project case studies.',
+  },
+  {
+    label: 'Security & GRC Notes',
+    name: 'Security & GRC Notes',
+    href: NEWSLETTER_URL,
+    description: 'Free email briefings on active exploitation, threat research, and security governance shifts.',
+  },
+  {
+    label: 'SentryDigest',
+    name: 'SentryDigest',
+    href: 'https://sentrydigest.ricomanifesto.com/',
+    description: 'Daily curated security news archive.',
+  },
+  {
+    label: 'SentryInsight',
+    name: 'SentryInsight',
+    href: 'https://sentryinsight.ricomanifesto.com/',
+    description: 'Exploitation-focused threat briefings synthesized from daily reporting.',
+  },
+  {
+    label: 'GRCInsight',
+    name: 'GRCInsight',
+    href: 'https://grcinsight.ricomanifesto.com/',
+    description: 'Governance, risk, and compliance security briefings.',
+  },
+];
 
 export function buildLlmsTxt(): string {
   return [
@@ -29,6 +70,12 @@ export function buildLlmsTxt(): string {
     '- Authenticated workspace routes (`/dashboard`, `/reports`, `/generate`, `/search`, `/analytics`, `/export`, `/settings`) are private per signed-in workspace and disallowed for public crawlers.',
     '- Cross-app sibling briefing handoff supports `/generate?target=<name>&seed_source=<sentrydigest|sentryinsight|grcinsight>&seed_url=<https-url>` (with optional `seed_title`) inside an authenticated workspace. Attached sibling seeds are strictly orientation-only and require live snapshot capture and operational admissibility verification before any claim may cite them.',
     '- Only `/`, `/sample`, `/sample.md`, `/llms.txt`, `/robots.txt`, and `/sitemap.xml` are exposed without authentication.',
+    '',
+    '## Sibling Portfolio Surfaces',
+    '',
+    ...PORTFOLIO_SIBLING_LINKS.map(
+      (surface) => `- [${surface.name}](${surface.href}): ${surface.description}`,
+    ),
     '',
     '## Documentation and Source Code',
     '',

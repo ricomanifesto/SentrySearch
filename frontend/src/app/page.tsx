@@ -7,6 +7,7 @@ import { ArrowRightIcon } from '@heroicons/react/24/outline';
 
 import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
 import { useAuth } from '@/contexts/AuthContext';
+import { PORTFOLIO_SIBLING_LINKS } from '@/lib/public-context';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT, SAMPLE_REPORT_CARD } from '@/lib/sample-report';
 
@@ -138,9 +139,30 @@ export default function Landing() {
       </section>
 
       <footer className="border-t border-zinc-200">
-        <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-3 px-6 py-8 text-base text-zinc-500 sm:flex-row lg:px-8">
-          <p>SentrySearch</p>
-          <p>Source-backed threat intelligence.</p>
+        <div className="mx-auto flex max-w-5xl flex-col gap-5 px-6 py-10 text-sm text-zinc-600 lg:px-8">
+          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+            <p className="text-base font-medium text-zinc-950">SentrySearch</p>
+            <p className="text-base text-zinc-500">Source-backed threat intelligence.</p>
+          </div>
+          <nav
+            aria-label="Portfolio and briefings"
+            className="border-t border-zinc-200 pt-5"
+          >
+            <ul className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              {PORTFOLIO_SIBLING_LINKS.map((item) => (
+                <li key={item.href}>
+                  <a
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center rounded-sm py-1 font-medium text-zinc-600 underline-offset-4 transition-colors hover:text-zinc-950 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                  >
+                    {item.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
         </div>
       </footer>
     </main>

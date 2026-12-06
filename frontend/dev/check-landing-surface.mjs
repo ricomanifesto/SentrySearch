@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const landingPath = resolve(here, '../src/app/page.tsx');
-const landing = await readFile(landingPath, 'utf8');
+const publicContextPath = resolve(here, '../src/lib/public-context.ts');
+const [landing, publicContext] = await Promise.all([
+  readFile(landingPath, 'utf8'),
+  readFile(publicContextPath, 'utf8'),
+]);
 
 const expectations = [
   {
@@ -66,6 +70,16 @@ const expectations = [
     name: 'does not advertise a fabricated generation-time SLA',
     source: landing,
     absentPattern: /2-5 min|30-60s/,
+  },
+  {
+    name: 'renders wrapping sibling portfolio and briefing links in the public footer',
+    source: landing,
+    pattern: /aria-label="Portfolio and briefings"[\s\S]*flex-wrap[\s\S]*PORTFOLIO_SIBLING_LINKS[\s\S]*rel="noopener noreferrer"/,
+  },
+  {
+    name: 'lists Security & GRC Notes and sibling portfolio URLs in shared public context',
+    source: publicContext,
+    pattern: /NEWSLETTER_URL = 'https:\/\/newsletter\.ricomanifesto\.com\/'[\s\S]*https:\/\/ricomanifesto\.com\/[\s\S]*href: NEWSLETTER_URL[\s\S]*https:\/\/sentrydigest\.ricomanifesto\.com\/[\s\S]*https:\/\/sentryinsight\.ricomanifesto\.com\/[\s\S]*https:\/\/grcinsight\.ricomanifesto\.com\//,
   },
 ];
 
