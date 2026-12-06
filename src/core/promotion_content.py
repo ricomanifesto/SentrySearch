@@ -11,7 +11,7 @@ from typing import Any, Literal
 from markdown_it import MarkdownIt
 from markdown_it.common.html_blocks import block_names
 
-Representation = Literal["text", "html", "markdown", "authored"]
+Representation = Literal["text", "html", "markdown", "authored", "rss"]
 _MARKER = re.compile(r"\[\s*virtual\s+event\s*\]", re.IGNORECASE)
 _MIN_MARKER_LEN = len("[virtual event]")
 _MARKER_SUBSEQUENCE = "virtualevent]"
@@ -32,7 +32,7 @@ _VIRTUAL_INLINE_CODE = re.compile(
 _PAREN_GLUED_PLAIN = re.compile(r"\)" + _PLAIN_GAP + r"[i\u0130\u0131rtual]", re.IGNORECASE)
 _PAREN_GLUED_CODE = re.compile(r"\)" + _CODE_GAP + r"[i\u0130\u0131rtual]", re.IGNORECASE)
 _IGNORED_TAGS = frozenset({"script", "style", "svg", "noscript"})
-_VALID_REPRESENTATIONS = frozenset({"text", "html", "markdown", "authored"})
+_VALID_REPRESENTATIONS = frozenset({"text", "html", "markdown", "authored", "rss"})
 _THREAD_PARSERS = threading.local()
 
 
@@ -162,6 +162,13 @@ def has_promotion_marker(value: str, *, representation: Representation = "author
         if len(value) < _MIN_MARKER_LEN or "[" not in value or "]" not in value:
             return False
         return bool(_MARKER.search(value))
+    if representation == "rss":
+        if len(value) < _MIN_MARKER_LEN:
+            return False
+        decoded = unescape(value) if "&" in value else value
+        if not _may_contain_promotion_marker(decoded):
+            return False
+        return _rendered_has_marker(decoded)
     if not _may_contain_promotion_marker(value):
         return False
     if representation == "html":

@@ -148,8 +148,9 @@ _SPECIAL_USE_NETWORKS: tuple[IPv4Network | IPv6Network, ...] = (
 # Fail closed against the IANA special-purpose registries: an address marked
 # globally reachable inside a non-global block (such as 192.0.0.9/32), or one
 # whose reachability is blank or N/A, is still not admitted.
+_IPV4_MAPPED_PREFIX = IPv6Network("::ffff:0:0/96")
 _EMBEDDED_IPV4_PREFIXES: tuple[IPv6Network, ...] = (
-    IPv6Network("::ffff:0:0/96"),
+    _IPV4_MAPPED_PREFIX,
     IPv6Network("64:ff9b::/96"),
 )
 _IPV4_TOKEN = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2})?")
@@ -425,7 +426,8 @@ def _is_global(candidate: IPv4Network | IPv6Network) -> bool:
 
 
 def _classify_ip(value: str) -> tuple[EvidenceDisposition, str, str]:
-    networks = [_embedded_ipv4(network) for network in _network_candidates(value)]
+    raw_networks = _network_candidates(value)
+    networks = [_embedded_ipv4(network) for network in raw_networks]
     if not networks:
         return (
             EvidenceDisposition.REJECTED,
@@ -450,7 +452,9 @@ def _classify_ip(value: str) -> tuple[EvidenceDisposition, str, str]:
             "Private addressing is admissible only as victim-environment context.",
             "indicator.ip-private-context",
         )
-    if any(not _is_global(network) for network in networks):
+    if any(not _is_global(network) for network in networks) or any(
+        _network_in(network, (_IPV4_MAPPED_PREFIX,)) for network in raw_networks
+    ):
         return (
             EvidenceDisposition.REJECTED,
             "Non-global address space requires an explicit application rule before operational use.",
@@ -461,6 +465,18 @@ def _classify_ip(value: str) -> tuple[EvidenceDisposition, str, str]:
         "Publicly routable address passed deterministic special-use checks.",
         "indicator.ip-public",
     )
+
+
+def is_public_unicast_ip(value: str) -> bool:
+    """Return True only when ``value`` is a globally routable unicast IP without a zone ID."""
+
+    if "%" in value:
+        return False
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return False
+    return _classify_ip(str(address))[0] is EvidenceDisposition.ADMITTED
 
 
 def _domain_from_value(value: str) -> str:

@@ -13,6 +13,10 @@ const reviewStatusSource = await readFile(
   resolve(here, '../src/components/report/ReviewStatusBanner.tsx'),
   'utf8',
 );
+const sourceEvidenceSource = await readFile(
+  resolve(here, '../src/components/report/SourceEvidence.tsx'),
+  'utf8',
+);
 const reportStatusSource = await readFile(
   resolve(here, '../src/lib/report-status.ts'),
   'utf8',
@@ -48,6 +52,7 @@ const expectations = [
   { name: 'keeps source transparency visible', pattern: /Source transparency/ },
   { name: 'grounds source transparency in structured source evidence', pattern: /report\.web_sources\.length > 0/ },
   { name: 'renders structured source evidence beside the narrative', pattern: /<SourceEvidence[\s\S]*sources=\{report\.web_sources\}/ },
+  { name: 'declares the source evidence contract', source: sourceEvidenceSource, pattern: /data-contract="Report\.SourceEvidence\.v1"/ },
   { name: 'renders the application-owned evidence-admissibility record', pattern: /evidenceAdmissibility=\{report\.evidence_admissibility\}/ },
   { name: 'renders claim citations beside the canonical source rail', pattern: /<ReportNarrative[\s\S]*markdown=\{contentParts\.narrative\}[\s\S]*claimAttributions=\{report\.claim_attributions\}[\s\S]*attributionStatus=\{report\.claim_attribution_status\}/ },
   { name: 'frames raw technical data as structured extraction data', pattern: /Structured extraction data/ },
@@ -80,6 +85,7 @@ const expectations = [
   { name: 'uses a grammatical sentence when no generation stage was recorded', pattern: /This run stopped before a generation stage was recorded/ },
   { name: 'offers evaluator-only recovery for a saved unscored narrative', pattern: /api\.retryReportEvaluation[\s\S]*<ReviewStatusBanner/ },
   { name: 'names the preserved narrative in evaluation recovery copy', source: reportStatusSource, pattern: /narrative is preserved/ },
+  { name: 'declares the review status contract', source: reviewStatusSource, pattern: /data-contract="Report\.ReviewStatus\.v1"/ },
   { name: 'announces evaluation progress politely', source: reviewStatusSource, pattern: /role=\{active \? 'status'[\s\S]*aria-live=\{active \? 'polite'/ },
   { name: 'puts source evidence before the narrative on narrow screens', pattern: /id="intelligence-narrative" className="order-last[\s\S]*id="source-evidence" className="order-first/ },
   { name: 'separates evaluation appendix from the operational narrative', pattern: /splitReportContent[\s\S]*Evaluation details/ },

@@ -1,0 +1,742 @@
+{
+  "schema_version": 1,
+  "contract": "portfolio-primitives",
+  "version": 1,
+  "canonical_owner": "ricomanifesto/SentryDigest",
+  "public_artifact_boundary": {
+    "allowed_dot_files_in_payload": [
+      ".nojekyll"
+    ],
+    "private_segment_names": [
+      "__pycache__",
+      "agent-instructions.md",
+      "agent.md",
+      "agent_instructions.md",
+      "agents.md",
+      "assistant-instructions.md",
+      "assistant_instructions.md",
+      "claude.md",
+      "copilot-instructions.md",
+      "gemini.md",
+      "node_modules",
+      "playwright-report",
+      "test-results",
+      "thumbs.db",
+      "venv"
+    ],
+    "private_path_prefixes": [
+      "docs/notes/"
+    ],
+    "implementation_file_pattern": "(\\.(py|go|sh|ya?ml|toml|lock|map)|^package(-lock)?\\.json)$",
+    "private_evidence_pattern": "(receipt|screenshot|\\.log$)",
+    "excluded_content_markers": [
+      {
+        "id": "virtual_event_promotion",
+        "label": "virtual-event promotion",
+        "pattern": "\\[\\s*virtual\\s+event\\s*\\]"
+      }
+    ],
+    "path_cases": [
+      {
+        "path": "index.html",
+        "allowed": true,
+        "category": "public_html"
+      },
+      {
+        "path": "news-data.json",
+        "allowed": true,
+        "category": "public_json"
+      },
+      {
+        "path": "feed.xml",
+        "allowed": true,
+        "category": "public_xml"
+      },
+      {
+        "path": "assets/icon.svg",
+        "allowed": true,
+        "category": "public_asset"
+      },
+      {
+        "path": "archive/2026-11-07/index.html",
+        "allowed": true,
+        "category": "nested_public_html"
+      },
+      {
+        "path": "contracts/portfolio-primitives-v1.json",
+        "allowed": true,
+        "category": "nested_public_json"
+      },
+      {
+        "path": ".env",
+        "allowed": false,
+        "category": "dot_file"
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "allowed": false,
+        "category": "dot_directory"
+      },
+      {
+        "path": "agents.md",
+        "allowed": false,
+        "category": "private_segment"
+      },
+      {
+        "path": "sub/claude.md",
+        "allowed": false,
+        "category": "nested_private_segment"
+      },
+      {
+        "path": "docs/notes/internal.md",
+        "allowed": false,
+        "category": "private_prefix"
+      },
+      {
+        "path": "scripts/helper.py",
+        "allowed": false,
+        "category": "implementation_file"
+      },
+      {
+        "path": "package.json",
+        "allowed": false,
+        "category": "package_manifest"
+      },
+      {
+        "path": "config.yaml",
+        "allowed": false,
+        "category": "implementation_config"
+      },
+      {
+        "path": "deploy-receipt.json",
+        "allowed": false,
+        "category": "private_evidence_receipt"
+      },
+      {
+        "path": "page-screenshot.png",
+        "allowed": false,
+        "category": "private_evidence_screenshot"
+      },
+      {
+        "path": "error.log",
+        "allowed": false,
+        "category": "private_evidence_log"
+      },
+      {
+        "path": "../outside.html",
+        "allowed": false,
+        "category": "path_traversal"
+      }
+    ],
+    "content_marker_cases": [
+      {
+        "id": "plain_virtual_event",
+        "input": "[Virtual Event] Enterprise Zero Trust Summit",
+        "excluded": true
+      },
+      {
+        "id": "mixed_case_whitespace",
+        "input": "[ virtual   event ] Cloud Defense Briefing",
+        "excluded": true
+      },
+      {
+        "id": "inline_html_split",
+        "input": "<span>[Virtual</span> <em>Event]</em> Live Demo",
+        "excluded": true
+      },
+      {
+        "id": "double_entity_encoded_rss",
+        "input": "&amp;#91;Virtual Event&amp;#93; Register Today",
+        "excluded": true
+      },
+      {
+        "id": "normal_security_prose",
+        "input": "Virtual event loop scheduling bug in Linux",
+        "excluded": false
+      },
+      {
+        "id": "regular_advisory_headline",
+        "input": "Critical RCE flaw patched in enterprise gateway",
+        "excluded": false
+      }
+    ]
+  },
+  "public_fetch_policy": {
+    "allowed_schemes": [
+      "http",
+      "https"
+    ],
+    "default_ports": {
+      "http": 80,
+      "https": 443
+    },
+    "forbid_userinfo": true,
+    "forbid_zone_id": true,
+    "forbid_ambient_proxy": true,
+    "reject_mixed_dns_answers": true,
+    "detect_truncation_plus_one_byte": true,
+    "ipv4_non_global_cidrs": [
+      "0.0.0.0/8",
+      "10.0.0.0/8",
+      "100.64.0.0/10",
+      "127.0.0.0/8",
+      "169.254.0.0/16",
+      "172.16.0.0/12",
+      "192.0.0.0/24",
+      "192.0.2.0/24",
+      "192.88.99.0/24",
+      "192.168.0.0/16",
+      "198.18.0.0/15",
+      "198.51.100.0/24",
+      "203.0.113.0/24",
+      "224.0.0.0/4",
+      "240.0.0.0/4"
+    ],
+    "ipv6_global_unicast_cidr": "2000::/3",
+    "ip_cases": [
+      {
+        "ip": "8.8.8.8",
+        "public_unicast": true,
+        "category": "ipv4_public"
+      },
+      {
+        "ip": "1.1.1.1",
+        "public_unicast": true,
+        "category": "ipv4_public"
+      },
+      {
+        "ip": "172.15.255.255",
+        "public_unicast": true,
+        "category": "ipv4_public_adjacent_rfc1918"
+      },
+      {
+        "ip": "10.20.30.40",
+        "public_unicast": false,
+        "category": "ipv4_private_rfc1918"
+      },
+      {
+        "ip": "100.64.0.1",
+        "public_unicast": false,
+        "category": "ipv4_cgnat"
+      },
+      {
+        "ip": "127.0.0.1",
+        "public_unicast": false,
+        "category": "ipv4_loopback"
+      },
+      {
+        "ip": "169.254.169.254",
+        "public_unicast": false,
+        "category": "ipv4_link_local"
+      },
+      {
+        "ip": "172.16.0.1",
+        "public_unicast": false,
+        "category": "ipv4_private_rfc1918"
+      },
+      {
+        "ip": "192.0.0.9",
+        "public_unicast": false,
+        "category": "ipv4_ietf_protocol"
+      },
+      {
+        "ip": "192.0.2.1",
+        "public_unicast": false,
+        "category": "ipv4_documentation"
+      },
+      {
+        "ip": "192.88.99.1",
+        "public_unicast": false,
+        "category": "ipv4_6to4_relay"
+      },
+      {
+        "ip": "192.168.1.1",
+        "public_unicast": false,
+        "category": "ipv4_private_rfc1918"
+      },
+      {
+        "ip": "198.18.0.1",
+        "public_unicast": false,
+        "category": "ipv4_benchmarking"
+      },
+      {
+        "ip": "198.51.100.7",
+        "public_unicast": false,
+        "category": "ipv4_documentation"
+      },
+      {
+        "ip": "203.0.113.7",
+        "public_unicast": false,
+        "category": "ipv4_documentation"
+      },
+      {
+        "ip": "224.0.0.1",
+        "public_unicast": false,
+        "category": "ipv4_multicast"
+      },
+      {
+        "ip": "240.0.0.1",
+        "public_unicast": false,
+        "category": "ipv4_reserved"
+      },
+      {
+        "ip": "2606:4700:4700::1111",
+        "public_unicast": true,
+        "category": "ipv6_global_unicast"
+      },
+      {
+        "ip": "::1",
+        "public_unicast": false,
+        "category": "ipv6_loopback"
+      },
+      {
+        "ip": "fe80::1",
+        "public_unicast": false,
+        "category": "ipv6_link_local"
+      },
+      {
+        "ip": "fc00::1",
+        "public_unicast": false,
+        "category": "ipv6_unique_local"
+      },
+      {
+        "ip": "ff02::1",
+        "public_unicast": false,
+        "category": "ipv6_multicast"
+      },
+      {
+        "ip": "::ffff:8.8.8.8",
+        "public_unicast": false,
+        "category": "ipv6_ipv4_mapped"
+      },
+      {
+        "ip": "2001:db8::1",
+        "public_unicast": false,
+        "category": "ipv6_documentation"
+      },
+      {
+        "ip": "2002:0808:0808::1",
+        "public_unicast": false,
+        "category": "ipv6_6to4"
+      },
+      {
+        "ip": "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        "public_unicast": false,
+        "category": "ipv6_teredo"
+      }
+    ],
+    "url_cases": [
+      {
+        "url": "https://example.com/feed.xml",
+        "allowed_shape": true
+      },
+      {
+        "url": "http://example.com/rss",
+        "allowed_shape": true
+      },
+      {
+        "url": "https://example.com:443/feed.xml",
+        "allowed_shape": true
+      },
+      {
+        "url": "https://user:pass@example.com/feed.xml",
+        "allowed_shape": false
+      },
+      {
+        "url": "https://example.com:8443/feed.xml",
+        "allowed_shape": false
+      },
+      {
+        "url": "http://example.com:8080/feed.xml",
+        "allowed_shape": false
+      },
+      {
+        "url": "ftp://example.com/feed.xml",
+        "allowed_shape": false
+      },
+      {
+        "url": "file:///etc/passwd",
+        "allowed_shape": false
+      }
+    ]
+  },
+  "jev_decision_protocol": {
+    "model": "typesafe/jev-1.13",
+    "model_pattern": "^typesafe/jev-1\\.13(?:[-.][A-Za-z0-9._-]{1,80})?$",
+    "endpoint": "https://openrouter.ai/api/alpha/decisions",
+    "max_articles": 64,
+    "max_batch_articles": 12,
+    "max_request_bytes": 24000,
+    "max_response_bytes": 131072,
+    "max_in_flight": 3,
+    "probability_sum_tolerance": 0.001,
+    "min_probability_default": 0.95,
+    "insufficient_label": "insufficient_evidence",
+    "error_codes": [
+      "input_limit",
+      "deadline",
+      "http_error",
+      "response_limit",
+      "invalid_response",
+      "timeout",
+      "transport_error"
+    ],
+    "missing_usage_policy": "null_never_zero",
+    "response_cases": [
+      {
+        "id": "valid_with_usage_and_cost",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"relevant\",\"probabilities\":{\"relevant\":0.97,\"irrelevant\":0.02,\"insufficient_evidence\":0.01}}},\"usage\":{\"input_tokens\":240,\"output_tokens\":0,\"cost\":0.000012}}",
+        "expect_valid": true,
+        "expected_error_code": null,
+        "expected_input_tokens": 240,
+        "expected_cost": 0.000012
+      },
+      {
+        "id": "valid_omitted_usage",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13-20261001\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"irrelevant\",\"probabilities\":{\"relevant\":0.01,\"irrelevant\":0.98,\"insufficient_evidence\":0.01}}}}",
+        "expect_valid": true,
+        "expected_error_code": null,
+        "expected_input_tokens": null,
+        "expected_cost": null
+      },
+      {
+        "id": "valid_usage_without_cost",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"insufficient_evidence\",\"probabilities\":{\"relevant\":0.02,\"irrelevant\":0.02,\"insufficient_evidence\":0.96}}},\"usage\":{\"input_tokens\":120}}",
+        "expect_valid": true,
+        "expected_error_code": null,
+        "expected_input_tokens": 120,
+        "expected_cost": null
+      },
+      {
+        "id": "duplicate_json_key",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"relevant\",\"probabilities\":{\"relevant\":0.97,\"irrelevant\":0.02,\"insufficient_evidence\":0.01}},\"article_0\":{\"type\":\"choice\",\"choice\":\"irrelevant\",\"probabilities\":{\"relevant\":0.01,\"irrelevant\":0.98,\"insufficient_evidence\":0.01}}}}",
+        "expect_valid": false,
+        "expected_error_code": "invalid_response",
+        "expected_input_tokens": null,
+        "expected_cost": null
+      },
+      {
+        "id": "probabilities_sum_out_of_tolerance",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"relevant\",\"probabilities\":{\"relevant\":0.70,\"irrelevant\":0.05,\"insufficient_evidence\":0.05}}}}",
+        "expect_valid": false,
+        "expected_error_code": "invalid_response",
+        "expected_input_tokens": null,
+        "expected_cost": null
+      },
+      {
+        "id": "choice_not_highest_probability",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"typesafe/jev-1.13\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"irrelevant\",\"probabilities\":{\"relevant\":0.96,\"irrelevant\":0.03,\"insufficient_evidence\":0.01}}}}",
+        "expect_valid": false,
+        "expected_error_code": "invalid_response",
+        "expected_input_tokens": null,
+        "expected_cost": null
+      },
+      {
+        "id": "unexpected_model",
+        "labels": [
+          "relevant",
+          "irrelevant",
+          "insufficient_evidence"
+        ],
+        "indices": [
+          0
+        ],
+        "raw_json": "{\"model\":\"openai/gpt-4o\",\"answers\":{\"article_0\":{\"type\":\"choice\",\"choice\":\"relevant\",\"probabilities\":{\"relevant\":0.97,\"irrelevant\":0.02,\"insufficient_evidence\":0.01}}}}",
+        "expect_valid": false,
+        "expected_error_code": "invalid_response",
+        "expected_input_tokens": null,
+        "expected_cost": null
+      }
+    ]
+  },
+  "model_route_provenance": {
+    "required_fields": [
+      "requested_models",
+      "requested_providers",
+      "selected_models",
+      "actual_models",
+      "providers",
+      "used_fallback",
+      "request_count",
+      "attempts"
+    ],
+    "attempt_outcomes": [
+      "succeeded",
+      "failed"
+    ],
+    "cases": [
+      {
+        "id": "direct_primary_hit",
+        "requested_models": [
+          "anthropic/claude-sonnet-4"
+        ],
+        "requested_providers": [
+          "Anthropic",
+          "OpenAI"
+        ],
+        "attempts": [
+          {
+            "requested_model": "anthropic/claude-sonnet-4",
+            "selected_model": "anthropic/claude-sonnet-4",
+            "actual_model": "anthropic/claude-sonnet-4-20250514",
+            "provider": "Anthropic",
+            "outcome": "succeeded",
+            "error_code": null,
+            "retryable": false
+          }
+        ],
+        "expected": {
+          "selected_models": [
+            "anthropic/claude-sonnet-4"
+          ],
+          "actual_models": [
+            "anthropic/claude-sonnet-4-20250514"
+          ],
+          "providers": [
+            "Anthropic"
+          ],
+          "used_fallback": false,
+          "request_count": 1,
+          "attempts_count": 1
+        }
+      },
+      {
+        "id": "fallback_model_hit",
+        "requested_models": [
+          "anthropic/claude-sonnet-4"
+        ],
+        "requested_providers": [
+          "Anthropic",
+          "OpenAI"
+        ],
+        "attempts": [
+          {
+            "requested_model": "anthropic/claude-sonnet-4",
+            "selected_model": "openai/gpt-4.1",
+            "actual_model": "openai/gpt-4.1-2025-04-14",
+            "provider": "OpenAI",
+            "outcome": "succeeded",
+            "error_code": null,
+            "retryable": false
+          }
+        ],
+        "expected": {
+          "selected_models": [
+            "openai/gpt-4.1"
+          ],
+          "actual_models": [
+            "openai/gpt-4.1-2025-04-14"
+          ],
+          "providers": [
+            "OpenAI"
+          ],
+          "used_fallback": true,
+          "request_count": 1,
+          "attempts_count": 1
+        }
+      },
+      {
+        "id": "failed_primary_then_fallback_success",
+        "requested_models": [
+          "anthropic/claude-sonnet-4"
+        ],
+        "requested_providers": [
+          "Anthropic",
+          "OpenAI"
+        ],
+        "attempts": [
+          {
+            "requested_model": "anthropic/claude-sonnet-4",
+            "selected_model": "anthropic/claude-sonnet-4",
+            "actual_model": null,
+            "provider": "Anthropic",
+            "outcome": "failed",
+            "error_code": "provider_timeout",
+            "retryable": true
+          },
+          {
+            "requested_model": "anthropic/claude-sonnet-4",
+            "selected_model": "openai/gpt-4.1",
+            "actual_model": "openai/gpt-4.1-2025-04-14",
+            "provider": "OpenAI",
+            "outcome": "succeeded",
+            "error_code": null,
+            "retryable": false
+          }
+        ],
+        "expected": {
+          "selected_models": [
+            "openai/gpt-4.1"
+          ],
+          "actual_models": [
+            "openai/gpt-4.1-2025-04-14"
+          ],
+          "providers": [
+            "OpenAI"
+          ],
+          "used_fallback": true,
+          "request_count": 1,
+          "attempts_count": 2
+        }
+      },
+      {
+        "id": "failed_attempt_zero_successes",
+        "requested_models": [
+          "anthropic/claude-sonnet-4"
+        ],
+        "requested_providers": [
+          "Anthropic",
+          "OpenAI"
+        ],
+        "attempts": [
+          {
+            "requested_model": "anthropic/claude-sonnet-4",
+            "selected_model": "anthropic/claude-sonnet-4",
+            "actual_model": null,
+            "provider": "Anthropic",
+            "outcome": "failed",
+            "error_code": "provider_error",
+            "retryable": true
+          }
+        ],
+        "expected": {
+          "selected_models": [],
+          "actual_models": [],
+          "providers": [],
+          "used_fallback": false,
+          "request_count": 0,
+          "attempts_count": 1
+        }
+      }
+    ]
+  },
+  "epistemic_surface_contracts": {
+    "SentryDigest": [
+      "Digest.IssueBriefing.v1",
+      "Digest.SourceCoverage.v1",
+      "Digest.OperatorLanes.v1",
+      "Digest.ReportingIdentity.v1"
+    ],
+    "SentryInsight": [
+      "Insight.SummaryFirst.v1",
+      "Insight.FindingDisclosure.v1",
+      "Insight.SourceReportingLinks.v1",
+      "Insight.ClosingProvenance.v1"
+    ],
+    "GRCInsight": [
+      "GRC.ExecutiveSummary.v1",
+      "GRC.ReviewMap.v1",
+      "GRC.FindingEvidence.v1",
+      "GRC.ClosingProvenance.v1"
+    ],
+    "SentrySearch": [
+      "Report.ReviewStatus.v1",
+      "Report.RecordSummarySignals.v1",
+      "Report.RouteProvenance.v2",
+      "Report.SourceEvidence.v1",
+      "Report.AnalystDisposition.v1"
+    ],
+    "rico": [
+      "Portfolio.SelectedWork.v1",
+      "Portfolio.CaseStudyStory.v1",
+      "Portfolio.EvidenceLink.v1",
+      "Writing.ArticleIndex.v1"
+    ]
+  },
+  "publication_kit_files": {
+    "publication/README.md": "6cd19fd0d5e95648a530cf6ec87cda7d5835f0e20ee92f3f7390f10ca0f4a7d5",
+    "publication/adapter/build.js": "a929613560b589a73e87e994edfb5ca85c18a25085fc1c4f19048fe0aea24a9c",
+    "publication/build.mjs": "4a30fb45c71498c42ceabb19cf98d13d45745558c37b70119da413f449664d02",
+    "publication/cli.js": "983164a07bcb1c872fe9d078e3e4f21e10e72c510722f5259deae21103067f19",
+    "publication/kit/_runtime.js": "6b76b5c8c49a0800dbc346ca47b0b12587573baedad6d20c8a720d41c4f7d7c7",
+    "publication/kit/admission.js": "e8cad7f7167db20ed35eab7055d862b36670ddeff82dc1678f57f95bed4e6da9",
+    "publication/kit/artifact.js": "454dc396ba9f9f25266203600733207db05e7b11d7fef4216368bae9f9a8ccfd",
+    "publication/kit/canonical.js": "1ae47a1e00ec5163e5c80296f60a46a3db3204fee6460e79af7e38220f22a417",
+    "publication/kit/config.js": "51b98778b84088cd11830494e696ee271ac3fe406c7bc9885f8efee9fe6e109c",
+    "publication/kit/content.js": "7e5cc0ddb35ea6d08931302f47b1ee7c9002892056ec27454593d613d99666e7",
+    "publication/kit/git.js": "b753d2d5c283cb02f5200d587ca343144a51d5c0d41b1b9a6a53af1d78ae355c",
+    "publication/kit/proof.js": "4d7cdbcad7520502a6f4e7b99cfca841c3e1a877df0ac8c87937139db657fce5",
+    "publication/kit/publisher.js": "b9a7c26accd8319e4fd6dcedb78623607044eca1d8fd1192f27caa558f700c3e",
+    "publication/kit/release.js": "6569dd4b5e7fbd19dd89d9a1a71cda2170033ad0a3d7660c2e4a3305620b121c",
+    "publication/kit/repair-budget.js": "69865c219949e1f6e005c6ee940cd77918f7828b1ff4476dac76487b7d4d4c82",
+    "publication/kit/request-budget.js": "f504218bf29428a7600db287846259ef9539c857c091871cdbcf0bcc3e7f4432",
+    "publication/kit/store.js": "4bb03ac82de582d70cf62be9d613c0abfa4c2fed2762ac130c5995c4bf37532e",
+    "publication/kit/verification-budget.js": "bbeded51625ea691576ffa0981be1289fc2f462d215869fd865bbe6b4834be7d",
+    "publication/src/adapter.ts": "156480afdb17de71b272b6d9e53d618b4308a1c1319beb9abe2dde3bf4ca807e",
+    "publication/src/admission.ts": "b5060cc92661adea0baaad971d0cde3251154c53e8937ade2ee50378891503b9",
+    "publication/src/artifact.ts": "d2e71b500a153e7802793c2777bdbed28dbcfde57c7593be4842f4bb076b7414",
+    "publication/src/canonical.ts": "019eb3c5d4941ea530b42dc19c02ba3f049de4e0ad9ab8c832e85875b74ad4f6",
+    "publication/src/cli.ts": "b5ae7e4c4bc5027bf1330fbc4cea39c9cca4e2109d52ecfb4bf28d983752af39",
+    "publication/src/config.ts": "b38de1071494fddbcdb006baea4aca5fa7ff4ea55083fe08b56a8ddc9209f94c",
+    "publication/src/content.ts": "678be1016199c7a74c75fea097eb32551211b9977c2a0db0146c0c617c4f25e9",
+    "publication/src/errors.ts": "c794aa7a7364bb6e7cf119b6a6db7007a2f4115a44502e49d339cc2904fa47c0",
+    "publication/src/git.ts": "de64349f819f106f0a83eebdcaa6aecccb15a5c7ed5fab0e545b1e48f68e2643",
+    "publication/src/index.ts": "f59443602ea5eb3f12f884692930b74bdfbad30b0ac712d199243f605aa83a6d",
+    "publication/src/proof.ts": "6fb044bae1204d2f93c9c34be94457de4cf704030ecc7382a2861d0352e2b097",
+    "publication/src/publisher.ts": "67c7376241bae1ff1cf498f55e2d22630a1c1cf6f451e1519e5a5d0a3ead5f8d",
+    "publication/src/release.ts": "a8b2cedd077f85cbc75aacff3e53af6e7290970c1de2cfc17365b42e4bef785e",
+    "publication/src/repair-budget.ts": "9bf90206b24e8519e502c365a2bb4dd14b61b47a97b66fb2526dc6a3aa401805",
+    "publication/src/request-budget.ts": "0f70f3115e5fccfe91db5b6f1069484807dffdb5731b74ab0ca02f816722bef2",
+    "publication/src/runtime.ts": "7ea7b63500bf2ea1f7f2185359c0cfc6c223cba00bb0be0bf5a0b09871e70cd1",
+    "publication/src/store.ts": "5dc3f5df5f87c0d7c8b6b640a803f65ed162bfefde3e99270018437376819990",
+    "publication/src/verification-budget.ts": "f73b8a0b2bb145d8a474996a2022e2466142e7bde8db7c429c98038607db2703",
+    "publication/test/admission.test.js": "c026368b5735d6ed50dfb9e077455b23b10613b0a07596bdc0b5a7db658c7c7a",
+    "publication/test/core.test.js": "cb38f6c131c48de62a8597607bdb9681cb8279cd6e709757aa48cce2c217bfd1",
+    "publication/test/delivery.test.js": "3d2f799ee9c0ed202a11289717158acc576945da37cd832c35e36b2eabe068eb",
+    "publication/test/effect-engine.test.js": "6dfb356bf3c0cc71df27be8ae607d4fe5458860c776d1aa97f6a09f9d536e420",
+    "publication/test/helpers.js": "a2eb97e245138f67f9304dee000e0a73bed0185d391957dc2e3fdc97190eecbc",
+    "publication/test/publisher.test.js": "8543532e98a40a8841df1cf3574cfa0082b9d764fc634ba94e0ce0492715da28",
+    "publication/test/store.test.js": "bfa08bd646f734b778ea815e4c3a5702fde9371f23c2b45ac9d2c11d25afe3ca",
+    "publication/test/verification-budget.test.js": "fb1aba67d9562caf00cc8905b0c4f00934ffbb4d3ea78af21a9dd2f9d7f5e058",
+    "publication/test/world.js": "92bc6694cc724b9e4a3e1900fb8779df3029d085942d7643e6f7f318eeda0487",
+    "publication/tsconfig.json": "aa1e630a1bdc67c00b50ab12dddb0c83337ae6fca9152801e2235c42fa0e67b2"
+  }
+}

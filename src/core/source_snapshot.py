@@ -6,13 +6,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from hashlib import sha256
 from html.parser import HTMLParser
-from ipaddress import ip_address
 import socket
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from src.core.evidence_admissibility import is_public_unicast_ip
 from src.core.tls import default_verify_context
 
 MAX_SNAPSHOT_SOURCES = 12
@@ -119,8 +119,7 @@ def _validate_public_url(url: str) -> str:
     if not addresses:
         raise SourceSnapshotError("Source hostname did not resolve to an address")
     for value in addresses:
-        address = ip_address(value)
-        if not address.is_global:
+        if not isinstance(value, str) or not is_public_unicast_ip(value):
             raise SourceSnapshotError("Source hostname resolves to non-public infrastructure")
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
 
