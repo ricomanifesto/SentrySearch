@@ -306,3 +306,209 @@ def test_verifier_compare_handles_match_unavailable_and_drift(tmp_path: Path) ->
     )
     assert drifted.returncode == 3
     assert "drift" in drifted.stderr
+
+
+EXPECTED_CONTRACT_SHA256 = "1de2780b78f021633dc704646c1a806ff0fe71d8711e87bd589695c351fc017e"
+EXPECTED_VERIFIER_SHA256 = "5eee8874f494d602a75dedbcd0036f5f16ecfed3e2b6acdc4e9a5fdc9f8dd3ae"
+VERIFY_PRIMITIVES_SCRIPT = REPO_ROOT / "dev" / "verify_portfolio_primitives.py"
+
+
+def _run_verify_primitives(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(VERIFY_PRIMITIVES_SCRIPT), *args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_pinned_contract_and_verifier_digests_and_verify_local(tmp_path: Path) -> None:
+    from dev import verify_portfolio_primitives
+
+    assert hashlib.sha256(CONTRACT_PATH.read_bytes()).hexdigest() == EXPECTED_CONTRACT_SHA256
+    assert hashlib.sha256(VERIFIER_PATH.read_bytes()).hexdigest() == EXPECTED_VERIFIER_SHA256
+
+    ok_cli = _run_verify_primitives("verify-local")
+    assert ok_cli.returncode == 0, ok_cli.stderr
+    assert verify_portfolio_primitives.verify_local_pinned_artifacts() == 0
+
+    tampered_contract = tmp_path / "tampered-contract.json"
+    tampered_contract.write_bytes(CONTRACT_PATH.read_bytes() + b"\n")
+    tampered_code = verify_portfolio_primitives.verify_local_pinned_artifacts(
+        {
+            "verifier": (VERIFIER_PATH, EXPECTED_VERIFIER_SHA256),
+            "contract": (tampered_contract, EXPECTED_CONTRACT_SHA256),
+        }
+    )
+    assert tampered_code == 3
+
+    tampered_verifier = tmp_path / "tampered-verifier.py"
+    tampered_verifier.write_bytes(VERIFIER_PATH.read_bytes() + b"\n")
+    tampered_verifier_code = verify_portfolio_primitives.verify_local_pinned_artifacts(
+        {
+            "verifier": (tampered_verifier, EXPECTED_VERIFIER_SHA256),
+            "contract": (CONTRACT_PATH, EXPECTED_CONTRACT_SHA256),
+        }
+    )
+    assert tampered_verifier_code == 3
+
+
+def test_fetch_with_fallback_primary_secondary_pinned_and_tampered(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dev.verify_portfolio_primitives import fetch_with_fallback
+
+    expected_bytes = CONTRACT_PATH.read_bytes()
+    missing_primary = (tmp_path / "missing-primary.json").resolve().as_uri()
+    missing_secondary = (tmp_path / "missing-secondary.json").resolve().as_uri()
+    valid_uri = CONTRACT_PATH.resolve().as_uri()
+
+    # 1. Primary file:// URL succeeds -> 0
+    primary_out = tmp_path / "primary-out.json"
+    rc_primary = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=primary_out,
+        canonical_url=valid_uri,
+        secondary_url=missing_secondary,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    assert rc_primary == 0
+    assert primary_out.read_bytes() == expected_bytes
+
+    # 2. Unavailable primary + valid secondary file:// URL succeeds -> 0
+    secondary_out = tmp_path / "secondary-out.json"
+    rc_secondary = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=secondary_out,
+        canonical_url=missing_primary,
+        secondary_url=valid_uri,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    assert rc_secondary == 0
+    assert secondary_out.read_bytes() == expected_bytes
+
+    # 3. Unavailable primary & secondary + intact pinned artifact -> writes pinned bytes, returns 0
+    capsys.readouterr()
+    pinned_out = tmp_path / "pinned-out.json"
+    rc_pinned = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=pinned_out,
+        canonical_url=missing_primary,
+        secondary_url=missing_secondary,
+        pinned_artifact=CONTRACT_PATH,
+        expected_sha256=EXPECTED_CONTRACT_SHA256,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    captured_pinned = capsys.readouterr()
+    assert rc_pinned == 0
+    assert pinned_out.read_bytes() == expected_bytes
+    assert "::warning" in captured_pinned.err
+    assert '"code": "canonical_primitives_fetch_fallback"' in (
+        captured_pinned.out + captured_pinned.err
+    )
+
+    # 4. Unavailable primary & secondary + tampered pinned_artifact -> returns 3
+    tampered_pinned = tmp_path / "tampered-pinned.json"
+    tampered_pinned.write_bytes(expected_bytes + b"\n")
+    tampered_out = tmp_path / "tampered-out.json"
+    rc_tampered = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=tampered_out,
+        canonical_url=missing_primary,
+        secondary_url=missing_secondary,
+        pinned_artifact=tampered_pinned,
+        expected_sha256=EXPECTED_CONTRACT_SHA256,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    captured_tampered = capsys.readouterr()
+    assert rc_tampered == 3
+    assert not tampered_out.exists()
+    assert "::error" in captured_tampered.err
+
+    # 5. Unavailable primary + lagging secondary digest -> unlinks stale output and uses pinned
+    stale_secondary = tmp_path / "stale-secondary.json"
+    stale_secondary.write_bytes(expected_bytes + b"\n")
+    stale_secondary_uri = stale_secondary.resolve().as_uri()
+
+    lagging_out = tmp_path / "lagging-out.json"
+    rc_lagging = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=lagging_out,
+        canonical_url=missing_primary,
+        secondary_url=stale_secondary_uri,
+        pinned_artifact=CONTRACT_PATH,
+        expected_sha256=EXPECTED_CONTRACT_SHA256,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    captured_lagging = capsys.readouterr()
+    assert rc_lagging == 0
+    assert lagging_out.read_bytes() == expected_bytes
+    assert "::warning" in captured_lagging.err
+    assert '"code": "canonical_primitives_fetch_fallback"' in (
+        captured_lagging.out + captured_lagging.err
+    )
+
+    # 6. Unavailable primary + lagging secondary + tampered pinned -> unlinks stale output, exit 3
+    lagging_tampered_out = tmp_path / "lagging-tampered-out.json"
+    rc_lagging_tampered = fetch_with_fallback(
+        artifact="contract",
+        canonical_output=lagging_tampered_out,
+        canonical_url=missing_primary,
+        secondary_url=stale_secondary_uri,
+        pinned_artifact=tampered_pinned,
+        expected_sha256=EXPECTED_CONTRACT_SHA256,
+        rounds=1,
+        backoff_seconds=0.0,
+        attempts=1,
+        timeout_seconds=1.0,
+    )
+    captured_lagging_tampered = capsys.readouterr()
+    assert rc_lagging_tampered == 3
+    assert not lagging_tampered_out.exists()
+    assert "::error" in captured_lagging_tampered.err
+
+
+def test_ci_workflow_enforces_portfolio_primitives_contracts_job() -> None:
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lines = ci_text.splitlines()
+
+    jobs_index = lines.index("jobs:")
+    contracts_index = lines.index("  contracts:", jobs_index)
+
+    next_job_index = len(lines)
+    for idx in range(contracts_index + 1, len(lines)):
+        line = lines[idx]
+        if line.startswith("  ") and not line.startswith("    ") and line.rstrip().endswith(":"):
+            next_job_index = idx
+            break
+
+    contracts_block = "\n".join(lines[contracts_index:next_job_index])
+    assert "contents: read" in contracts_block
+    assert "persist-credentials: false" in contracts_block
+
+    expected_steps = [
+        "Fetch canonical portfolio primitives verifier",
+        "Check portfolio primitives verifier drift",
+        "Fetch canonical portfolio primitives contract",
+        "Check portfolio primitives contract drift",
+    ]
+    step_positions = [contracts_block.index(f"- name: {step}") for step in expected_steps]
+    assert step_positions == sorted(step_positions)
+    assert "dev/verify_portfolio_primitives.py fetch-fallback" in contracts_block

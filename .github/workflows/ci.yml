@@ -7,6 +7,50 @@ on:
     branches: ["**"]
 
 jobs:
+  contracts:
+    name: Portfolio primitives contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Fetch canonical portfolio primitives verifier
+        run: |
+          if ! python3 contracts/portfolio-primitives-verifier-v1.py fetch \
+            --artifact verifier \
+            --canonical-output "$RUNNER_TEMP/portfolio-primitives-verifier-v1.py"; then
+            python3 dev/verify_portfolio_primitives.py fetch-fallback \
+              --artifact verifier \
+              --canonical-output "$RUNNER_TEMP/portfolio-primitives-verifier-v1.py"
+          fi
+      - name: Check portfolio primitives verifier drift
+        run: |
+          python3 contracts/portfolio-primitives-verifier-v1.py compare \
+            --artifact verifier \
+            --local-artifact contracts/portfolio-primitives-verifier-v1.py \
+            --canonical-artifact "$RUNNER_TEMP/portfolio-primitives-verifier-v1.py"
+      - name: Fetch canonical portfolio primitives contract
+        run: |
+          if ! python3 contracts/portfolio-primitives-verifier-v1.py fetch \
+            --artifact contract \
+            --canonical-output "$RUNNER_TEMP/portfolio-primitives-v1.json"; then
+            python3 dev/verify_portfolio_primitives.py fetch-fallback \
+              --artifact contract \
+              --canonical-output "$RUNNER_TEMP/portfolio-primitives-v1.json"
+          fi
+      - name: Check portfolio primitives contract drift
+        run: |
+          python3 contracts/portfolio-primitives-verifier-v1.py compare \
+            --artifact contract \
+            --local-artifact contracts/portfolio-primitives-v1.json \
+            --canonical-artifact "$RUNNER_TEMP/portfolio-primitives-v1.json"
+
   frontend:
     name: Frontend build & lint
     runs-on: ubuntu-latest

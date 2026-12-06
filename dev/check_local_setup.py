@@ -109,6 +109,20 @@ def validate_railway_config_contract() -> None:
         raise AssertionError("railway.json must keep the bounded restart retry policy")
 
 
+def validate_portfolio_primitives_contract() -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from dev.verify_portfolio_primitives import (  # pylint: disable=import-outside-toplevel
+        verify_local_pinned_artifacts,
+    )
+
+    exit_code = verify_local_pinned_artifacts()
+    if exit_code != 0:
+        raise AssertionError(
+            f"Local portfolio primitives verification failed with exit code {exit_code}"
+        )
+
+
 def run_command(command: list[str]) -> None:
     print(f"Running: {' '.join(command)}")
     subprocess.run(command, cwd=REPO_ROOT, check=True)
@@ -119,6 +133,7 @@ async def main() -> int:
     validate_auth_env_contract()
     validate_python_tooling_contract()
     validate_railway_config_contract()
+    validate_portfolio_primitives_contract()
 
     run_command(["ruff", "check", *PYTHON_VALIDATION_PATHS])
     run_command(["black", "--check", *PYTHON_VALIDATION_PATHS])
