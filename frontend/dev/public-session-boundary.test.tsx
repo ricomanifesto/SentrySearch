@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { User } from '@supabase/supabase-js';
@@ -70,11 +73,11 @@ test('public entry routes show Sign in and Sign up in desktop and mobile while s
 
     assert.match(desktopHtml, /href="\/auth\/signin"[^>]*>Sign in<\/a>/);
     assert.match(desktopHtml, /href="\/auth\/signup"[^>]*>Sign up<\/a>/);
-    assert.doesNotMatch(desktopHtml, /Resolving workspace session/);
+    assert.doesNotMatch(desktopHtml, /Resolving account session|Resolving workspace session/);
 
     assert.match(mobileHtml, /href="\/auth\/signin"[^>]*>Sign in<\/a>/);
     assert.match(mobileHtml, /href="\/auth\/signup"[^>]*>Sign up<\/a>/);
-    assert.doesNotMatch(mobileHtml, /Resolving workspace session/);
+    assert.doesNotMatch(mobileHtml, /Resolving account session|Resolving workspace session/);
 
     // Brand link points to '/' instead of '/auth/signin' or '/sample' while resolving.
     assert.match(desktopHtml, /<a[^>]*href="\/"[^>]*>[\s\S]*?SentrySearch<\/span><\/a>/);
@@ -94,15 +97,17 @@ test('resolved authenticated session on /sample renders workspace controls inste
     user: analyst,
   });
 
-  assert.match(desktopHtml, /aria-label="Workspace access"/);
+  assert.match(desktopHtml, /aria-label="Account access"/);
+  assert.doesNotMatch(desktopHtml, /Workspace access/);
   assert.match(desktopHtml, /Dana Analyst/);
   assert.match(desktopHtml, /aria-label="Sign out"/);
-  assert.doesNotMatch(desktopHtml, />Sign in<|>Sign up<|Resolving workspace session/);
+  assert.doesNotMatch(desktopHtml, />Sign in<|>Sign up<|Resolving account session|Resolving workspace session/);
   assert.match(desktopHtml, /<a[^>]*href="\/dashboard"[^>]*>[\s\S]*?SentrySearch<\/span><\/a>/);
 
-  assert.match(mobileHtml, /Workspace access/);
+  assert.match(mobileHtml, /Account access/);
+  assert.doesNotMatch(mobileHtml, /Workspace access/);
   assert.match(mobileHtml, /Sign out/);
-  assert.doesNotMatch(mobileHtml, />Sign in<|>Sign up<|Resolving workspace session/);
+  assert.doesNotMatch(mobileHtml, />Sign in<|>Sign up<|Resolving account session|Resolving workspace session/);
 });
 
 test('workspace shell routes keep the loading status in desktop and mobile without flashing public auth controls', () => {
@@ -110,19 +115,19 @@ test('workspace shell routes keep the loading status in desktop and mobile witho
     <NavigationSessionActions loading={true} onSignOut={() => undefined} />,
   );
   assert.match(defaultActionsHtml, /role="status"/);
-  assert.match(defaultActionsHtml, /aria-label="Resolving workspace session"/);
+  assert.match(defaultActionsHtml, /aria-label="Resolving account session"/);
   assert.doesNotMatch(defaultActionsHtml, /Sign in|Sign up/);
 
   for (const pathname of ['/dashboard', '/reports', '/settings']) {
     const { desktopHtml, mobileHtml } = renderNavigation({ pathname, loading: true, user: null });
 
     assert.match(desktopHtml, /role="status"/);
-    assert.match(desktopHtml, /aria-label="Resolving workspace session"/);
+    assert.match(desktopHtml, /aria-label="Resolving account session"/);
     assert.doesNotMatch(desktopHtml, /Sign in|Sign up/);
     assert.match(desktopHtml, new RegExp(`<a[^>]*href="${pathname}"[^>]*>[\\s\\S]*?SentrySearch</span></a>`));
 
     assert.match(mobileHtml, /role="status"/);
-    assert.match(mobileHtml, /aria-label="Resolving workspace session"/);
+    assert.match(mobileHtml, /aria-label="Resolving account session"/);
     assert.doesNotMatch(mobileHtml, /Sign in|Sign up/);
   }
 });
@@ -145,7 +150,7 @@ test('AuthProvider initial SSR loading state paints public entry links on / and 
       );
       assert.match(html, /href="\/auth\/signin"[^>]*>Sign in<\/a>/);
       assert.match(html, /href="\/auth\/signup"[^>]*>Sign up<\/a>/);
-      assert.doesNotMatch(html, /Resolving workspace session/);
+      assert.doesNotMatch(html, /Resolving account session|Resolving workspace session/);
     }
 
     const dashboardHtml = renderToStaticMarkup(
@@ -155,7 +160,7 @@ test('AuthProvider initial SSR loading state paints public entry links on / and 
         </AuthProvider>
       </PathnameContext.Provider>,
     );
-    assert.match(dashboardHtml, /aria-label="Resolving workspace session"/);
+    assert.match(dashboardHtml, /aria-label="Resolving account session"/);
     assert.doesNotMatch(dashboardHtml, /Sign in|Sign up/);
   } finally {
     resetSupabaseClientCache();
@@ -304,4 +309,14 @@ test('subscribeToAuthSession skips state updates after unmount when getSession o
     assert.deepEqual(users, []);
     assert.deepEqual(loadings, []);
   }
+});
+
+test('README documents single-user account isolation instead of multi-tenant workspace tenancy', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const readme = readFileSync(resolve(here, '../../README.md'), 'utf8');
+
+  assert.match(readme, /private to the signed-in account/);
+  assert.match(readme, /scopes every report query to the authenticated user/);
+  assert.doesNotMatch(readme, /signed-in workspace/);
+  assert.doesNotMatch(readme, /to its workspace/);
 });

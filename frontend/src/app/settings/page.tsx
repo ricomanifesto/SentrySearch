@@ -33,7 +33,7 @@ export default function Settings() {
   ]
   const accessPosture = [
     { label: "Account boundary", value: "Required for saved intelligence" },
-    { label: "Report storage", value: "Scoped to authenticated workspace access" },
+    { label: "Report storage", value: "Scoped to authenticated account access" },
   ]
 
   return (
@@ -41,8 +41,8 @@ export default function Settings() {
       <main data-surface="settings-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-5xl px-6 py-12 lg:px-8">
           <div className="max-w-2xl">
-            <p className="text-sm font-medium text-blue-700">Workspace</p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">Workspace access</h1>
+            <p className="text-sm font-medium text-blue-700">Account</p>
+            <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">Account access</h1>
             <p className="mt-4 text-lg leading-8 text-zinc-600">
               The account context and generation policy that govern saved
               intelligence in this session.
@@ -51,7 +51,7 @@ export default function Settings() {
 
           <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
             <section className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-2">
-              <h2 className="text-base font-semibold text-zinc-950">Workspace identity</h2>
+              <h2 className="text-base font-semibold text-zinc-950">Account identity</h2>
               <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {identity.map((row) => (
                   <div key={row.label} className="min-w-0 rounded-lg border border-zinc-200 bg-[var(--surface-0)] p-4">
@@ -62,7 +62,7 @@ export default function Settings() {
               </dl>
               <p className="mt-5 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-900">
                 This identity is read from the active authenticated session. SentrySearch
-                uses it to keep saved reports and review history scoped to this workspace.
+                uses it to keep saved reports and review history scoped to this account.
               </p>
             </section>
 

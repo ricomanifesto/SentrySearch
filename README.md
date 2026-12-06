@@ -21,7 +21,7 @@ SentrySearch researches a malware family, attack tool, or exposed technology and
 - Review report volume, binary evaluation gate pass rates, judge–analyst calibration, unresolved work, threat distribution, and authoring-route pass-rate intervals.
 - Export selected reports as evidence packages.
 
-Reports and analytics are private to the signed-in workspace.
+Reports and analytics are private to the signed-in account.
 
 ## How Generation Works
 
@@ -154,7 +154,7 @@ npm run build
 
 - **Web app:** Next.js 16, React 19, TypeScript, and Tailwind CSS on Vercel.
 - **API:** FastAPI, SQLAlchemy, and Pydantic on Railway.
-- **Authentication:** Supabase verifies users and scopes every report query to its workspace.
+- **Authentication:** Supabase verifies users and scopes every report query to the authenticated user.
 - **Storage:** PostgreSQL holds report metadata, search fields, source records, and lifecycle state. S3 holds Markdown reports and trace files.
 - **Durable execution:** An opt-in local adapter records transactional dispatch intents and delegates generation leases, retries, and recovery to the runtime while SentrySearch retains report ownership.
 - **Model access:** A small OpenRouter client handles generation, web search, evaluation, retry rules, error mapping, and route records.

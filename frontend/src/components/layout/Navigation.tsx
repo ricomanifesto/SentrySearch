@@ -55,7 +55,7 @@ export function NavigationSessionActions({
         <div
           className="h-9 w-36 animate-pulse rounded-lg bg-zinc-100"
           role="status"
-          aria-label="Resolving workspace session"
+          aria-label="Resolving account session"
         />
       );
     }
@@ -76,9 +76,9 @@ export function NavigationSessionActions({
     <>
       <Link
         href="/settings"
-        aria-label="Workspace access"
+        aria-label="Account access"
         className="rounded-md p-2 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
-        title="Workspace access"
+        title="Account access"
       >
         <Cog6ToothIcon className="h-5 w-5" />
       </Link>
@@ -234,7 +234,7 @@ export function Navigation({
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   <Cog6ToothIcon className="h-5 w-5" aria-hidden="true" />
-                  Workspace access
+                  Account access
                 </Link>
                 <button
                   type="button"
@@ -269,7 +269,7 @@ export function Navigation({
               </div>
             )}
             {showSessionLoading && (
-              <div className="px-3 pt-3" role="status" aria-label="Resolving workspace session">
+              <div className="px-3 pt-3" role="status" aria-label="Resolving account session">
                 <div className="h-11 animate-pulse rounded-lg bg-zinc-100" />
               </div>
             )}

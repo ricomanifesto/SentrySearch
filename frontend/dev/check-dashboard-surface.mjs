@@ -136,7 +136,7 @@ const expectations = [
   {
     name: 'keeps public auth controls hidden while the session resolves',
     source: navigation,
-    pattern: /if \(loading\)[\s\S]*Resolving workspace session[\s\S]*if \(!userLabel\)/,
+    pattern: /if \(loading\)[\s\S]*Resolving account session[\s\S]*if \(!userLabel\)/,
   },
   {
     name: 'renders loading separately from zero-valued briefing signals',
@@ -151,12 +151,12 @@ const expectations = [
   {
     name: 'gives icon-only account actions accessible names',
     source: navigation,
-    pattern: /aria-label="Workspace access"[\s\S]*aria-label="Sign out"/,
+    pattern: /aria-label="Account access"[\s\S]*aria-label="Sign out"/,
   },
   {
-    name: 'keeps workspace access and sign out available in the mobile menu',
+    name: 'keeps account access and sign out available in the mobile menu',
     source: navigation,
-    pattern: /id="mobile-navigation"[\s\S]*Workspace access[\s\S]*Sign out/,
+    pattern: /id="mobile-navigation"[\s\S]*Account access[\s\S]*Sign out/,
   },
   {
     name: 'frames threat distribution as a coverage map',

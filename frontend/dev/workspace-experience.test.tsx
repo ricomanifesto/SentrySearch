@@ -288,7 +288,7 @@ test('session resolution never paints public sign-in controls in an authenticate
     <NavigationSessionActions loading={true} onSignOut={() => undefined} />,
   );
 
-  assert.match(html, /Resolving workspace session/);
+  assert.match(html, /Resolving account session/);
   assert.doesNotMatch(html, /Sign in/);
   assert.doesNotMatch(html, /Sign up/);
 });
