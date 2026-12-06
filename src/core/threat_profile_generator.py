@@ -67,6 +67,12 @@ from src.core.source_ledger import (
 from src.core.source_urls import attestation_match_key
 from src.core.source_snapshot import capture_source_snapshots
 from src.core.recommendation_integrity import validate_quality_recommendations
+from src.core.workspace_context import (
+    PriorWorkspaceContext,
+    SiblingSeedBundle,
+    render_prior_workspace_prompt_block,
+    render_sibling_seed_prompt_block,
+)
 from src.domain.model_routes import ModelRouteProvenance, ModelRoutePurpose
 from src.domain.reports import GenerationProgress, GenerationStage
 
@@ -482,10 +488,11 @@ def synthesis_prompt(
     research_text: str,
     source_catalog: str,
     withheld_source_count: int,
+    orientation_block: str = "",
 ) -> str:
     """Return the structured-synthesis instructions, JSON skeleton, and evidence."""
 
-    return f"""Create a detailed threat intelligence profile for the target below.
+    base_prompt = f"""Create a detailed threat intelligence profile for the target below.
 
 tool_name: {json.dumps(tool_name)}
 
@@ -696,6 +703,9 @@ END ATTESTED EVIDENCE DOSSIER
 BEGIN ATTESTED OPERATIONAL SOURCE CATALOG
 {source_catalog}
 END ATTESTED OPERATIONAL SOURCE CATALOG"""
+    if orientation_block:
+        return f"{base_prompt}\n\n{orientation_block}"
+    return base_prompt
 
 
 class ThreatProfileGenerator(RetryingModelRequests):
@@ -711,6 +721,7 @@ class ThreatProfileGenerator(RetryingModelRequests):
         self.validator = ParallelSectionValidator(self.client)
         self.enable_quality_control = True
         self.calls: list[ModelCall] = []
+        self.last_run: GenerationRun | None = None
 
         # Initialize performance metrics tracking
         self.enable_metrics = enable_metrics
@@ -826,10 +837,16 @@ class ThreatProfileGenerator(RetryingModelRequests):
             synthesis_request_options(),
         )
 
-    def _research_evidence(self, tool_name: str) -> SimpleNamespace:
+    def _research_evidence(
+        self,
+        tool_name: str,
+        *,
+        orientation_block: str = "",
+    ) -> SimpleNamespace:
         """Collect independent evidence areas concurrently through OpenRouter web search."""
 
         today = datetime.now().strftime("%B %d, %Y")
+        orientation_suffix = f"\n\n{orientation_block}" if orientation_block else ""
         prompts = [
             f"""Research the target identified below as a threat intelligence analyst.
 
@@ -842,7 +859,7 @@ You MUST use web search to investigate this focus area comprehensively. Use seve
 FOCUS AREA:
 {focus.format(tool_name='<tool_name>')}
 
-Return a compact but technically dense evidence dossier. Include concrete findings, uncertainty, publication dates when known, and inline citations. Do not produce the final JSON profile."""
+Return a compact but technically dense evidence dossier. Include concrete findings, uncertainty, publication dates when known, and inline citations. Do not produce the final JSON profile.{orientation_suffix}"""
             for focus in RESEARCH_FOCUSES
         ]
 
@@ -1149,6 +1166,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         self,
         tool_name: str,
         progress_callback: ProgressCallback | None = None,
+        *,
+        prior_workspace_context: PriorWorkspaceContext | None = None,
+        sibling_seed_bundle: SiblingSeedBundle | None = None,
     ):
         """
         Generate comprehensive threat intelligence profile using the configured model.
@@ -1156,6 +1176,8 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         Args:
             tool_name: Name of the tool/threat to analyze
             progress_callback: Optional callback for typed progress updates
+            prior_workspace_context: Optional orientation-only prior workspace memory
+            sibling_seed_bundle: Optional orientation-only validated sibling seeds
 
         Returns:
             dict: Threat intelligence data with quality assessment
@@ -1180,14 +1202,33 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
         calls = self._begin_call_log()
         run = GenerationRun(tool_name=tool_name, model=resolve_synthesis_model_name())
+        self.last_run = run
         run.start_stage("initialization")
+
+        prior_block = (
+            render_prior_workspace_prompt_block(prior_workspace_context)
+            if prior_workspace_context is not None
+            else ""
+        )
+        seed_block = (
+            render_sibling_seed_prompt_block(sibling_seed_bundle)
+            if sibling_seed_bundle is not None
+            else ""
+        )
+        orientation_parts = [block for block in (prior_block, seed_block) if block]
+        orientation_block = "\n\n".join(orientation_parts)
 
         try:
             emit_progress(0.1, GenerationStage.QUEUED, "Initializing research...")
 
             logger.debug(f"Starting threat intelligence generation for: {tool_name}")
 
-            run.end_stage("initialization")
+            init_metadata: dict[str, Any] = {}
+            if prior_workspace_context is not None and prior_workspace_context.reports:
+                init_metadata["prior_workspace_reports"] = len(prior_workspace_context.reports)
+            if sibling_seed_bundle is not None and sibling_seed_bundle.admitted:
+                init_metadata["seed_items_admitted"] = len(sibling_seed_bundle.admitted)
+            run.end_stage("initialization", **init_metadata)
             run.start_metrics()
 
             emit_progress(
@@ -1200,7 +1241,11 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             run.start_stage("web_search")
             run.api_started_clock = time.time()
-            research_response = self._research_evidence(tool_name)
+            research_response = (
+                self._research_evidence(tool_name, orientation_block=orientation_block)
+                if orientation_block
+                else self._research_evidence(tool_name)
+            )
             research_text = "\n".join(
                 str(getattr(block, "text", "")).strip()
                 for block in getattr(research_response, "content", [])
@@ -1290,11 +1335,21 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             source_catalog = json.dumps(synthesis_sources, indent=2, sort_keys=True)
             withheld_source_count = len(research_sources) - len(synthesis_sources)
 
-            prompt = synthesis_prompt(
-                tool_name,
-                research_text=research_text,
-                source_catalog=source_catalog,
-                withheld_source_count=withheld_source_count,
+            prompt = (
+                synthesis_prompt(
+                    tool_name,
+                    research_text=research_text,
+                    source_catalog=source_catalog,
+                    withheld_source_count=withheld_source_count,
+                    orientation_block=orientation_block,
+                )
+                if orientation_block
+                else synthesis_prompt(
+                    tool_name,
+                    research_text=research_text,
+                    source_catalog=source_catalog,
+                    withheld_source_count=withheld_source_count,
+                )
             )
 
             run.prompt_size_chars = len(prompt)

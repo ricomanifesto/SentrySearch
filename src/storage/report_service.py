@@ -1516,6 +1516,7 @@ class ReportStorageService:
         user_id: Optional[str] = None,
         *,
         runtime_dispatch: bool = False,
+        initial_threat_data: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Create a placeholder report row marked 'generating' for a background job.
 
@@ -1543,6 +1544,7 @@ class ReportStorageService:
                     user_id=user_id,
                     version="1.0",
                     search_tags=[],
+                    threat_data=initial_threat_data,
                 )
                 session.add(report)
                 if runtime_dispatch:

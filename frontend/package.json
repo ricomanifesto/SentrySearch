@@ -18,7 +18,7 @@
     "check:search-surface": "node dev/check-search-surface.mjs",
     "check:settings-surface": "node dev/check-settings-surface.mjs",
     "check:surface-coverage": "node dev/run-surface-checks.mjs",
-    "test:experience": "node --import tsx --test dev/auth-next.test.ts dev/console-export-and-attribution.test.tsx dev/degraded-backend.test.tsx dev/generation-errors.test.ts dev/portfolio-primitives.test.ts dev/public-context.test.ts dev/public-session-boundary.test.tsx dev/report-export.test.ts dev/report-render.test.tsx dev/state-machines-and-speed.test.tsx dev/theme-contrast.test.ts dev/workspace-experience.test.tsx",
+    "test:experience": "node --import tsx --test dev/auth-next.test.ts dev/console-export-and-attribution.test.tsx dev/degraded-backend.test.tsx dev/generate-seed-handoff.test.ts dev/generation-errors.test.ts dev/portfolio-primitives.test.ts dev/public-context.test.ts dev/public-session-boundary.test.tsx dev/report-export.test.ts dev/report-render.test.tsx dev/state-machines-and-speed.test.tsx dev/theme-contrast.test.ts dev/workspace-experience.test.tsx",
     "test:render": "node --import tsx --test dev/report-render.test.tsx",
     "start": "next start",
     "lint": "eslint ."

@@ -266,9 +266,22 @@ export interface ClaimAttributionEntry {
   }>;
 }
 
+export type SiblingSeedSourceApp = 'sentrydigest' | 'sentryinsight' | 'grcinsight';
+
+export interface SiblingSeedItem {
+  source_app: SiblingSeedSourceApp;
+  url: string;
+  title?: string | null;
+  summary?: string | null;
+  reporting_fragment?: string | null;
+  cves?: string[];
+  published_at?: string | null;
+}
+
 export interface ReportCreateRequest {
   tool_name: string;
   analysis_type?: 'comprehensive' | 'quick' | 'custom';
+  seed_context?: SiblingSeedItem[];
 }
 
 export interface ListReportFilters {

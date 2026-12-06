@@ -56,6 +56,13 @@ from src.core.source_ledger import (
     SourceLedgerError,
     canonicalize_profile_sources,
 )
+from src.core.workspace_context import (
+    PriorWorkspaceContext,
+    SiblingSeedBundle,
+    build_prior_workspace_context,
+    serialize_sibling_seed_bundle,
+    validate_sibling_seed_context,
+)
 from src.auth.supabase_auth import AuthenticatedUser, verify_jwt_token
 from src.api.contracts import (
     AnalystDispositionCreate,
@@ -71,6 +78,7 @@ from src.api.contracts import (
     ReportSource,
     ReportSortKey,
     SearchFilters,
+    SiblingSeedItemRequest,
     SortDirection,
 )
 from src.domain.model_routes import generation_fallback_state
@@ -1754,6 +1762,74 @@ async def retry_report_evaluation(
         raise internal_server_error("Failed to retry report evaluation", e)
 
 
+def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
+    """Translate validated HTTP seed request fields into workspace_context input shape."""
+
+    return {
+        "producer": item.source_app,
+        "source_url": item.url,
+        "title": item.title,
+        "summary": item.summary,
+        "reporting_fragment": item.reporting_fragment,
+        "cve_ids": item.cves,
+        "published_at": item.published_at,
+    }
+
+
+def load_prior_workspace_context(tool_name: str, user_id: str) -> PriorWorkspaceContext:
+    """Load bounded, orientation-only prior workspace reports; degrade gracefully on error."""
+
+    empty = PriorWorkspaceContext(
+        tool_name=tool_name,
+        reports=(),
+        considered_count=0,
+        excluded_count=0,
+    )
+    if not user_id or not tool_name.strip():
+        return empty
+    try:
+        rows = report_service.list_reports(
+            limit=20,
+            offset=0,
+            search_query=tool_name,
+            statuses=[ReportStatus.COMPLETED],
+            eligible_for_handoff=True,
+            sort_by="created_at",
+            sort_order="desc",
+            user_id=user_id,
+        )
+    except Exception as exc:
+        logger.warning("Failed to load prior workspace context for %s: %s", tool_name, exc)
+        return empty
+    if not isinstance(rows, (list, tuple)):
+        return empty
+    return build_prior_workspace_context(tool_name, rows, expected_user_id=user_id)
+
+
+def load_pending_seed_bundle(report_id: str, user_id: str) -> SiblingSeedBundle | None:
+    """Read and re-validate any orientation-only sibling seeds persisted on a pending report."""
+
+    try:
+        pending_report = report_service.get_report(
+            report_id,
+            include_content=False,
+            owner_user_id=user_id,
+        )
+    except Exception as exc:
+        logger.warning("Failed to load pending sibling seed context for %s: %s", report_id, exc)
+        return None
+    if not isinstance(pending_report, dict):
+        return None
+    threat_data = pending_report.get("threat_data")
+    if not isinstance(threat_data, dict):
+        return None
+    raw_seeds = threat_data.get("_seed_context")
+    if not isinstance(raw_seeds, list) or not raw_seeds:
+        return None
+    bundle = validate_sibling_seed_context(raw_seeds)
+    return bundle if bundle.admitted else None
+
+
 def generate_report_artifact(
     report_id: str,
     tool_name: str,
@@ -1768,16 +1844,25 @@ def generate_report_artifact(
     generator: ThreatProfileGenerator | None = None
     progress_recorder = MonotonicStageProgressRecorder(report_id, generation_lease=generation_lease)
     try:
+        prior_context = load_prior_workspace_context(tool_name, user_id)
+        seed_bundle = load_pending_seed_bundle(report_id, user_id)
+
         generator = ThreatProfileGenerator()
         # The evidence-backed report is the core artifact. Persist it before the
         # optional judge runs so evaluator latency or failure cannot hold the
         # narrative and source ledger hostage.
         generator.enable_quality_control = False
 
-        raw_profile = generator.get_threat_intelligence(
-            tool_name=tool_name,
-            progress_callback=progress_recorder,
-        )
+        gen_kwargs: Dict[str, Any] = {
+            "tool_name": tool_name,
+            "progress_callback": progress_recorder,
+        }
+        if prior_context.reports:
+            gen_kwargs["prior_workspace_context"] = prior_context
+        if seed_bundle is not None and seed_bundle.admitted:
+            gen_kwargs["sibling_seed_bundle"] = seed_bundle
+
+        raw_profile = generator.get_threat_intelligence(**gen_kwargs)
 
         if not raw_profile or "error" in raw_profile:
             raise ProfileOutputError("Generation returned no usable result")
@@ -2007,24 +2092,36 @@ async def create_report(
         raise HTTPException(
             status_code=422, detail="Report target unavailable under content policy"
         ) from error
+
+    seed_threat_data: Dict[str, Any] | None = None
+    if report_request.seed_context:
+        seed_bundle = await run_in_threadpool(
+            validate_sibling_seed_context,
+            [_seed_request_to_raw(item) for item in report_request.seed_context],
+        )
+        if not seed_bundle.admitted:
+            raise HTTPException(
+                status_code=422,
+                detail="Seed context failed safety validation",
+            )
+        seed_threat_data = {"_seed_context": serialize_sibling_seed_bundle(seed_bundle)}
+
     mode = require_execution_admission()
     try:
         report_id = str(uuid.uuid4())
+        pending_kwargs: Dict[str, Any] = {
+            "report_id": report_id,
+            "tool_name": report_request.tool_name,
+            "user_id": user.id,
+        }
         if mode == "runtime":
-            await run_in_threadpool(
-                report_service.create_pending_report,
-                report_id=report_id,
-                tool_name=report_request.tool_name,
-                user_id=user.id,
-                runtime_dispatch=True,
-            )
-        else:
-            await run_in_threadpool(
-                report_service.create_pending_report,
-                report_id=report_id,
-                tool_name=report_request.tool_name,
-                user_id=user.id,
-            )
+            pending_kwargs["runtime_dispatch"] = True
+        if seed_threat_data is not None:
+            pending_kwargs["initial_threat_data"] = seed_threat_data
+        await run_in_threadpool(
+            report_service.create_pending_report,
+            **pending_kwargs,
+        )
     except ReportAdmissionLimitError as error:
         raise HTTPException(
             status_code=429,

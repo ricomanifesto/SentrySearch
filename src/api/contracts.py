@@ -31,6 +31,26 @@ ReportSortKey = Literal[
 SortDirection = Literal["asc", "desc"]
 
 
+class SiblingSeedItemRequest(BaseModel):
+    source_app: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Originating sibling application identifier",
+    )
+    url: str = Field(
+        ...,
+        min_length=1,
+        max_length=2048,
+        description="External source URL for candidate discovery orientation only",
+    )
+    title: str | None = Field(default=None, max_length=500)
+    summary: str | None = Field(default=None, max_length=1000)
+    reporting_fragment: str | None = Field(default=None, max_length=64)
+    cves: list[str] = Field(default_factory=list, max_length=50)
+    published_at: str | None = Field(default=None, max_length=64)
+
+
 class ReportCreate(BaseModel):
     tool_name: str = Field(
         ...,
@@ -40,6 +60,11 @@ class ReportCreate(BaseModel):
     )
     analysis_type: Literal["comprehensive", "quick", "custom"] = Field(
         default="comprehensive", description="Analysis depth"
+    )
+    seed_context: list[SiblingSeedItemRequest] | None = Field(
+        default=None,
+        max_length=25,
+        description="Optional sibling-app orientation seeds validated fail-closed",
     )
 
     @field_validator("tool_name", mode="before")

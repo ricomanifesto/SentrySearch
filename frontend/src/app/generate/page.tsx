@@ -8,20 +8,22 @@ import {
   ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
 
-import { api } from '@/lib/api';
+import { api, type ReportCreateRequest, type SiblingSeedSourceApp } from '@/lib/api';
 import { getGenerationErrorMessage } from '@/lib/generation-errors';
 import {
+  buildGenerateCreateRequest,
   createGenerateSubmissionState,
   generateSubmissionReducer,
   getGenerateSubmissionPresentation,
-  type GenerateAnalysisType,
+  parseSeedQueryParams,
 } from '@/lib/generate-submission-machine';
 import { AuthGuard } from '@/components/AuthGuard';
 
-interface GenerateFormData {
-  tool_name: string;
-  analysis_type: GenerateAnalysisType;
-}
+const SEED_SOURCE_LABELS: Record<SiblingSeedSourceApp, string> = {
+  sentrydigest: 'SentryDigest',
+  sentryinsight: 'SentryInsight',
+  grcinsight: 'GRCInsight',
+};
 
 type TargetSeedGroup = {
   label: string;
@@ -75,14 +77,16 @@ function GenerateWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialTarget = searchParams.get('target') ?? '';
+  const initialSeedContext = parseSeedQueryParams(searchParams);
   const [submission, dispatch] = useReducer(
     generateSubmissionReducer,
-    initialTarget,
-    (target) => createGenerateSubmissionState(target, 'comprehensive'),
+    { target: initialTarget, seedContext: initialSeedContext },
+    ({ target, seedContext }) =>
+      createGenerateSubmissionState(target, 'comprehensive', seedContext),
   );
 
   const generateMutation = useMutation({
-    mutationFn: (data: GenerateFormData) => api.createReport(data),
+    mutationFn: (data: ReportCreateRequest) => api.createReport(data),
     onSuccess: (result) => {
       dispatch({ type: 'SUBMIT_SUCCEEDED', reportId: result.report_id });
       router.push(`/reports/${result.report_id}`);
@@ -98,10 +102,7 @@ function GenerateWorkspace() {
     e.preventDefault();
     if (!presentation.canSubmit) return;
     dispatch({ type: 'SUBMIT_START' });
-    generateMutation.mutate({
-      tool_name: submission.target,
-      analysis_type: submission.analysisType,
-    });
+    generateMutation.mutate(buildGenerateCreateRequest(submission));
   };
 
   const error = presentation.error;
@@ -142,6 +143,37 @@ function GenerateWorkspace() {
               <p className="mt-2 text-sm text-zinc-500">
                 Use the exact name analysts or asset owners use in tickets and reports.
               </p>
+
+              {submission.seedContext && (
+                <div className="mt-6 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-900">
+                        Attached orientation seed from {SEED_SOURCE_LABELS[submission.seedContext.source_app]}
+                      </p>
+                      {submission.seedContext.title && (
+                        <p className="mt-1 text-sm font-medium text-zinc-800">
+                          {submission.seedContext.title}
+                        </p>
+                      )}
+                      <p className="mt-1 break-all text-sm text-zinc-600">
+                        {submission.seedContext.url}
+                      </p>
+                      <p className="mt-2 text-sm text-zinc-500">
+                        Orientation only: live snapshot capture and operational admissibility checks are still required before any claim cites this source.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => dispatch({ type: 'CLEAR_SEED_CONTEXT' })}
+                      disabled={presentation.isLocked}
+                      className="shrink-0 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Remove seed
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {errorMessage && (
                 <div role="alert" className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4">
