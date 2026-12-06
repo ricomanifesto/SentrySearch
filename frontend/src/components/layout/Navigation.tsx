@@ -31,23 +31,34 @@ const navigation = [
   { name: 'Generate', href: '/generate', icon: PlusIcon },
 ];
 
+export function isPublicEntryRoute(pathname?: string | null): boolean {
+  if (!pathname) {
+    return false;
+  }
+  return pathname === '/' || pathname === '/sample' || pathname.startsWith('/auth/');
+}
+
 export function NavigationSessionActions({
   loading,
   userLabel,
   onSignOut,
+  publicEntry = false,
 }: {
   loading: boolean;
   userLabel?: string | null;
   onSignOut: () => void;
+  publicEntry?: boolean;
 }) {
   if (loading) {
-    return (
-      <div
-        className="h-9 w-36 animate-pulse rounded-lg bg-zinc-100"
-        role="status"
-        aria-label="Resolving workspace session"
-      />
-    );
+    if (!publicEntry) {
+      return (
+        <div
+          className="h-9 w-36 animate-pulse rounded-lg bg-zinc-100"
+          role="status"
+          aria-label="Resolving workspace session"
+        />
+      );
+    }
   }
   if (!userLabel) {
     return (
@@ -89,14 +100,26 @@ export function NavigationSessionActions({
   );
 }
 
-export function Navigation() {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+export function Navigation({
+  initialMobileMenuOpen = false,
+}: {
+  initialMobileMenuOpen?: boolean;
+} = {}) {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(initialMobileMenuOpen);
   const pathname = usePathname();
   const { user, loading, signOut } = useAuth();
 
+  const isPublicRoute = isPublicEntryRoute(pathname);
+  const userLabel = user?.user_metadata?.name || user?.email || null;
+  const showSessionLoading = loading && !isPublicRoute;
+
   // App navigation is only meaningful once signed in.
   const allNavigation = !loading && user ? navigation : [];
-  const homeHref = loading ? pathname : user ? '/dashboard' : '/';
+  const homeHref = user
+    ? '/dashboard'
+    : showSessionLoading
+      ? pathname || '/dashboard'
+      : '/';
 
   return (
     <nav className="border-b border-zinc-200 bg-white">
@@ -169,7 +192,8 @@ export function Navigation() {
             <ThemeToggle />
             <NavigationSessionActions
               loading={loading}
-              userLabel={user?.user_metadata?.name || user?.email}
+              userLabel={userLabel}
+              publicEntry={isPublicRoute}
               onSignOut={() => signOut()}
             />
           </div>
@@ -202,7 +226,7 @@ export function Navigation() {
               );
             })}
 
-            {!loading && user && (
+            {!showSessionLoading && userLabel && (
               <div className="mt-2 space-y-1 border-t border-zinc-200 px-3 pt-3">
                 <Link
                   href="/settings"
@@ -226,7 +250,7 @@ export function Navigation() {
               </div>
             )}
 
-            {!loading && !user && (
+            {!showSessionLoading && !userLabel && (
               <div className="flex flex-col gap-2 px-3 pt-2">
                 <Link
                   href="/auth/signin"
@@ -244,7 +268,7 @@ export function Navigation() {
                 </Link>
               </div>
             )}
-            {loading && (
+            {showSessionLoading && (
               <div className="px-3 pt-3" role="status" aria-label="Resolving workspace session">
                 <div className="h-11 animate-pulse rounded-lg bg-zinc-100" />
               </div>

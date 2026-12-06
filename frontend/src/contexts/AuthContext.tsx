@@ -4,7 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { User } from '@supabase/supabase-js'
 import { createClient, hasSupabaseConfig } from '@/lib/supabase'
 
-type AuthContextType = {
+export type AuthContextType = {
   user: User | null
   loading: boolean
   signUp: (
@@ -26,7 +26,73 @@ type AuthContextType = {
   signOut: () => Promise<{ error: Error | null }>
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined)
+export const AuthContext = createContext<AuthContextType | undefined>(undefined)
+
+export type AuthSessionClient = {
+  auth: {
+    getSession: () => Promise<{
+      data?: { session?: { user?: User | null } | null } | null
+      error?: unknown
+    }>
+    onAuthStateChange: (
+      callback: (event: string, session: { user?: User | null } | null) => void | Promise<void>
+    ) => { data: { subscription: { unsubscribe: () => void } } }
+  }
+}
+
+export function subscribeToAuthSession(
+  supabase: AuthSessionClient,
+  handlers: {
+    onUserChange: (user: User | null) => void
+    onLoadingChange: (loading: boolean) => void
+  }
+) {
+  let active = true
+
+  // Get initial session safely so storage or network failures cannot strand loading=true.
+  const getInitialSession = async () => {
+    try {
+      const result = await supabase.auth.getSession()
+      if (!active) {
+        return
+      }
+      if (result?.error) {
+        handlers.onUserChange(null)
+        return
+      }
+      handlers.onUserChange(result?.data?.session?.user ?? null)
+    } catch {
+      if (active) {
+        handlers.onUserChange(null)
+      }
+    } finally {
+      if (active) {
+        handlers.onLoadingChange(false)
+      }
+    }
+  }
+
+  const initialSession = getInitialSession()
+
+  // Listen for auth changes
+  const { data: { subscription } } = supabase.auth.onAuthStateChange(
+    async (_event, session) => {
+      if (!active) {
+        return
+      }
+      handlers.onUserChange(session?.user ?? null)
+      handlers.onLoadingChange(false)
+    }
+  )
+
+  return {
+    initialSession,
+    unsubscribe: () => {
+      active = false
+      subscription.unsubscribe()
+    },
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
@@ -38,24 +104,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return
     }
 
-    // Get initial session
-    const getInitialSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession()
-      setUser(session?.user ?? null)
-      setLoading(false)
-    }
+    const { unsubscribe } = subscribeToAuthSession(supabase, {
+      onUserChange: setUser,
+      onLoadingChange: setLoading,
+    })
 
-    getInitialSession()
-
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        setUser(session?.user ?? null)
-        setLoading(false)
-      }
-    )
-
-    return () => subscription.unsubscribe()
+    return unsubscribe
   }, [supabase])
 
   const signUp = useCallback(async (
