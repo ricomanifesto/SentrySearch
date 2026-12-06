@@ -44,10 +44,13 @@ def format_quality_score(score: float | None) -> str:
         return f"{score}/5.0 (Poor)"
 
 
+_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
 def _humanize_section_name(section_name: str) -> str:
     """Turn a camel-case profile key into a readable table label."""
 
-    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", section_name)
+    words = _CAMEL_CASE_BOUNDARY.sub(" ", section_name)
     return words.replace("_", " ").title()
 
 

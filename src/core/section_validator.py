@@ -6,8 +6,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
+from enum import StrEnum
 from threading import Lock
 from typing import Any, Callable, List, Optional
 
@@ -23,10 +24,10 @@ from src.core.validation_criteria import (
     CONSISTENCY_PROMPT,
     EVALUATION_SCHEMA_VERSION,
     SECTION_CRITERIA,
+    SECTION_EVALUATION_PROMPT,
     ConsistencyEvaluation,
     SectionCriteria,
     SectionValidationResult,
-    build_section_evaluation_prompt,
     parse_consistency_evaluation_response,
     parse_section_evaluation_response,
     select_profile_sections,
@@ -59,6 +60,203 @@ _PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\blorem ipsum\b", re.IGNORECASE),
     re.compile(r"^\s*(?:n/a|none available|not applicable|coming soon|todo)\s*$", re.IGNORECASE),
 )
+
+_TRAILING_COMMA_PATTERN = re.compile(r",(\s*[}\]])")
+_JSON_FIELD_LINE_PATTERN = re.compile(r'\s*"([^"]+)"\s*:\s*(.*)')
+_JSON_CODE_BLOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"```json\s*(.*?)\s*```", re.DOTALL),
+    re.compile(r"```\s*(.*?)\s*```", re.DOTALL),
+    re.compile(r"```json\s*(.*?)$", re.DOTALL),
+    re.compile(r"```\s*(.*?)$", re.DOTALL),
+)
+_DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b"),
+    re.compile(r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{4})\b"),
+    re.compile(r"\b(\w+ \d{1,2}, \d{4})\b"),
+    re.compile(r"\b(\d{4})\b"),
+)
+_YEAR_PATTERN = re.compile(r"\b(20\d{2})\b")
+
+
+class SectionGateVerdict(StrEnum):
+    """Canonical binary-evaluation gate verdicts for sections and complete profiles."""
+
+    UNAVAILABLE = "unavailable"
+    FAIL = "fail"
+    NEEDS_ENHANCEMENT = "needs_enhancement"
+    PASS = "pass"
+
+
+class SectionRecommendationAction(StrEnum):
+    """Canonical recommendation actions derived from section gate outcomes."""
+
+    UNAVAILABLE = "UNAVAILABLE"
+    REWRITE = "REWRITE"
+    ENHANCE = "ENHANCE"
+    PASS = "PASS"
+
+
+COMPLETED_GATE_VERDICTS = frozenset(
+    {
+        SectionGateVerdict.PASS,
+        SectionGateVerdict.NEEDS_ENHANCEMENT,
+        SectionGateVerdict.FAIL,
+    }
+)
+ENHANCEABLE_SECTION_VERDICTS = frozenset(
+    {
+        SectionGateVerdict.FAIL,
+        SectionGateVerdict.NEEDS_ENHANCEMENT,
+    }
+)
+
+
+def derive_section_gate_state(
+    *,
+    was_evaluated: bool,
+    blocking_failures: int,
+    advisory_failures: int,
+) -> tuple[SectionGateVerdict, SectionRecommendationAction]:
+    """Derive canonical section verdict and recommendation action deterministically."""
+
+    if not was_evaluated:
+        return SectionGateVerdict.UNAVAILABLE, SectionRecommendationAction.UNAVAILABLE
+    if blocking_failures > 0:
+        return SectionGateVerdict.FAIL, SectionRecommendationAction.REWRITE
+    if advisory_failures > 0:
+        return SectionGateVerdict.NEEDS_ENHANCEMENT, SectionRecommendationAction.ENHANCE
+    return SectionGateVerdict.PASS, SectionRecommendationAction.PASS
+
+
+def derive_profile_gate_verdict(
+    *,
+    evaluated_sections: int,
+    total_blocking_failures: int,
+    failed_sections: int,
+    consistency_failed: bool,
+    total_advisory_failures: int,
+    enhance_sections: int,
+    unavailable_sections: int,
+) -> SectionGateVerdict:
+    """Derive canonical profile-level gate verdict from aggregated section & consistency counts."""
+
+    if evaluated_sections == 0:
+        return SectionGateVerdict.UNAVAILABLE
+    if total_blocking_failures > 0 or failed_sections > 0 or consistency_failed:
+        return SectionGateVerdict.FAIL
+    if total_advisory_failures > 0 or enhance_sections > 0 or unavailable_sections > 0:
+        return SectionGateVerdict.NEEDS_ENHANCEMENT
+    return SectionGateVerdict.PASS
+
+
+def is_section_enhancement_candidate(validation: Mapping[str, Any]) -> bool:
+    """Return True when an evaluated section is eligible for monotonic enhancement."""
+
+    return (
+        validation.get("was_evaluated") is True
+        and validation.get("verdict") in ENHANCEABLE_SECTION_VERDICTS
+    )
+
+
+def should_accept_section_enhancement(
+    initial: Mapping[str, Any], revalidation: Mapping[str, Any]
+) -> bool:
+    """Accept an enhanced section iff blocking failures do not rise and passed checks increase."""
+
+    if initial.get("was_evaluated") is not True or revalidation.get("was_evaluated") is not True:
+        return False
+    old_blocking = initial.get("blocking_failures")
+    new_blocking = revalidation.get("blocking_failures")
+    old_passed = initial.get("checks_passed")
+    new_passed = revalidation.get("checks_passed")
+    if any(
+        isinstance(metric, bool) or not isinstance(metric, int)
+        for metric in (old_blocking, new_blocking, old_passed, new_passed)
+    ):
+        return False
+    assert isinstance(old_blocking, int)
+    assert isinstance(new_blocking, int)
+    assert isinstance(old_passed, int)
+    assert isinstance(new_passed, int)
+    return new_blocking <= old_blocking and new_passed > old_passed
+
+
+def apply_recommendation_integrity_gate(assessment: dict[str, Any]) -> dict[str, Any]:
+    """Downgrade a passing verdict when unverified recommendations are present."""
+
+    if assessment.get("unverified_recommendations"):
+        if assessment.get("verdict") == SectionGateVerdict.PASS:
+            assessment["verdict"] = SectionGateVerdict.NEEDS_ENHANCEMENT.value
+            assessment["needs_improvement"] = True
+        elif "needs_improvement" in assessment:
+            assessment["needs_improvement"] = True
+    return assessment
+
+
+def is_completed_gate_verdict(verdict: object) -> bool:
+    """Return True when a v2 verdict represents a completed evaluation rather than unavailable."""
+
+    return isinstance(verdict, str) and verdict in COMPLETED_GATE_VERDICTS
+
+
+def is_evaluation_assessment_complete(assessment: Mapping[str, Any]) -> bool:
+    """Return True when a v2 or retained v1 quality assessment represents a completed evaluation."""
+
+    summary = assessment.get("summary")
+    evaluated_sections: int | None = None
+    if isinstance(summary, Mapping):
+        raw_evaluated = summary.get("evaluated_sections")
+        if isinstance(raw_evaluated, int) and not isinstance(raw_evaluated, bool):
+            evaluated_sections = raw_evaluated
+    if evaluated_sections is None:
+        section_validations = assessment.get("section_validations")
+        if isinstance(section_validations, Mapping):
+            evaluated_sections = sum(
+                1
+                for validation in section_validations.values()
+                if isinstance(validation, Mapping) and validation.get("was_evaluated", True) is True
+            )
+
+    if assessment.get("evaluation_schema_version") == EVALUATION_SCHEMA_VERSION:
+        return (
+            is_completed_gate_verdict(assessment.get("verdict"))
+            and isinstance(evaluated_sections, int)
+            and evaluated_sections > 0
+        )
+
+    overall_score = assessment.get("overall_score")
+    if not isinstance(overall_score, (int, float)) or isinstance(overall_score, bool):
+        return False
+    if evaluated_sections is not None:
+        return evaluated_sections > 0
+    return True
+
+
+def _render_section_evaluation_prompt(
+    section_name: str,
+    content: Mapping[str, Any],
+    criteria: SectionCriteria,
+    *,
+    current_date: str,
+    serialized_source_context: str,
+) -> str:
+    """Render the binary evaluation prompt reusing pre-serialized profile source context."""
+
+    if not current_date.strip():
+        raise ValueError("Evaluation prompts require the host-owned current UTC date")
+
+    criteria_lines = "\n".join(
+        f"- {spec.check_id} [{spec.severity.upper()}] ({spec.label}): {spec.question}"
+        for spec in criteria.criteria
+    )
+    return SECTION_EVALUATION_PROMPT.format(
+        section_name=section_name,
+        content=json.dumps(content, indent=2),
+        required_fields="\n- ".join(criteria.required_fields),
+        criteria_lines=criteria_lines,
+        source_context=serialized_source_context,
+        current_date=current_date,
+    )
 
 
 def _is_populated(value: Any) -> bool:
@@ -101,22 +299,7 @@ def _find_placeholder_locations(value: Any, prefix: str = "") -> list[str]:
 def is_monotonic_improvement(previous: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
     """Accept an enhanced section iff blocking failures do not rise and passed checks increase."""
 
-    if previous.get("was_evaluated") is not True or candidate.get("was_evaluated") is not True:
-        return False
-    old_blocking = previous.get("blocking_failures")
-    new_blocking = candidate.get("blocking_failures")
-    old_passed = previous.get("checks_passed")
-    new_passed = candidate.get("checks_passed")
-    if any(
-        isinstance(metric, bool) or not isinstance(metric, int)
-        for metric in (old_blocking, new_blocking, old_passed, new_passed)
-    ):
-        return False
-    assert isinstance(old_blocking, int)
-    assert isinstance(new_blocking, int)
-    assert isinstance(old_passed, int)
-    assert isinstance(new_passed, int)
-    return new_blocking <= old_blocking and new_passed > old_passed
+    return should_accept_section_enhancement(previous, candidate)
 
 
 def claim_bound_sections_for_profile(profile: Mapping[str, Any]) -> frozenset[str]:
@@ -143,6 +326,7 @@ class SectionValidator(RetryingModelRequests):
         self.profile_claim_attribution: dict[str, Any] = {}
         self.profile_evidence_admissibility: dict[str, Any] = {}
         self.profile_evidence_text = ""
+        self._serialized_source_contexts: dict[bool, str] | None = None
         self._state_lock = Lock()
 
     def _extract_json_with_bracket_matching(self, text: str) -> Optional[dict]:
@@ -214,11 +398,9 @@ class SectionValidator(RetryingModelRequests):
         Returns:
             Parsed JSON dict or None if all fixes fail
         """
-        import re
-
         # Strategy 1: Fix trailing commas
         try:
-            fixed_json = re.sub(r",(\s*[}\]])", r"\1", json_text)
+            fixed_json = _TRAILING_COMMA_PATTERN.sub(r"\1", json_text)
             return json.loads(fixed_json)
         except json.JSONDecodeError:
             pass
@@ -267,7 +449,7 @@ class SectionValidator(RetryingModelRequests):
                             pass
 
                     # Extract new field
-                    field_match = re.match(r'\s*"([^"]+)"\s*:\s*(.*)', line)
+                    field_match = _JSON_FIELD_LINE_PATTERN.match(line)
                     if field_match:
                         current_field = field_match.group(1)
                         current_value = [field_match.group(2)]
@@ -312,18 +494,8 @@ class SectionValidator(RetryingModelRequests):
             pass
 
         # Strategy 2: Look for JSON code blocks with improved extraction
-        import re
-
-        # Find code blocks and extract JSON using proper bracket matching
-        code_block_patterns = [
-            r"```json\s*(.*?)\s*```",
-            r"```\s*(.*?)\s*```",
-            r"```json\s*(.*?)$",
-            r"```\s*(.*?)$",
-        ]
-
-        for pattern in code_block_patterns:
-            matches = re.findall(pattern, text, re.DOTALL)
+        for pattern in _JSON_CODE_BLOCK_PATTERNS:
+            matches = pattern.findall(text)
             for match in matches:
                 # Use bracket matching to extract complete JSON from the match
                 json_obj = self._extract_json_with_bracket_matching(match.strip())
@@ -447,6 +619,42 @@ class SectionValidator(RetryingModelRequests):
 
         return checks
 
+    def _build_serialized_source_context(self, *, include_claim_evidence: bool) -> str:
+        """Serialize shared profile source context once for reuse across section validations."""
+
+        source_context: dict[str, Any] = {
+            "sourceLedger": self.profile_source_context,
+            "deterministicEvidenceAdmissibility": self.profile_evidence_admissibility,
+        }
+        if include_claim_evidence:
+            source_context["claimAttribution"] = self.profile_claim_attribution
+            source_context["attestedEvidenceExcerpt"] = self.profile_evidence_text[
+                :MAX_EVALUATION_EVIDENCE_CHARS
+            ]
+        return json.dumps(source_context, indent=2)
+
+    def _prepare_serialized_source_contexts(self, section_names: Iterable[str]) -> dict[bool, str]:
+        """Pre-serialize only the source-context variants needed by the current validation pass."""
+
+        needed_variants = {name in CLAIM_EVIDENCE_SECTIONS for name in section_names}
+        return {
+            include_claim_evidence: self._build_serialized_source_context(
+                include_claim_evidence=include_claim_evidence
+            )
+            for include_claim_evidence in needed_variants
+        }
+
+    def _resolve_serialized_source_context(
+        self, section_name: str, serialized_source_context: str | None = None
+    ) -> str:
+        if serialized_source_context is not None:
+            return serialized_source_context
+        include_claim_evidence = section_name in CLAIM_EVIDENCE_SECTIONS
+        cached = self._serialized_source_contexts
+        if cached is not None and include_claim_evidence in cached:
+            return cached[include_claim_evidence]
+        return self._build_serialized_source_context(include_claim_evidence=include_claim_evidence)
+
     def validate_section(self, section_name: str, content: dict) -> dict:
         """
         Validate a specific section using deterministic step checks and binary LLM criteria.
@@ -457,28 +665,31 @@ class SectionValidator(RetryingModelRequests):
         Returns:
             Binary validation result with deterministic and judge checks
         """
+        return self.validate_section_with_context(section_name, content)
+
+    def validate_section_with_context(
+        self,
+        section_name: str,
+        content: dict,
+        *,
+        serialized_source_context: str | None = None,
+    ) -> dict:
+        """Validate a section, optionally reusing a pre-serialized profile source context."""
         criteria = SECTION_CRITERIA.get(section_name)
         if criteria is None:
             raise ValueError(f"No evaluation rubric is defined for {section_name!r}")
 
         deterministic_checks = self._run_deterministic_step_checks(section_name, content, criteria)
+        resolved_source_context = self._resolve_serialized_source_context(
+            section_name, serialized_source_context
+        )
 
-        source_context: dict[str, Any] = {
-            "sourceLedger": self.profile_source_context,
-            "deterministicEvidenceAdmissibility": self.profile_evidence_admissibility,
-        }
-        if section_name in CLAIM_EVIDENCE_SECTIONS:
-            source_context["claimAttribution"] = self.profile_claim_attribution
-            source_context["attestedEvidenceExcerpt"] = self.profile_evidence_text[
-                :MAX_EVALUATION_EVIDENCE_CHARS
-            ]
-
-        prompt = build_section_evaluation_prompt(
+        prompt = _render_section_evaluation_prompt(
             section_name,
             content,
             criteria,
             current_date=datetime.now(timezone.utc).date().isoformat(),
-            source_context=source_context,
+            serialized_source_context=resolved_source_context,
         )
 
         try:
@@ -532,7 +743,7 @@ class SectionValidator(RetryingModelRequests):
 
         results: dict[str, Any] = {
             "evaluation_schema_version": EVALUATION_SCHEMA_VERSION,
-            "verdict": "unavailable",
+            "verdict": SectionGateVerdict.UNAVAILABLE.value,
             "overall_score": None,
             "checks_passed": None,
             "checks_total": None,
@@ -551,67 +762,78 @@ class SectionValidator(RetryingModelRequests):
         total_sections = len(sections_to_validate)
         completed = 0
         max_validation_attempts = 3
+        self._serialized_source_contexts = self._prepare_serialized_source_contexts(
+            sections_to_validate
+        )
 
-        for section_name, section_content in sections_to_validate.items():
-            if progress_callback and total_sections > 0:
-                progress = 0.8 + (0.15 * completed / total_sections)
-                progress_callback(progress, f"Validating {section_name}...")
+        try:
+            for section_name, section_content in sections_to_validate.items():
+                if progress_callback and total_sections > 0:
+                    progress = 0.8 + (0.15 * completed / total_sections)
+                    progress_callback(progress, f"Validating {section_name}...")
 
-            validation = self.validate_section(section_name, section_content)
-            results["section_validations"][section_name] = validation
-            results["validation_attempts"][section_name] = 1
-            completed += 1
+                validation = self.validate_section(section_name, section_content)
+                results["section_validations"][section_name] = validation
+                results["validation_attempts"][section_name] = 1
+                completed += 1
 
-        if tool_name:
-            claim_bound_sections = claim_bound_sections_for_profile(profile)
-            sections_needing_improvement = [
-                section_name
-                for section_name, validation in results["section_validations"].items()
-                if validation.get("was_evaluated") is True
-                and validation.get("verdict") in {"fail", "needs_enhancement"}
-                and section_name not in claim_bound_sections
-            ]
+            if tool_name:
+                claim_bound_sections = claim_bound_sections_for_profile(profile)
+                sections_needing_improvement = [
+                    section_name
+                    for section_name, validation in results["section_validations"].items()
+                    if is_section_enhancement_candidate(validation)
+                    and section_name not in claim_bound_sections
+                ]
 
-            for attempt in range(2, max_validation_attempts + 1):
-                if not sections_needing_improvement:
-                    break
+                for attempt in range(2, max_validation_attempts + 1):
+                    if not sections_needing_improvement:
+                        break
 
-                finished_sections = []
+                    finished_sections = []
 
-                for i, section_name in enumerate(sections_needing_improvement):
-                    if progress_callback:
-                        progress_callback(0.85, f"Enhancing {section_name} (attempt {attempt})...")
+                    for i, section_name in enumerate(sections_needing_improvement):
+                        if progress_callback:
+                            progress_callback(
+                                0.85, f"Enhancing {section_name} (attempt {attempt})..."
+                            )
 
-                    try:
-                        if i > 0:
-                            time.sleep(2)
+                        try:
+                            if i > 0:
+                                time.sleep(2)
 
-                        enhanced_content = self._enhance_section_with_web_search(
-                            section_name, profile[section_name], tool_name
-                        )
+                            enhanced_content = self._enhance_section_with_web_search(
+                                section_name, profile[section_name], tool_name
+                            )
 
-                        if enhanced_content and enhanced_content != profile[section_name]:
-                            old_validation = results["section_validations"][section_name]
-                            new_validation = self.validate_section(section_name, enhanced_content)
-                            if is_monotonic_improvement(old_validation, new_validation):
-                                profile[section_name] = enhanced_content
-                                new_validation["enhanced"] = True
-                                results["section_validations"][section_name] = new_validation
-                                results["validation_attempts"][section_name] = attempt
-                                if new_validation.get("verdict") == "pass":
+                            if enhanced_content and enhanced_content != profile[section_name]:
+                                old_validation = results["section_validations"][section_name]
+                                new_validation = self.validate_section(
+                                    section_name, enhanced_content
+                                )
+                                if should_accept_section_enhancement(
+                                    old_validation, new_validation
+                                ):
+                                    profile[section_name] = enhanced_content
+                                    new_validation["enhanced"] = True
+                                    results["section_validations"][section_name] = new_validation
+                                    results["validation_attempts"][section_name] = attempt
+                                    if new_validation.get("verdict") == SectionGateVerdict.PASS:
+                                        finished_sections.append(section_name)
+                                else:
                                     finished_sections.append(section_name)
                             else:
                                 finished_sections.append(section_name)
-                        else:
+
+                        except Exception as e:
+                            logger.warning("Enhancement failed for %s: %s", section_name, e)
                             finished_sections.append(section_name)
 
-                    except Exception as e:
-                        logger.warning("Enhancement failed for %s: %s", section_name, e)
-                        finished_sections.append(section_name)
-
-                sections_needing_improvement = [
-                    s for s in sections_needing_improvement if s not in finished_sections
-                ]
+                    sections_needing_improvement = [
+                        s for s in sections_needing_improvement if s not in finished_sections
+                    ]
+        finally:
+            self._serialized_source_contexts = None
 
         if progress_callback:
             progress_callback(0.95, "Checking consistency...")
@@ -710,31 +932,30 @@ class SectionValidator(RetryingModelRequests):
         )
         total_advisory_failures = section_advisory_failures
 
-        if evaluated_sections == 0:
-            verdict = "unavailable"
-            top_checks_passed: int | None = None
-            top_checks_total: int | None = None
-        elif total_blocking_failures > 0 or failed_sections > 0 or consistency_failed:
-            verdict = "fail"
-            top_checks_passed = total_checks_passed
-            top_checks_total = total_checks_total
-        elif total_advisory_failures > 0 or enhance_sections > 0 or unavailable_sections > 0:
-            verdict = "needs_enhancement"
-            top_checks_passed = total_checks_passed
-            top_checks_total = total_checks_total
-        else:
-            verdict = "pass"
-            top_checks_passed = total_checks_passed
-            top_checks_total = total_checks_total
+        verdict = derive_profile_gate_verdict(
+            evaluated_sections=evaluated_sections,
+            total_blocking_failures=total_blocking_failures,
+            failed_sections=failed_sections,
+            consistency_failed=consistency_failed,
+            total_advisory_failures=total_advisory_failures,
+            enhance_sections=enhance_sections,
+            unavailable_sections=unavailable_sections,
+        )
+        top_checks_passed: int | None = (
+            None if verdict is SectionGateVerdict.UNAVAILABLE else total_checks_passed
+        )
+        top_checks_total: int | None = (
+            None if verdict is SectionGateVerdict.UNAVAILABLE else total_checks_total
+        )
 
         results["evaluation_schema_version"] = EVALUATION_SCHEMA_VERSION
-        results["verdict"] = verdict
+        results["verdict"] = verdict.value
         results["overall_score"] = None
         results["checks_passed"] = top_checks_passed
         results["checks_total"] = top_checks_total
         results["blocking_failures"] = total_blocking_failures
         results["advisory_failures"] = total_advisory_failures
-        results["needs_improvement"] = verdict in {"needs_enhancement", "fail", "unavailable"}
+        results["needs_improvement"] = verdict is not SectionGateVerdict.PASS
         results["critical_issues"] = self._find_critical_issues(
             section_validations,
             consistency=consistency,
@@ -804,7 +1025,11 @@ class SectionValidator(RetryingModelRequests):
 
         for section, validation in results.get("section_validations", {}).items():
             recommendation = validation.get("recommendation")
-            if recommendation not in {"ENHANCE", "RETRY"}:
+            if recommendation not in {
+                SectionRecommendationAction.ENHANCE,
+                SectionRecommendationAction.REWRITE,
+                "RETRY",
+            }:
                 continue
             suggestions = validation.get("improvement_suggestions") or []
             if suggestions:
@@ -901,12 +1126,17 @@ class SectionValidator(RetryingModelRequests):
     @staticmethod
     def _create_error_validation(section_name: str, is_critical: bool) -> dict:
         """Create unavailable validation result when the judge cannot evaluate a section."""
+        verdict, recommendation = derive_section_gate_state(
+            was_evaluated=False,
+            blocking_failures=0,
+            advisory_failures=0,
+        )
         return {
             "section": section_name,
             "is_critical": is_critical,
             "was_evaluated": False,
-            "verdict": "unavailable",
-            "recommendation": "UNAVAILABLE",
+            "verdict": verdict.value,
+            "recommendation": recommendation.value,
             "checks_passed": 0,
             "checks_total": 0,
             "blocking_failures": 0,
@@ -1346,17 +1576,9 @@ END ATTESTED EVIDENCE"""
 
         # Fallback: try to extract date from snippet or title
         text = f"{result.get('title', '')} {result.get('snippet', '')}"
-        import re
 
-        date_patterns = [
-            r"\b(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b",  # YYYY-MM-DD or YYYY/MM/DD
-            r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{4})\b",  # MM-DD-YYYY or MM/DD/YYYY
-            r"\b(\w+ \d{1,2}, \d{4})\b",  # Month DD, YYYY
-            r"\b(\d{4})\b",  # Just year
-        ]
-
-        for pattern in date_patterns:
-            match = re.search(pattern, text)
+        for pattern in _DATE_PATTERNS:
+            match = pattern.search(text)
             if match:
                 try:
                     from dateutil import parser
@@ -1382,9 +1604,7 @@ END ATTESTED EVIDENCE"""
             return parsed_date.strftime("%Y-%m-%d")
         except:
             # If parsing fails, return the original string or try to extract year
-            import re
-
-            year_match = re.search(r"\b(20\d{2})\b", page_age)
+            year_match = _YEAR_PATTERN.search(page_age)
             if year_match:
                 return year_match.group(1) + "-01-01"  # Default to January 1st
             return page_age

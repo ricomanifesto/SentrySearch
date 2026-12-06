@@ -10,9 +10,11 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from src.core.section_validator import (
+    SectionGateVerdict,
     SectionValidator,
     claim_bound_sections_for_profile,
-    is_monotonic_improvement,
+    is_section_enhancement_candidate,
+    should_accept_section_enhancement,
 )
 from src.core.threat_profile_schema import EVIDENCE_ENHANCEMENT_MODELS
 from src.core.validation_criteria import (
@@ -79,7 +81,7 @@ class ParallelSectionValidator(SectionValidator):
         self.profile_evidence_text = evidence_text or ""
         results: dict[str, Any] = {
             "evaluation_schema_version": EVALUATION_SCHEMA_VERSION,
-            "verdict": "unavailable",
+            "verdict": SectionGateVerdict.UNAVAILABLE.value,
             "overall_score": None,
             "checks_passed": None,
             "checks_total": None,
@@ -99,37 +101,43 @@ class ParallelSectionValidator(SectionValidator):
         if progress_callback:
             progress_callback(0.8, "Validating profile sections...")
 
-        validation_started_at = time.perf_counter()
-        results["section_validations"] = self._validate_sections_parallel(
-            sections_to_validate, progress_callback
+        self._serialized_source_contexts = self._prepare_serialized_source_contexts(
+            sections_to_validate
         )
-        validation_duration = time.perf_counter() - validation_started_at
-        results["validation_attempts"] = {
-            section_name: 1 for section_name in results["section_validations"]
-        }
-
-        enhancements: dict[str, SectionEnhancement] = {}
-        enhancement_duration = 0.0
-        if tool_name:
-            enhancement_started_at = time.perf_counter()
-            enhancements = self._enhance_sections_parallel(
-                results,
-                profile,
-                tool_name,
-                progress_callback,
-                evidence_text=evidence_text,
+        try:
+            validation_started_at = time.perf_counter()
+            results["section_validations"] = self._validate_sections_parallel(
+                sections_to_validate, progress_callback
             )
-            enhancement_duration = time.perf_counter() - enhancement_started_at
+            validation_duration = time.perf_counter() - validation_started_at
+            results["validation_attempts"] = {
+                section_name: 1 for section_name in results["section_validations"]
+            }
 
-            # Workers only propose changes. Apply them on the caller thread in
-            # profile order so readers never observe a partially updated profile.
-            for section_name in sections_to_validate:
-                enhancement = enhancements.get(section_name)
-                if enhancement is None:
-                    continue
-                profile[section_name] = enhancement.content
-                results["section_validations"][section_name] = enhancement.validation
-                results["validation_attempts"][section_name] = 2
+            enhancements: dict[str, SectionEnhancement] = {}
+            enhancement_duration = 0.0
+            if tool_name:
+                enhancement_started_at = time.perf_counter()
+                enhancements = self._enhance_sections_parallel(
+                    results,
+                    profile,
+                    tool_name,
+                    progress_callback,
+                    evidence_text=evidence_text,
+                )
+                enhancement_duration = time.perf_counter() - enhancement_started_at
+
+                # Workers only propose changes. Apply them on the caller thread in
+                # profile order so readers never observe a partially updated profile.
+                for section_name in sections_to_validate:
+                    enhancement = enhancements.get(section_name)
+                    if enhancement is None:
+                        continue
+                    profile[section_name] = enhancement.content
+                    results["section_validations"][section_name] = enhancement.validation
+                    results["validation_attempts"][section_name] = 2
+        finally:
+            self._serialized_source_contexts = None
 
         if progress_callback:
             progress_callback(0.95, "Checking cross-section consistency...")
@@ -205,8 +213,7 @@ class ParallelSectionValidator(SectionValidator):
             validation_results["section_validations"].items()
         ):
             if (
-                validation.get("was_evaluated") is True
-                and validation.get("verdict") in {"fail", "needs_enhancement"}
+                is_section_enhancement_candidate(validation)
                 and (not evidence_text or section_name in EVIDENCE_ENHANCEMENT_MODELS)
                 and section_name not in claim_bound_sections
             ):
@@ -227,11 +234,13 @@ class ParallelSectionValidator(SectionValidator):
                 f"Enhancing {len(sections_to_enhance)} sections with failed criteria...",
             )
 
-        profile_snapshot = deepcopy(profile)
+        section_snapshots = {
+            section_name: deepcopy(profile[section_name]) for section_name in sections_to_enhance
+        }
 
         def enhance_section(section_name: str) -> tuple[str, SectionEnhancement | None]:
             try:
-                original_content = profile_snapshot[section_name]
+                original_content = section_snapshots[section_name]
                 if evidence_text:
                     enhanced_content = self._enhance_section_from_attested_evidence(
                         section_name,
@@ -248,7 +257,7 @@ class ParallelSectionValidator(SectionValidator):
 
                 validation = self.validate_section(section_name, enhanced_content)
                 previous_validation = validation_results["section_validations"][section_name]
-                if not is_monotonic_improvement(previous_validation, validation):
+                if not should_accept_section_enhancement(previous_validation, validation):
                     return section_name, None
                 validation["enhanced"] = True
                 return section_name, SectionEnhancement(

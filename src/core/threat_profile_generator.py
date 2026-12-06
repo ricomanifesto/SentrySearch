@@ -4,6 +4,8 @@ import os
 import errno
 import json
 import logging
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 import re
 from copy import deepcopy
@@ -26,6 +28,7 @@ from datetime import datetime
 import time
 from pydantic import ValidationError
 from src.core.parallel_section_validator import ParallelSectionValidator
+from src.core.section_validator import apply_recommendation_integrity_gate
 from src.core.generation_run import GenerationRun
 from src.core.trace_exporter import get_trace_exporter, project_trace
 from src.core.performance_metrics import PerformanceTracker, project_metrics
@@ -80,8 +83,190 @@ RESEARCH_FOCUSES = (
 UNKNOWN_CLAIM_SOURCE_ERROR = "Threat profile claim attribution references an unknown source ID"
 INVALID_CLAIM_SELECTOR_ERROR = "Current claim attribution selector is invalid"
 INCONSISTENT_CLAIM_ATTRIBUTION_ERROR = "Report claim attribution is inconsistent"
+LEGACY_PARALLEL_ATTRIBUTION_ERROR = "Generated report used the retained parallel evidence shape"
+RETRYABLE_CLAIM_LEDGER_ERRORS = frozenset(
+    {
+        UNKNOWN_CLAIM_SOURCE_ERROR,
+        INVALID_CLAIM_SELECTOR_ERROR,
+        INCONSISTENT_CLAIM_ATTRIBUTION_ERROR,
+    }
+)
 SYNTHESIS_CORRECTION_ATTEMPTS = 1
 SYNTHESIS_RETRY_POLICY = RetryPolicy(max_attempts=1)
+
+
+class SynthesisGatePhase(StrEnum):
+    """Explicit lifecycle phases for structured synthesis and evidence-gate repair."""
+
+    AWAITING_SYNTHESIS = "awaiting_synthesis"
+    RETRYING_SCHEMA_CORRECTION = "retrying_schema_correction"
+    RETRYING_CLAIM_LEDGER = "retrying_claim_ledger"
+    REPAIRING_EMBEDDED_EVIDENCE = "repairing_embedded_evidence"
+    VALIDATED = "validated"
+    EXHAUSTED = "exhausted"
+
+
+class SynthesisFailureKind(StrEnum):
+    """Typed failure classifications produced by synthesis and evidence gating."""
+
+    SCHEMA_VALIDATION_FAILED = "schema_validation_failed"
+    LEGACY_PARALLEL_ATTRIBUTION = "legacy_parallel_attribution"
+    EMBEDDED_EVIDENCE_INCOMPLETE = "embedded_evidence_incomplete"
+    EVIDENCE_INADMISSIBLE = "evidence_inadmissible"
+    CLAIM_LEDGER_MISMATCH = "claim_ledger_mismatch"
+    UNRECOVERABLE_ATTESTATION = "unrecoverable_attestation"
+
+
+class SynthesisRepairAction(StrEnum):
+    """Deterministic action prescribed by a synthesis-gate transition."""
+
+    RETRY_FULL_SCHEMA_CORRECTION = "retry_full_schema_correction"
+    REPAIR_EMBEDDED_EVIDENCE = "repair_embedded_evidence"
+    RETRY_CLAIM_LEDGER_CORRECTION = "retry_claim_ledger_correction"
+    TERMINATE = "terminate"
+
+
+@dataclass(frozen=True, slots=True)
+class SynthesisGateState:
+    """Immutable state snapshot of the synthesis & evidence-gate repair machine."""
+
+    phase: SynthesisGatePhase = SynthesisGatePhase.AWAITING_SYNTHESIS
+    attempt: int = 0
+    max_correction_attempts: int = SYNTHESIS_CORRECTION_ATTEMPTS
+    last_failure: SynthesisFailureKind | None = None
+    embedded_repair_used: bool = False
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.phase in {SynthesisGatePhase.VALIDATED, SynthesisGatePhase.EXHAUSTED}
+
+    @property
+    def can_retry_full_synthesis(self) -> bool:
+        return self.attempt < self.max_correction_attempts
+
+
+@dataclass(frozen=True, slots=True)
+class SynthesisTransition:
+    """Result of advancing the synthesis gate state machine on one outcome."""
+
+    state: SynthesisGateState
+    failure_kind: SynthesisFailureKind | None
+    action: SynthesisRepairAction | None
+    progress_message: str | None = None
+
+
+def classify_synthesis_failure(
+    error: BaseException,
+    *,
+    is_parse_error: bool = False,
+    legacy_parallel_map: bool = False,
+) -> SynthesisFailureKind:
+    """Classify a synthesis or evidence-gate exception into a canonical failure kind."""
+
+    if is_parse_error:
+        return SynthesisFailureKind.SCHEMA_VALIDATION_FAILED
+    if legacy_parallel_map:
+        return SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION
+    if isinstance(error, EvidenceCoverageError):
+        if str(error) == LEGACY_PARALLEL_ATTRIBUTION_ERROR:
+            return SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION
+        return SynthesisFailureKind.EMBEDDED_EVIDENCE_INCOMPLETE
+    if isinstance(error, EvidenceAdmissibilityError):
+        return SynthesisFailureKind.EVIDENCE_INADMISSIBLE
+    if isinstance(error, ValueError) and str(error) in RETRYABLE_CLAIM_LEDGER_ERRORS:
+        return SynthesisFailureKind.CLAIM_LEDGER_MISMATCH
+    return SynthesisFailureKind.UNRECOVERABLE_ATTESTATION
+
+
+def advance_synthesis_attempt(
+    state: SynthesisGateState,
+    *,
+    failure: SynthesisFailureKind | None = None,
+) -> SynthesisTransition:
+    """Pure state transition for one synthesis attempt outcome."""
+
+    if state.is_terminal:
+        raise ValueError(f"Cannot advance synthesis gate from terminal phase {state.phase.value!r}")
+
+    if failure is None:
+        return SynthesisTransition(
+            state=replace(state, phase=SynthesisGatePhase.VALIDATED),
+            failure_kind=None,
+            action=None,
+            progress_message=None,
+        )
+
+    if failure is SynthesisFailureKind.SCHEMA_VALIDATION_FAILED:
+        if state.can_retry_full_synthesis:
+            return SynthesisTransition(
+                state=replace(
+                    state,
+                    phase=SynthesisGatePhase.RETRYING_SCHEMA_CORRECTION,
+                    attempt=state.attempt + 1,
+                    last_failure=failure,
+                ),
+                failure_kind=failure,
+                action=SynthesisRepairAction.RETRY_FULL_SCHEMA_CORRECTION,
+                progress_message="Repairing the structured report contract...",
+            )
+        return SynthesisTransition(
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
+            failure_kind=failure,
+            action=SynthesisRepairAction.TERMINATE,
+        )
+
+    if failure in {
+        SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION,
+        SynthesisFailureKind.EMBEDDED_EVIDENCE_INCOMPLETE,
+        SynthesisFailureKind.EVIDENCE_INADMISSIBLE,
+    }:
+        if not state.embedded_repair_used:
+            progress_message = (
+                "Removing inadmissible operational evidence..."
+                if failure is SynthesisFailureKind.EVIDENCE_INADMISSIBLE
+                else "Completing high-risk evidence identity..."
+            )
+            return SynthesisTransition(
+                state=replace(
+                    state,
+                    phase=SynthesisGatePhase.REPAIRING_EMBEDDED_EVIDENCE,
+                    last_failure=failure,
+                    embedded_repair_used=True,
+                ),
+                failure_kind=failure,
+                action=SynthesisRepairAction.REPAIR_EMBEDDED_EVIDENCE,
+                progress_message=progress_message,
+            )
+        return SynthesisTransition(
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
+            failure_kind=failure,
+            action=SynthesisRepairAction.TERMINATE,
+        )
+
+    if failure is SynthesisFailureKind.CLAIM_LEDGER_MISMATCH:
+        if state.can_retry_full_synthesis:
+            return SynthesisTransition(
+                state=replace(
+                    state,
+                    phase=SynthesisGatePhase.RETRYING_CLAIM_LEDGER,
+                    attempt=state.attempt + 1,
+                    last_failure=failure,
+                ),
+                failure_kind=failure,
+                action=SynthesisRepairAction.RETRY_CLAIM_LEDGER_CORRECTION,
+                progress_message="Reconciling claim evidence with the source ledger...",
+            )
+        return SynthesisTransition(
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
+            failure_kind=failure,
+            action=SynthesisRepairAction.TERMINATE,
+        )
+
+    return SynthesisTransition(
+        state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
+        failure_kind=failure,
+        action=SynthesisRepairAction.TERMINATE,
+    )
 
 
 def _operational_synthesis_sources(
@@ -543,6 +728,19 @@ class ThreatProfileGenerator(RetryingModelRequests):
         else:
             self.trace_exporter = None
 
+    def close(self) -> None:
+        """Close the underlying model client when it supports explicit teardown."""
+
+        close_client = getattr(getattr(self, "client", None), "close", None)
+        if callable(close_client):
+            close_client()
+
+    def __enter__(self) -> "ThreatProfileGenerator":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
     def _begin_call_log(self) -> list[ModelCall]:
         """Give this run its own call log on the shared client."""
 
@@ -718,6 +916,235 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             usage=SimpleNamespace(**usage_totals),
         )
 
+    def _synthesize_validated_profile(
+        self,
+        *,
+        tool_name: str,
+        prompt: str,
+        source_catalog: str,
+        research_response: SimpleNamespace,
+        research_sources: list[dict[str, Any]],
+        source_observations: list[dict[str, Any]],
+        emit_progress: Callable[[float, GenerationStage, str], None],
+    ) -> tuple[SimpleNamespace, dict[str, Any], list[SimpleNamespace]]:
+        """Drive structured synthesis and bounded evidence-gate repair via explicit transitions."""
+
+        state = SynthesisGateState()
+        synthesis_responses: list[SimpleNamespace] = []
+        response: SimpleNamespace | None = None
+        json_data: dict[str, Any] | None = None
+        cached_prompt_block: dict[str, Any] = {
+            "type": "text",
+            "text": prompt,
+            "cache_control": {"type": "ephemeral"},
+        }
+        request_content: list[dict[str, Any]] = [cached_prompt_block]
+        synthesis_session_id = f"sentrysearch-synthesis-{uuid4().hex}"
+
+        while not state.is_terminal:
+            response = self._request_model(
+                # The client already owns the deterministic primary/fallback
+                # sequence. Repeating that entire sequence here multiplied one
+                # synthesis into a reader-visible 20+ minute wait. Only a parsed
+                # profile that fails the evidence contract earns the explicit
+                # correction attempt below.
+                retry_policy=SYNTHESIS_RETRY_POLICY,
+                **synthesis_request_options(),
+                # The full profile is returned as a single JSON object. Gemini 2.5
+                # Flash supports a bounded 65,536-token output, which leaves room
+                # for reasoning plus evidence-dense JSON without unbounded retries.
+                max_tokens=MAX_COMPLETION_TOKENS,
+                temperature=0.3,
+                # Gemini rejects very large or deeply nested response schemas.
+                # JSON mode keeps provider-side syntax enforcement while the
+                # complete Pydantic, evidence, and persist gates stay local.
+                strict_response_schema=False,
+                # Gemini can reuse the unchanged dossier prefix during the one
+                # bounded evidence-correction pass. A stable session also keeps
+                # that pass on the provider route that succeeded.
+                session_id=synthesis_session_id,
+                system=TARGET_DATA_BOUNDARY,
+                messages=[{"role": "user", "content": request_content}],
+                response_format=ThreatProfile,
+            )
+            response.web_search_sources = research_sources
+            response.tool_events = list(getattr(research_response, "tool_events", None) or [])
+            response.research_response_id = str(getattr(research_response, "response_id", "") or "")
+            synthesis_responses.append(response)
+
+            emit_progress(
+                0.75,
+                GenerationStage.VALIDATING,
+                "Validating structured response...",
+            )
+            try:
+                json_data = parse_threat_profile_response(response)
+            except (ValidationError, ValueError, TypeError) as error:
+                failure_kind = classify_synthesis_failure(error, is_parse_error=True)
+                transition = advance_synthesis_attempt(state, failure=failure_kind)
+                state = transition.state
+                if transition.action is SynthesisRepairAction.TERMINATE:
+                    logger.error(
+                        "Structured synthesis failed final local profile validation: %s",
+                        _profile_output_issue_text(error),
+                    )
+                    raise ProfileOutputError("Structured profile output was invalid") from error
+                logger.warning(
+                    "Structured synthesis failed local profile validation; "
+                    "requesting one bounded correction: %s",
+                    _profile_output_issue_text(error),
+                )
+                emit_progress(
+                    0.76,
+                    GenerationStage.VALIDATING,
+                    transition.progress_message or "Repairing the structured report contract...",
+                )
+                request_content = [
+                    cached_prompt_block,
+                    {
+                        "type": "text",
+                        "text": f"\n\n{_profile_output_correction_prompt(error)}",
+                    },
+                ]
+                continue
+
+            unvalidated_json_data = deepcopy(json_data)
+            try:
+                if isinstance(json_data.get("claimAttribution"), dict):
+                    assessment = {
+                        "schemaVersion": "1",
+                        "status": "unassessed",
+                        "sourceObservations": source_observations,
+                        "indicatorObservations": [],
+                        "blockingFindings": [
+                            "New generation emitted a parallel claim-attribution map instead of embedded evidence items."
+                        ],
+                        "summary": {
+                            "safetyFindings": 0,
+                            "coverageFindings": 1,
+                        },
+                    }
+                    raise EvidenceCoverageError(
+                        LEGACY_PARALLEL_ATTRIBUTION_ERROR,
+                        findings=assessment["blockingFindings"],
+                        assessment=assessment,
+                    )
+                _materialize_and_validate_evidence(json_data, response.web_search_sources)
+            except (EvidenceAdmissibilityError, EvidenceCoverageError) as error:
+                legacy_parallel = str(error) == LEGACY_PARALLEL_ATTRIBUTION_ERROR
+                failure_kind = classify_synthesis_failure(
+                    error, legacy_parallel_map=legacy_parallel
+                )
+                transition = advance_synthesis_attempt(state, failure=failure_kind)
+                state = transition.state
+                if transition.action is not SynthesisRepairAction.REPAIR_EMBEDDED_EVIDENCE:
+                    raise
+                coverage_failure = failure_kind is not SynthesisFailureKind.EVIDENCE_INADMISSIBLE
+                logger.warning(
+                    "Structured synthesis failed the %s evidence gate; "
+                    "requesting one bounded evidence-only correction",
+                    "coverage" if coverage_failure else "operational safety",
+                )
+                emit_progress(
+                    0.76,
+                    GenerationStage.VALIDATING,
+                    transition.progress_message
+                    or (
+                        "Completing high-risk evidence identity..."
+                        if coverage_failure
+                        else "Removing inadmissible operational evidence..."
+                    ),
+                )
+                correction_response = self._request_model(
+                    retry_policy=SYNTHESIS_RETRY_POLICY,
+                    **synthesis_request_options(),
+                    max_tokens=8_192,
+                    temperature=0,
+                    # This is constrained evidence extraction, not open-ended
+                    # analysis. Gemini otherwise consumes the correction budget
+                    # on thinking tokens before emitting the four required items.
+                    reasoning={"max_tokens": 0},
+                    # Let the domain parser repair JSON syntax before applying
+                    # the same strict Pydantic and evidence checks. Gemini can
+                    # return repairable JSON text even when the provider-side
+                    # schema mode marks the completion invalid.
+                    strict_response_schema=False,
+                    session_id=synthesis_session_id,
+                    system=TARGET_DATA_BOUNDARY,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": _embedded_evidence_correction_request(
+                                        tool_name,
+                                        source_catalog,
+                                        error,
+                                    ),
+                                    "cache_control": {"type": "ephemeral"},
+                                }
+                            ],
+                        }
+                    ],
+                    response_format=EmbeddedEvidenceCorrection,
+                )
+                synthesis_responses.append(correction_response)
+                try:
+                    correction = parse_embedded_evidence_correction(correction_response)
+                except (ValidationError, ValueError, TypeError) as correction_error:
+                    logger.warning(
+                        "Structured evidence correction failed local validation: %s",
+                        _profile_output_issue_text(correction_error),
+                    )
+                    raise ProfileOutputError(
+                        "Structured evidence correction was invalid"
+                    ) from correction_error
+                repaired_json_data = deepcopy(unvalidated_json_data)
+                repaired_json_data.pop("claimAttribution", None)
+                _apply_embedded_evidence_correction(repaired_json_data, correction)
+                try:
+                    _materialize_and_validate_evidence(
+                        repaired_json_data,
+                        response.web_search_sources,
+                    )
+                except ValueError as correction_error:
+                    raise EvidenceAttestationError(
+                        "Corrected profile evidence attestation failed"
+                    ) from correction_error
+                json_data = repaired_json_data
+                state = advance_synthesis_attempt(state, failure=None).state
+            except ValueError as error:
+                failure_kind = classify_synthesis_failure(error)
+                transition = advance_synthesis_attempt(state, failure=failure_kind)
+                state = transition.state
+                if transition.action is not SynthesisRepairAction.RETRY_CLAIM_LEDGER_CORRECTION:
+                    raise EvidenceAttestationError("Profile evidence attestation failed") from error
+                logger.warning(
+                    "Structured synthesis produced an invalid claim map; requesting one "
+                    "bounded correction"
+                )
+                emit_progress(
+                    0.76,
+                    GenerationStage.VALIDATING,
+                    transition.progress_message
+                    or "Reconciling claim evidence with the source ledger...",
+                )
+                request_content = [
+                    cached_prompt_block,
+                    {
+                        "type": "text",
+                        "text": f"\n\n{_claim_attribution_correction_prompt()}",
+                    },
+                ]
+                continue
+            else:
+                state = advance_synthesis_attempt(state, failure=None).state
+
+        if response is None or json_data is None:  # pragma: no cover - loop invariant
+            raise ProfileOutputError("Structured profile output was unavailable")
+        return response, json_data, synthesis_responses
+
     def get_threat_intelligence(
         self,
         tool_name: str,
@@ -877,208 +1304,15 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             emit_progress(0.7, GenerationStage.SYNTHESIZING, "Synthesizing report narrative...")
 
-            synthesis_responses: list[SimpleNamespace] = []
-            response: SimpleNamespace | None = None
-            json_data: dict[str, Any] | None = None
-            cached_prompt_block = {
-                "type": "text",
-                "text": prompt,
-                "cache_control": {"type": "ephemeral"},
-            }
-            request_content = [cached_prompt_block]
-            synthesis_session_id = f"sentrysearch-synthesis-{uuid4().hex}"
-            for attempt in range(SYNTHESIS_CORRECTION_ATTEMPTS + 1):
-                response = self._request_model(
-                    # The client already owns the deterministic primary/fallback
-                    # sequence. Repeating that entire sequence here multiplied one
-                    # synthesis into a reader-visible 20+ minute wait. Only a parsed
-                    # profile that fails the evidence contract earns the explicit
-                    # correction attempt below.
-                    retry_policy=SYNTHESIS_RETRY_POLICY,
-                    **synthesis_request_options(),
-                    # The full profile is returned as a single JSON object. Gemini 2.5
-                    # Flash supports a bounded 65,536-token output, which leaves room
-                    # for reasoning plus evidence-dense JSON without unbounded retries.
-                    max_tokens=MAX_COMPLETION_TOKENS,
-                    temperature=0.3,
-                    # Gemini rejects very large or deeply nested response schemas.
-                    # JSON mode keeps provider-side syntax enforcement while the
-                    # complete Pydantic, evidence, and persist gates stay local.
-                    strict_response_schema=False,
-                    # Gemini can reuse the unchanged dossier prefix during the one
-                    # bounded evidence-correction pass. A stable session also keeps
-                    # that pass on the provider route that succeeded.
-                    session_id=synthesis_session_id,
-                    system=TARGET_DATA_BOUNDARY,
-                    messages=[{"role": "user", "content": request_content}],
-                    response_format=ThreatProfile,
-                )
-                response.web_search_sources = research_sources
-                response.tool_events = list(getattr(research_response, "tool_events", None) or [])
-                response.research_response_id = str(
-                    getattr(research_response, "response_id", "") or ""
-                )
-                synthesis_responses.append(response)
-
-                emit_progress(
-                    0.75,
-                    GenerationStage.VALIDATING,
-                    "Validating structured response...",
-                )
-                try:
-                    json_data = parse_threat_profile_response(response)
-                except (ValidationError, ValueError, TypeError) as error:
-                    if attempt >= SYNTHESIS_CORRECTION_ATTEMPTS:
-                        logger.error(
-                            "Structured synthesis failed final local profile validation: %s",
-                            _profile_output_issue_text(error),
-                        )
-                        raise ProfileOutputError("Structured profile output was invalid") from error
-                    logger.warning(
-                        "Structured synthesis failed local profile validation; "
-                        "requesting one bounded correction: %s",
-                        _profile_output_issue_text(error),
-                    )
-                    emit_progress(
-                        0.76,
-                        GenerationStage.VALIDATING,
-                        "Repairing the structured report contract...",
-                    )
-                    request_content = [
-                        cached_prompt_block,
-                        {
-                            "type": "text",
-                            "text": f"\n\n{_profile_output_correction_prompt(error)}",
-                        },
-                    ]
-                    continue
-                unvalidated_json_data = deepcopy(json_data)
-                try:
-                    if isinstance(json_data.get("claimAttribution"), dict):
-                        assessment = {
-                            "schemaVersion": "1",
-                            "status": "unassessed",
-                            "sourceObservations": source_observations,
-                            "indicatorObservations": [],
-                            "blockingFindings": [
-                                "New generation emitted a parallel claim-attribution map instead of embedded evidence items."
-                            ],
-                            "summary": {
-                                "safetyFindings": 0,
-                                "coverageFindings": 1,
-                            },
-                        }
-                        raise EvidenceCoverageError(
-                            "Generated report used the retained parallel evidence shape",
-                            findings=assessment["blockingFindings"],
-                            assessment=assessment,
-                        )
-                    _materialize_and_validate_evidence(json_data, response.web_search_sources)
-                except (EvidenceAdmissibilityError, EvidenceCoverageError) as error:
-                    coverage_failure = isinstance(error, EvidenceCoverageError)
-                    logger.warning(
-                        "Structured synthesis failed the %s evidence gate; "
-                        "requesting one bounded evidence-only correction",
-                        "coverage" if coverage_failure else "operational safety",
-                    )
-                    emit_progress(
-                        0.76,
-                        GenerationStage.VALIDATING,
-                        (
-                            "Completing high-risk evidence identity..."
-                            if coverage_failure
-                            else "Removing inadmissible operational evidence..."
-                        ),
-                    )
-                    correction_response = self._request_model(
-                        retry_policy=SYNTHESIS_RETRY_POLICY,
-                        **synthesis_request_options(),
-                        max_tokens=8_192,
-                        temperature=0,
-                        # This is constrained evidence extraction, not open-ended
-                        # analysis. Gemini otherwise consumes the correction budget
-                        # on thinking tokens before emitting the four required items.
-                        reasoning={"max_tokens": 0},
-                        # Let the domain parser repair JSON syntax before applying
-                        # the same strict Pydantic and evidence checks. Gemini can
-                        # return repairable JSON text even when the provider-side
-                        # schema mode marks the completion invalid.
-                        strict_response_schema=False,
-                        session_id=synthesis_session_id,
-                        system=TARGET_DATA_BOUNDARY,
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "type": "text",
-                                        "text": _embedded_evidence_correction_request(
-                                            tool_name,
-                                            source_catalog,
-                                            error,
-                                        ),
-                                        "cache_control": {"type": "ephemeral"},
-                                    }
-                                ],
-                            }
-                        ],
-                        response_format=EmbeddedEvidenceCorrection,
-                    )
-                    synthesis_responses.append(correction_response)
-                    try:
-                        correction = parse_embedded_evidence_correction(correction_response)
-                    except (ValidationError, ValueError, TypeError) as correction_error:
-                        logger.warning(
-                            "Structured evidence correction failed local validation: %s",
-                            _profile_output_issue_text(correction_error),
-                        )
-                        raise ProfileOutputError(
-                            "Structured evidence correction was invalid"
-                        ) from correction_error
-                    repaired_json_data = deepcopy(unvalidated_json_data)
-                    repaired_json_data.pop("claimAttribution", None)
-                    _apply_embedded_evidence_correction(repaired_json_data, correction)
-                    try:
-                        _materialize_and_validate_evidence(
-                            repaired_json_data,
-                            response.web_search_sources,
-                        )
-                    except ValueError as correction_error:
-                        raise EvidenceAttestationError(
-                            "Corrected profile evidence attestation failed"
-                        ) from correction_error
-                    json_data = repaired_json_data
-                except ValueError as error:
-                    can_correct = attempt < SYNTHESIS_CORRECTION_ATTEMPTS and str(error) in {
-                        UNKNOWN_CLAIM_SOURCE_ERROR,
-                        INVALID_CLAIM_SELECTOR_ERROR,
-                        INCONSISTENT_CLAIM_ATTRIBUTION_ERROR,
-                    }
-                    if not can_correct:
-                        raise EvidenceAttestationError(
-                            "Profile evidence attestation failed"
-                        ) from error
-                    logger.warning(
-                        "Structured synthesis produced an invalid claim map; requesting one "
-                        "bounded correction"
-                    )
-                    emit_progress(
-                        0.76,
-                        GenerationStage.VALIDATING,
-                        "Reconciling claim evidence with the source ledger...",
-                    )
-                    request_content = [
-                        cached_prompt_block,
-                        {
-                            "type": "text",
-                            "text": f"\n\n{_claim_attribution_correction_prompt()}",
-                        },
-                    ]
-                    continue
-                break
-
-            if response is None or json_data is None:  # pragma: no cover - loop invariant
-                raise ProfileOutputError("Structured profile output was unavailable")
+            response, json_data, synthesis_responses = self._synthesize_validated_profile(
+                tool_name=tool_name,
+                prompt=prompt,
+                source_catalog=source_catalog,
+                research_response=research_response,
+                research_sources=research_sources,
+                source_observations=source_observations,
+                emit_progress=emit_progress,
+            )
 
             usage_fields = (
                 "input_tokens",
@@ -1148,6 +1382,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     response.web_search_sources,
                     json_data,
                 )
+                apply_recommendation_integrity_gate(validation_results)
                 # Evaluation may enhance non-claim-bound prose. Re-run the
                 # application-owned safety gate over that final reader-visible
                 # profile so post-gate model edits cannot introduce unsafe
@@ -1206,7 +1441,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             logger.exception("Threat profile generation failed: %s", e)
 
             run.fail(e)
-            run.complete(profile=False)
             self._export_observability(run, calls)
 
             emit_progress(1.0, GenerationStage.FAILED, "Analysis failed")

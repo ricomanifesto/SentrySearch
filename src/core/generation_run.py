@@ -8,13 +8,23 @@ metrics and trace files are projections of this record plus the run's
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import StrEnum
 import time
 from typing import Any
 import uuid
 
 TRACE_STAGES = ("initialization", "web_search", "quality_validation", "completion")
+
+
+class RunLifecyclePhase(StrEnum):
+    """Explicit lifecycle phase of one report generation run."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 @dataclass
@@ -23,6 +33,19 @@ class StageSpan:
     ended_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_open(self) -> bool:
+        return self.started_at is not None and self.ended_at is None
+
+    def close(self, ended_at: datetime) -> None:
+        if self.ended_at is None:
+            self.ended_at = ended_at
+
+    def duration_ms(self) -> int | None:
+        if self.started_at is None or self.ended_at is None:
+            return None
+        return int((self.ended_at - self.started_at).total_seconds() * 1000)
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -30,7 +53,7 @@ def _utc_now() -> datetime:
 
 @dataclass
 class GenerationRun:
-    """One generation's observable facts; no behavior beyond recording."""
+    """One generation's observable facts and explicit stage lifecycle transitions."""
 
     tool_name: str
     model: str
@@ -58,30 +81,93 @@ class GenerationRun:
     completed_at: datetime | None = None
     completed_clock: float | None = None
     completed_profile: bool = False
+    phase: RunLifecyclePhase = RunLifecyclePhase.RUNNING
 
     def __post_init__(self) -> None:
         if not self.metrics_request_id:
             self.metrics_request_id = f"{self.prompt_type}_{uuid.uuid4().hex}"
         self.stages.setdefault("initialization", StageSpan(started_at=self.started_at))
 
+    def _require_running(self, action: str) -> None:
+        if self.phase is not RunLifecyclePhase.RUNNING:
+            raise ValueError(
+                f"Cannot {action} when generation run is in terminal phase {self.phase.value!r}"
+            )
+
+    def _close_open_stages(self, ended_at: datetime, *, exclude: str | None = None) -> None:
+        for stage_name, span in self.stages.items():
+            if stage_name != exclude and span.is_open:
+                span.close(ended_at)
+
     def start_metrics(self) -> None:
         self.metrics_timestamp = datetime.now().isoformat()
         self.metrics_started_clock = time.time()
 
     def start_stage(self, name: str) -> None:
-        self.stages.setdefault(name, StageSpan()).started_at = _utc_now()
+        self._require_running(f"start stage {name!r}")
+        now = _utc_now()
+        self._close_open_stages(now, exclude=name)
+        span = self.stages.setdefault(name, StageSpan())
+        span.started_at = now
+        span.ended_at = None
 
     def end_stage(self, name: str, **metadata: Any) -> None:
+        self._require_running(f"end stage {name!r}")
         span = self.stages.setdefault(name, StageSpan())
-        span.ended_at = _utc_now()
+        span.close(_utc_now())
         span.metadata.update(metadata)
 
     def fail(self, error: BaseException) -> None:
+        self._require_running("fail run")
+        now = _utc_now()
+        clock = time.time()
+        self._close_open_stages(now)
         self.error = str(error)
-        self.error_at = _utc_now()
-        self.error_clock = time.time()
+        self.error_at = now
+        self.error_clock = clock
+        self.completed_at = now
+        self.completed_clock = clock
+        self.completed_profile = False
+        self.phase = RunLifecyclePhase.FAILED
 
     def complete(self, *, profile: bool) -> None:
-        self.completed_at = _utc_now()
-        self.completed_clock = time.time()
+        self._require_running("complete run")
+        now = _utc_now()
+        clock = time.time()
+        self._close_open_stages(now)
+        self.completed_at = now
+        self.completed_clock = clock
         self.completed_profile = profile
+        self.phase = RunLifecyclePhase.COMPLETED
+
+    def to_trace(self, api_calls: Sequence[Any] = ()) -> dict[str, Any]:
+        """Return a serializable trace snapshot of this run and its stage spans."""
+
+        end_ts = self.completed_at or self.error_at
+        wall_clock_ms = (
+            int((end_ts - self.started_at).total_seconds() * 1000) if end_ts is not None else None
+        )
+        return {
+            "tool_name": self.tool_name,
+            "phase": self.phase.value,
+            "started_at": self.started_at.isoformat(),
+            "completed_at": (
+                self.completed_at.isoformat() if self.completed_at is not None else None
+            ),
+            "failed_at": self.error_at.isoformat() if self.error_at is not None else None,
+            "stages": {
+                name: {
+                    "started_at": (
+                        span.started_at.isoformat() if span.started_at is not None else None
+                    ),
+                    "ended_at": span.ended_at.isoformat() if span.ended_at is not None else None,
+                    "duration_ms": span.duration_ms(),
+                    "metadata": dict(span.metadata),
+                }
+                for name, span in self.stages.items()
+            },
+            "api_calls": list(api_calls),
+            "contract_valid": self.contract_valid,
+            "error": self.error,
+            "wall_clock_ms": wall_clock_ms,
+        }

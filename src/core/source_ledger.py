@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
+from enum import StrEnum
 import json
 import logging
 import re
@@ -85,39 +87,80 @@ _SUPPORT_STOPWORDS = frozenset(
 )
 
 
-def _support_has_claim_anchor(claim: str, excerpt: str) -> bool:
-    claim_tokens = {
+class ClaimAttributionEra(StrEnum):
+    """Explicit schema eras for persisted claim-attribution ledgers."""
+
+    LEGACY_MISSING = "legacy_missing"
+    MALFORMED = "malformed"
+    V2_PROSE = "v2_prose"
+    V3_SELECTOR = "v3_selector"
+    V4_EMBEDDED_ROLE = "v4_embedded_role"
+    V5_SNAPSHOT_ATTESTED = "v5_snapshot_attested"
+    UNSUPPORTED = "unsupported"
+
+
+_VERSION_TO_ERA: dict[str, ClaimAttributionEra] = {
+    "2": ClaimAttributionEra.V2_PROSE,
+    "3": ClaimAttributionEra.V3_SELECTOR,
+    "4": ClaimAttributionEra.V4_EMBEDDED_ROLE,
+    CLAIM_ATTRIBUTION_SCHEMA_VERSION: ClaimAttributionEra.V5_SNAPSHOT_ATTESTED,
+}
+
+
+def classify_claim_attribution_era(
+    tables: ProfileTables,
+) -> tuple[ClaimAttributionEra, str | None]:
+    """Classify the attribution ledger schema era before running record checks."""
+
+    if not tables.attribution_key_present:
+        return ClaimAttributionEra.LEGACY_MISSING, None
+    if not tables.has_attribution_mapping:
+        return ClaimAttributionEra.MALFORMED, None
+    version = str(tables.schema_version or "").strip() or None
+    if version is None:
+        return ClaimAttributionEra.UNSUPPORTED, None
+    return _VERSION_TO_ERA.get(version, ClaimAttributionEra.UNSUPPORTED), version
+
+
+def _claim_anchor_tokens(claim: str) -> frozenset[str]:
+    """Extract normalized non-stopword lexical anchor tokens from one claim."""
+
+    return frozenset(
         token
         for token in _SUPPORT_TOKEN.findall(claim.casefold())
         if token not in _SUPPORT_STOPWORDS
-    }
-    excerpt_tokens = {
-        token
-        for token in _SUPPORT_TOKEN.findall(excerpt.casefold())
-        if token not in _SUPPORT_STOPWORDS
-    }
-    return bool(claim_tokens & excerpt_tokens)
+    )
 
 
-def _bounded_support_excerpt(claim: str, excerpt: str) -> str:
+def _support_has_claim_anchor(
+    claim: str,
+    excerpt: str,
+    *,
+    claim_tokens: frozenset[str] | None = None,
+) -> bool:
+    tokens = _claim_anchor_tokens(claim) if claim_tokens is None else claim_tokens
+    if not tokens:
+        return False
+    return any(match.group(0) in tokens for match in _SUPPORT_TOKEN.finditer(excerpt.casefold()))
+
+
+def _bounded_support_excerpt(
+    claim: str,
+    excerpt: str,
+    *,
+    claim_tokens: frozenset[str] | None = None,
+) -> str:
     """Keep one exact source window around the strongest claim token."""
 
     if len(excerpt) <= MAX_PERSISTED_SUPPORT_EXCERPT:
         return excerpt
-    claim_tokens = sorted(
-        {
-            token
-            for token in _SUPPORT_TOKEN.findall(claim.casefold())
-            if token not in _SUPPORT_STOPWORDS
-        },
-        key=len,
-        reverse=True,
-    )
+    tokens = _claim_anchor_tokens(claim) if claim_tokens is None else claim_tokens
+    ordered_tokens = sorted(tokens, key=len, reverse=True)
     excerpt_casefolded = excerpt.casefold()
     anchor = next(
         (
             (excerpt_casefolded.index(token), len(token))
-            for token in claim_tokens
+            for token in ordered_tokens
             if token in excerpt_casefolded
         ),
         None,
@@ -254,6 +297,7 @@ def derive_embedded_attribution(
             verified_support: list[dict[str, str]] = []
             support_ids: list[str] = []
             item_findings: list[str] = []
+            claim_tokens = _claim_anchor_tokens(value) if supports and value else frozenset()
             for support in supports:
                 if not isinstance(support, Mapping):
                     item_findings.append(
@@ -274,8 +318,12 @@ def derive_embedded_attribution(
                         f"{claim_field}[{claim_index}] support excerpt is not verbatim in {source_id}."
                     )
                     continue
-                persisted_excerpt = _bounded_support_excerpt(value, excerpt)
-                if not _support_has_claim_anchor(value, persisted_excerpt):
+                persisted_excerpt = _bounded_support_excerpt(
+                    value, excerpt, claim_tokens=claim_tokens
+                )
+                if not _support_has_claim_anchor(
+                    value, persisted_excerpt, claim_tokens=claim_tokens
+                ):
                     item_findings.append(
                         f"{claim_field}[{claim_index}] support excerpt in {source_id} has no lexical claim anchor."
                     )
@@ -396,16 +444,18 @@ def cite_sources(tables: ProfileTables, *, access_date: str) -> ProfileTables:
     if not isinstance(web.get("primarySources"), list) or not tables.attribution_listed:
         raise SourceLedgerError("Current claim attribution source ledger is invalid")
 
+    seen_ids: set[str] = set()
     cited_ids: list[str] = []
     for record in tables.attributions:
         if not record.valid:
             continue
         for source_id in record.get("sourceIds") or []:
             normalized_id = str(source_id).strip()
-            if normalized_id and normalized_id not in cited_ids:
+            if normalized_id and normalized_id not in seen_ids:
+                seen_ids.add(normalized_id)
                 cited_ids.append(normalized_id)
 
-    cited_set = set(cited_ids)
+    cited_set = seen_ids
     primary_sources: list[dict[str, Any]] = []
     for source in tables.sources:
         if source.source_id not in cited_set:
@@ -467,34 +517,170 @@ def cite_sources(tables: ProfileTables, *, access_date: str) -> ProfileTables:
     return tables.with_document(document)
 
 
-def attribution_status(
+def _primary_source_ledger_index(
     tables: ProfileTables,
-) -> tuple[ClaimAttributionStatus, str | None]:
-    """Classify attribution over the flat relations."""
-
-    if not tables.attribution_key_present:
-        return ClaimAttributionStatus.LEGACY, None
-    if not tables.has_attribution_mapping:
-        return ClaimAttributionStatus.UNATTRIBUTED, None
-    version = str(tables.schema_version or "").strip() or None
+) -> tuple[set[str], dict[str, str]] | None:
     sources = tables.document.get("webSearchSources")
     primary_sources = sources.get("primarySources") if isinstance(sources, Mapping) else None
-    if version not in SUPPORTED_CLAIM_ATTRIBUTION_VERSIONS:
-        return ClaimAttributionStatus.UNATTRIBUTED, version
     if not isinstance(primary_sources, list) or not tables.attribution_listed:
+        return None
+    known_ids: set[str] = set()
+    known_snapshot_hashes: dict[str, str] = {}
+    for source in primary_sources:
+        if not isinstance(source, Mapping):
+            continue
+        source_id = str(source.get("sourceId") or "").strip()
+        if not source_id:
+            continue
+        known_ids.add(source_id)
+        known_snapshot_hashes[source_id] = str(source.get("evidenceSnapshotSha256") or "").strip()
+    return known_ids, known_snapshot_hashes
+
+
+def _verify_embedded_role(record: AttributionRow, source_ids: tuple[str, ...]) -> bool:
+    evidence_role = record.evidence_role
+    if evidence_role == "direct_evidence":
+        return bool(source_ids)
+    if evidence_role == "general_practice":
+        return record.get("claimClass") == "mitigation_action" and not source_ids
+    return False
+
+
+def _verify_snapshot_supports(
+    record: AttributionRow,
+    source_ids: tuple[str, ...],
+    known_snapshot_hashes: Mapping[str, str],
+) -> bool:
+    supports = record.supports
+    if supports is None:
+        return False
+    support_ids: list[str] = []
+    for support in supports:
+        if not isinstance(support, Mapping):
+            return False
+        support_source_id = str(support.get("sourceId") or "").strip()
+        support_sha = str(support.get("snapshotSha256") or "").strip()
+        if support_sha != known_snapshot_hashes.get(support_source_id):
+            return False
+        if support_source_id and str(support.get("excerpt") or "").strip() and support_sha:
+            support_ids.append(support_source_id)
+    if record.evidence_role == "direct_evidence" and support_ids != list(source_ids):
+        return False
+    if record.evidence_role == "general_practice" and supports:
+        return False
+    return True
+
+
+def _verify_selector_match(tables: ProfileTables, record: AttributionRow, claim_text: str) -> bool:
+    try:
+        selected_claim = _selected_claim_text(tables, record)
+    except SourceLedgerError:
+        return False
+    return claim_text == selected_claim
+
+
+def _verify_exhaustive_selectors(
+    tables: ProfileTables, observed_selectors: list[tuple[str, str, int]]
+) -> bool:
+    expected_selectors = [
+        (row.claim_class, row.claim_field, row.ordinal)
+        for row in tables.claims
+        if item_text(row.raw)
+    ]
+    return sorted(observed_selectors) == sorted(expected_selectors)
+
+
+def _verify_legacy_missing(
+    _tables: ProfileTables, _version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    return ClaimAttributionStatus.LEGACY, None
+
+
+def _verify_malformed(
+    _tables: ProfileTables, _version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    return ClaimAttributionStatus.UNATTRIBUTED, None
+
+
+def _verify_unsupported(
+    _tables: ProfileTables, version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    return ClaimAttributionStatus.UNATTRIBUTED, version
+
+
+def _verify_v2_prose(
+    tables: ProfileTables, version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    ledger_index = _primary_source_ledger_index(tables)
+    if ledger_index is None:
         return ClaimAttributionStatus.UNATTRIBUTED, version
-    known_ids = {
-        str(source.get("sourceId") or "").strip()
-        for source in primary_sources
-        if isinstance(source, Mapping) and str(source.get("sourceId") or "").strip()
-    }
-    known_snapshot_hashes = {
-        str(source.get("sourceId") or "")
-        .strip(): str(source.get("evidenceSnapshotSha256") or "")
-        .strip()
-        for source in primary_sources
-        if isinstance(source, Mapping) and str(source.get("sourceId") or "").strip()
-    }
+    known_ids, _ = ledger_index
+    rendered_tables = render(tables)
+    section_text_cache: dict[str, str | None] = {}
+    observed_classes: set[str] = set()
+    for record in tables.attributions:
+        if not record.valid:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        claim_text = record.claim_text
+        source_ids = record.source_ids
+        if not claim_text or not source_ids:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        if any(source_id not in known_ids for source_id in source_ids):
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        section_name = CLAIM_CLASS_SECTIONS.get(record.claim_class)
+        if not section_name:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        if section_name not in section_text_cache:
+            section = rendered_tables.get(section_name)
+            section_text_cache[section_name] = (
+                json.dumps(section, sort_keys=True).casefold()
+                if isinstance(section, Mapping)
+                else None
+            )
+        section_text = section_text_cache[section_name]
+        if section_text is None or claim_text.casefold() not in section_text:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        observed_classes.add(record.claim_class)
+    if not HIGH_RISK_CLAIM_CLASSES.issubset(observed_classes):
+        return ClaimAttributionStatus.UNATTRIBUTED, version
+    return ClaimAttributionStatus.ATTRIBUTED, version
+
+
+def _verify_v3_selector(
+    tables: ProfileTables, version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    ledger_index = _primary_source_ledger_index(tables)
+    if ledger_index is None:
+        return ClaimAttributionStatus.UNATTRIBUTED, version
+    known_ids, _ = ledger_index
+    observed_classes: set[str] = set()
+    for record in tables.attributions:
+        if not record.valid:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        claim_text = record.claim_text
+        source_ids = record.source_ids
+        if not claim_text or not source_ids:
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        if any(source_id not in known_ids for source_id in source_ids):
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        if not _verify_selector_match(tables, record, claim_text):
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        observed_classes.add(record.claim_class)
+    if not HIGH_RISK_CLAIM_CLASSES.issubset(observed_classes):
+        return ClaimAttributionStatus.UNATTRIBUTED, version
+    return ClaimAttributionStatus.ATTRIBUTED, version
+
+
+def _verify_v4_or_v5(
+    tables: ProfileTables,
+    version: str | None,
+    *,
+    require_snapshots: bool,
+) -> tuple[ClaimAttributionStatus, str | None]:
+    ledger_index = _primary_source_ledger_index(tables)
+    if ledger_index is None:
+        return ClaimAttributionStatus.UNATTRIBUTED, version
+    known_ids, known_snapshot_hashes = ledger_index
     observed_classes: set[str] = set()
     observed_selectors: list[tuple[str, str, int]] = []
     for record in tables.attributions:
@@ -504,72 +690,57 @@ def attribution_status(
         source_ids = record.source_ids
         if not claim_text or source_ids is None:
             return ClaimAttributionStatus.UNATTRIBUTED, version
-        evidence_role = record.evidence_role
-        claim_class = record.claim_class
-        if version in {"4", "5"}:
-            if evidence_role == "direct_evidence" and not source_ids:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            if evidence_role == "general_practice" and (
-                record.get("claimClass") != "mitigation_action" or source_ids
-            ):
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            if evidence_role not in {"direct_evidence", "general_practice"}:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-        elif not source_ids:
+        if not _verify_embedded_role(record, source_ids):
             return ClaimAttributionStatus.UNATTRIBUTED, version
         if any(source_id not in known_ids for source_id in source_ids):
             return ClaimAttributionStatus.UNATTRIBUTED, version
-        if version == "5":
-            supports = record.supports
-            if supports is None:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            support_ids = [
-                str(support.get("sourceId") or "").strip()
-                for support in supports
-                if isinstance(support, Mapping)
-                and str(support.get("sourceId") or "").strip()
-                and str(support.get("excerpt") or "").strip()
-                and str(support.get("snapshotSha256") or "").strip()
-            ]
-            if any(
-                not isinstance(support, Mapping)
-                or str(support.get("snapshotSha256") or "").strip()
-                != known_snapshot_hashes.get(str(support.get("sourceId") or "").strip())
-                for support in supports
-            ):
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            if evidence_role == "direct_evidence" and support_ids != list(source_ids):
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            if evidence_role == "general_practice" and supports:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-        if version in {"3", "4", CLAIM_ATTRIBUTION_SCHEMA_VERSION}:
-            try:
-                selected_claim = _selected_claim_text(tables, record)
-            except SourceLedgerError:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            if claim_text != selected_claim:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            observed_selectors.append((claim_class, record.claim_field, int(record.claim_index)))
-        else:
-            section_name = CLAIM_CLASS_SECTIONS.get(claim_class)
-            section = render(tables).get(section_name) if section_name else None
-            if not isinstance(section, Mapping):
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-            section_text = json.dumps(section, sort_keys=True).casefold()
-            if claim_text.casefold() not in section_text:
-                return ClaimAttributionStatus.UNATTRIBUTED, version
-        observed_classes.add(claim_class)
+        if require_snapshots and not _verify_snapshot_supports(
+            record, source_ids, known_snapshot_hashes
+        ):
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        if not _verify_selector_match(tables, record, claim_text):
+            return ClaimAttributionStatus.UNATTRIBUTED, version
+        assert isinstance(record.claim_index, int)
+        observed_selectors.append((record.claim_class, record.claim_field, int(record.claim_index)))
+        observed_classes.add(record.claim_class)
     if not HIGH_RISK_CLAIM_CLASSES.issubset(observed_classes):
         return ClaimAttributionStatus.UNATTRIBUTED, version
-    if version in {"4", CLAIM_ATTRIBUTION_SCHEMA_VERSION}:
-        expected_selectors = [
-            (row.claim_class, row.claim_field, row.ordinal)
-            for row in tables.claims
-            if item_text(row.raw)
-        ]
-        if sorted(observed_selectors) != sorted(expected_selectors):
-            return ClaimAttributionStatus.UNATTRIBUTED, version
+    if not _verify_exhaustive_selectors(tables, observed_selectors):
+        return ClaimAttributionStatus.UNATTRIBUTED, version
     return ClaimAttributionStatus.ATTRIBUTED, version
+
+
+def _verify_v4_embedded_role(
+    tables: ProfileTables, version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    return _verify_v4_or_v5(tables, version, require_snapshots=False)
+
+
+def _verify_v5_snapshot_attested(
+    tables: ProfileTables, version: str | None
+) -> tuple[ClaimAttributionStatus, str | None]:
+    return _verify_v4_or_v5(tables, version, require_snapshots=True)
+
+
+_EraValidator = Callable[[ProfileTables, str | None], tuple[ClaimAttributionStatus, str | None]]
+_ERA_VALIDATORS: Mapping[ClaimAttributionEra, _EraValidator] = {
+    ClaimAttributionEra.LEGACY_MISSING: _verify_legacy_missing,
+    ClaimAttributionEra.MALFORMED: _verify_malformed,
+    ClaimAttributionEra.UNSUPPORTED: _verify_unsupported,
+    ClaimAttributionEra.V2_PROSE: _verify_v2_prose,
+    ClaimAttributionEra.V3_SELECTOR: _verify_v3_selector,
+    ClaimAttributionEra.V4_EMBEDDED_ROLE: _verify_v4_embedded_role,
+    ClaimAttributionEra.V5_SNAPSHOT_ATTESTED: _verify_v5_snapshot_attested,
+}
+
+
+def attribution_status(
+    tables: ProfileTables,
+) -> tuple[ClaimAttributionStatus, str | None]:
+    """Classify attribution over the flat relations via explicit era dispatch."""
+
+    era, version = classify_claim_attribution_era(tables)
+    return _ERA_VALIDATORS[era](tables, version)
 
 
 def require_consistent_attribution(tables: ProfileTables) -> None:
