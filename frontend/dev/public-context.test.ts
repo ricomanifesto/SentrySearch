@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildLlmsTxt,
+  buildSampleReportMarkdown,
+} from '../src/lib/public-context';
+import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import {
+  GET as getLlmsTxt,
+  dynamic as llmsDynamic,
+} from '../src/app/llms.txt/route';
+import {
+  GET as getSampleMarkdown,
+  dynamic as sampleMarkdownDynamic,
+} from '../src/app/sample.md/route';
+
+test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace isolation', () => {
+  const text = buildLlmsTxt();
+
+  assert.match(text, /^# SentrySearch\b/m);
+  for (const requiredUrl of [
+    'https://sentrysearch.ricomanifesto.com/',
+    'https://sentrysearch.ricomanifesto.com/sample',
+    'https://sentrysearch.ricomanifesto.com/sample.md',
+    'https://sentrysearch.ricomanifesto.com/sitemap.xml',
+    'https://github.com/ricomanifesto/SentrySearch',
+    'https://ricomanifesto.com/projects/sentrysearch/llm-evaluation/',
+  ]) {
+    assert.ok(text.includes(requiredUrl), `Expected llms.txt to link ${requiredUrl}`);
+  }
+
+  for (const privateRoute of [
+    '/dashboard',
+    '/reports',
+    '/generate',
+    '/search',
+    '/analytics',
+    '/export',
+    '/settings',
+  ]) {
+    assert.ok(
+      text.includes(privateRoute),
+      `Expected llms.txt to document private route ${privateRoute}`,
+    );
+  }
+
+  assert.match(text, /evidence admissibility/i);
+  assert.match(text, /claim[- ]attribution/i);
+  assert.match(text, /binary criterion/i);
+  assert.ok(!text.includes('sentrysearch.vercel.app'));
+  assert.ok(!text.includes('\u2014'));
+});
+
+test('buildSampleReportMarkdown emits portable citations and truthful abridged fixture status', () => {
+  const markdown = buildSampleReportMarkdown();
+
+  assert.match(markdown, /^# Cobalt Strike\n/);
+  assert.match(markdown, /abridged public sample fixture/i);
+  assert.ok(markdown.includes('evaluation_verdict: pass'));
+  assert.ok(markdown.includes('evaluation_checks: 28 / 28'));
+  assert.ok(markdown.includes('claim_attribution_status: attributed'));
+  assert.ok(markdown.includes('evidence_admissibility_status: unassessed'));
+
+  // All in-page citations must be rewritten to portable external URLs.
+  assert.ok(!markdown.includes('(#source-S'));
+  assert.ok(markdown.includes('[S1](<https://www.cobaltstrike.com/product>)'));
+  assert.ok(markdown.includes('[S2](<https://attack.mitre.org/software/S0154/>)'));
+  assert.ok(
+    markdown.includes(
+      '[S3](<https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-187a>)',
+    ),
+  );
+
+  assert.ok(markdown.includes('## Sources'));
+  assert.ok(!markdown.includes('sentrysearch.vercel.app'));
+  assert.ok(!markdown.includes('\u2014'));
+});
+
+test('buildSampleReportMarkdown handles null quality_score without throwing', () => {
+  const markdown = buildSampleReportMarkdown({
+    ...SAMPLE_REPORT,
+    quality_score: null,
+  });
+
+  assert.ok(markdown.includes('Cobalt Strike'));
+  assert.ok(markdown.includes('evidence_admissibility_status: unassessed'));
+  assert.ok(!markdown.includes('NaN'));
+  assert.ok(!markdown.includes('undefined'));
+});
+
+test('GET /llms.txt serves static plain-text context', async () => {
+  assert.equal(llmsDynamic, 'force-static');
+
+  const response = await getLlmsTxt();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+  const body = await response.text();
+  assert.equal(body, buildLlmsTxt());
+  assert.ok(!body.includes('sentrysearch.vercel.app'));
+  assert.ok(!body.includes('\u2014'));
+});
+
+test('GET /sample.md serves static portable markdown twin', async () => {
+  assert.equal(sampleMarkdownDynamic, 'force-static');
+
+  const response = await getSampleMarkdown();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/markdown; charset=utf-8');
+
+  const body = await response.text();
+  assert.equal(body, buildSampleReportMarkdown());
+  assert.ok(!body.includes('(#source-S'));
+  assert.ok(body.includes('evidence_admissibility_status: unassessed'));
+  assert.ok(!body.includes('sentrysearch.vercel.app'));
+  assert.ok(!body.includes('\u2014'));
+});
