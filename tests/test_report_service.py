@@ -948,6 +948,9 @@ def test_reserve_report_creation_uses_bulk_delete_for_expired_admissions():
         def one(self):
             return admission
 
+        def all(self):
+            return []
+
     class FakeSession:
         def connection(self, **_kwargs):
             return None

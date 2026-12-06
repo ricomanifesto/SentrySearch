@@ -47,8 +47,10 @@ retrying later. These limits are fixed application policy, with no environment
 switch that disables them.
 
 The active-report cap counts retained database rows, rather than proving how
-many jobs are still running. Deletion can remove such a row, and interrupted
-legacy work can leave one behind until its lifecycle is reconciled. The rolling
+many jobs are still running. Deletion can remove such a row; stale unowned
+legacy `generating` rows older than the one-hour staleness bound are reconciled
+to failed during subsequent per-user admission checks, while runtime-dispatched
+rows remain reconciled by the worker. The rolling
 admission budget survives report deletion and bounds new accepted work in both
 execution modes independently of that lifecycle limitation. Evaluation retries
 continue to use their existing lease and admission rules.

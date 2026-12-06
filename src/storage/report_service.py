@@ -13,7 +13,7 @@ import uuid
 import math
 from urllib.parse import urlsplit
 from psycopg.errors import LockNotAvailable
-from sqlalchemy import and_, asc, case, delete, desc, func, not_, or_, select
+from sqlalchemy import and_, asc, case, delete, desc, exists, func, not_, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -34,6 +34,7 @@ from src.domain.execution import (
 from src.domain.report_access import ReportAccessScope, require_report_owner
 from src.domain.report_admission import (
     ADMISSION_PRUNE_BATCH,
+    LEGACY_GENERATION_STALE_SECONDS,
     MAX_GENERATING_REPORTS_PER_USER,
     REPORT_CREATIONS_PER_WINDOW,
     REPORT_CREATION_WINDOW_SECONDS,
@@ -69,6 +70,7 @@ from src.domain.reports import (
     is_reuse_eligible,
 )
 from src.domain.state_machines import EvaluationLifecycleState
+from src.core.generation_failures import build_generation_failure
 from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
     assert_claim_attribution_consistent,
@@ -1288,6 +1290,49 @@ class ReportStorageService:
             raise ReportAdmissionLimitError(
                 retry_after=math.ceil(recent[0] + REPORT_CREATION_WINDOW_SECONDS - now.timestamp())
             )
+        # Reconcile abandoned legacy-only generating rows older than the staleness bound
+        # before enforcing the active-report cap. Runtime-dispatched rows remain exclusively
+        # owned by the runtime reconciler, and admission.request_times is never relaxed.
+        stale_cutoff = now - timedelta(seconds=LEGACY_GENERATION_STALE_SECONDS)
+        stale_legacy_reports = (
+            session.query(Report)
+            .filter(
+                Report.user_id == user_id,
+                Report.status == ReportStatus.GENERATING.value,
+                Report.created_at < stale_cutoff,
+                ~exists().where(ReportRuntimeDispatch.report_id == Report.id),
+            )
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+        for stale_report in stale_legacy_reports:
+            stale_model = cast(Any, stale_report)
+            failed_lifecycle = fail_generation(
+                GenerationLifecycleState.from_persisted(
+                    status=getattr(stale_model, "status", None),
+                    stage=getattr(stale_model, "generation_stage", None),
+                    failure_stage=getattr(stale_model, "generation_failure_stage", None),
+                )
+            )
+            failure_payload = build_generation_failure(
+                RuntimeError("abandoned legacy generation reconciled"),
+                stage=failed_lifecycle.failure_stage,
+            )
+            stale_model.generation_failure_stage = (
+                failed_lifecycle.failure_stage.value
+                if failed_lifecycle.failure_stage is not None
+                else None
+            )
+            stale_model.status = failed_lifecycle.status.value
+            stale_model.generation_stage = failed_lifecycle.stage.value
+            stale_model.generation_error_code = GenerationErrorCode(
+                failure_payload["error_code"]
+            ).value
+            stale_model.generation_retryable = bool(failure_payload["retryable"])
+            stale_model.generation_failure = failure_payload
+            self._refresh_review_status(stale_report)
+        if stale_legacy_reports:
+            session.flush()
         active = int(
             session.scalar(
                 select(func.count(Report.id)).where(
@@ -1419,26 +1464,19 @@ class ReportStorageService:
                 report_data.get("web_sources") or [],
             )
 
-            # Content upload is best-effort: the structured profile and metadata are
-            # persisted in Postgres regardless, so a storage hiccup degrades to a
-            # record without its narrative rather than failing the whole report.
+            # Artifact uploads must succeed before finalizing the database row so a
+            # report is never marked completed with missing or partial artifact references.
             markdown_s3_key = None
             if report_data.get("markdown_content"):
-                try:
-                    markdown_s3_key = self.s3_manager.upload_markdown_report(
-                        report_id, report_data["markdown_content"]
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not upload markdown for {report_id}: {e}")
+                markdown_s3_key = self.s3_manager.upload_markdown_report(
+                    report_id, report_data["markdown_content"]
+                )
 
             trace_s3_key = None
             if report_data.get("trace_data"):
-                try:
-                    trace_s3_key = self.s3_manager.upload_trace_data(
-                        report_id, report_data["trace_data"]
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not upload trace data for {report_id}: {e}")
+                trace_s3_key = self.s3_manager.upload_trace_data(
+                    report_id, report_data["trace_data"]
+                )
 
             with self.db_manager.get_session() as session:
                 report = self._generation_report(session, report_id, generation_lease)
