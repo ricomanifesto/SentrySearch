@@ -4,7 +4,8 @@ Report storage service combining PostgreSQL and S3 for SentrySearch
 
 import logging
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Dict, Any, List, Optional, Sequence, cast
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -78,13 +79,18 @@ from src.core.source_ledger import (
     assert_source_ledger_consistent,
     claim_attribution_status,
 )
-from src.core.evidence_admissibility import assert_no_virtual_event_promotions
+from src.core.evidence_admissibility import (
+    ContentPolicyExclusion,
+    assert_no_virtual_event_promotions,
+)
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
+    ARTIFACT_POLICY_EXCLUDED,
     ARTIFACT_POLICY_UNKNOWN,
     ARTIFACT_POLICY_VERSION,
     artifact_policy_status,
     load_checked_report,
+    public_report_content,
 )
 from src.domain.model_routes import generation_fallback_state
 from src.domain.threat_classification import classify_category_text, classify_tool_name
@@ -108,6 +114,144 @@ from .profile_rows import ProfileRows, content_address, profile_rows
 from .s3_manager import s3_manager
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class DispositionTransitionPlan:
+    """Validated analyst disposition event bound to the current evaluation vintage."""
+
+    disposition: AnalystDisposition
+    note: str | None
+    evaluation_status: EvaluationStatus
+    evaluation_attempt: int
+
+
+def validate_disposition_input(
+    disposition: AnalystDisposition | str,
+    note: str | None,
+) -> tuple[AnalystDisposition, str | None]:
+    """Validate and normalize analyst disposition input before opening a DB session."""
+
+    normalized = AnalystDisposition(disposition)
+    if normalized is AnalystDisposition.UNREVIEWED:
+        raise ValueError("Unreviewed is derived from the absence of a current judgment")
+    clean_note = note.strip() if isinstance(note, str) and note.strip() else None
+    if clean_note is not None and len(clean_note) > 1000:
+        raise ValueError("Disposition notes must not exceed 1000 characters")
+    assert_no_virtual_event_promotions(clean_note)
+    if normalized is AnalystDisposition.NEEDS_REVISION and clean_note is None:
+        raise ValueError("Needs revision requires a short note explaining what must change")
+    return normalized, clean_note
+
+
+def plan_disposition_recording(
+    *,
+    disposition: AnalystDisposition | str,
+    note: str | None,
+    report_status: ReportStatus | str | None,
+    evaluation_status: EvaluationStatus | str | None,
+    quality_score: float | None,
+    evidence_admissibility_status: EvidenceAdmissibilityStatus | str | None,
+    quality_assessment: Mapping[str, Any] | None,
+    evaluation_attempts: int | None,
+) -> DispositionTransitionPlan:
+    """Pure transition planner for recording an analyst disposition on a report."""
+
+    normalized, clean_note = validate_disposition_input(disposition, note)
+    resolved_report_status = report_status or ReportStatus.COMPLETED.value
+    resolved_evaluation_status = coerce_evaluation_status(
+        evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    )
+    if not is_judgment_eligible(
+        report_status=resolved_report_status,
+        evaluation_status=resolved_evaluation_status,
+        quality_score=quality_score,
+        quality_assessment=quality_assessment,
+    ):
+        raise ValueError("Report must complete evaluation before recording an analyst disposition")
+
+    resolved_admissibility = (
+        evidence_admissibility_status or EvidenceAdmissibilityStatus.UNASSESSED.value
+    )
+    if normalized is AnalystDisposition.ACCEPTED and not is_reuse_eligible(
+        report_status=resolved_report_status,
+        evaluation_status=resolved_evaluation_status,
+        quality_score=quality_score,
+        evidence_admissibility_status=resolved_admissibility,
+        quality_assessment=quality_assessment,
+    ):
+        raise ValueError(
+            "Only reports that passed evidence admissibility can be accepted for reuse"
+        )
+    if (
+        normalized is AnalystDisposition.ACCEPTED
+        and evaluation_conflict_count(quality_assessment) > 0
+        and clean_note is None
+    ):
+        raise ValueError("Accepting a report with recorded conflicts requires an analyst note")
+
+    return DispositionTransitionPlan(
+        disposition=normalized,
+        note=clean_note,
+        evaluation_status=resolved_evaluation_status,
+        evaluation_attempt=max(int(evaluation_attempts or 0), 0),
+    )
+
+
+class EvaluationRetryOutcome(StrEnum):
+    """Explicit outcome states for gating and admitting an evaluation retry."""
+
+    NOT_FOUND = "not_found"
+    NOT_COMPLETED = "not_completed"
+    ALREADY_COMPLETED = "already_completed"
+    ALREADY_RUNNING = "already_running"
+    ADMITTED_RUNTIME = "admitted_runtime"
+    ADMITTED_BACKGROUND = "admitted_background"
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationRetryResult:
+    """Result of a single-transaction evaluation retry gate check and transition."""
+
+    outcome: EvaluationRetryOutcome
+    owner_id: str | None = None
+    evaluation_attempt: int | None = None
+    lease_id: str | None = None
+    report: Dict[str, Any] | None = None
+    public_content: Dict[str, Any] | None = None
+    requires_legacy_mode: bool = False
+    needs_retained_markdown_check: bool = False
+
+
+def plan_evaluation_retry(
+    *,
+    report_found: bool,
+    lifecycle: EvaluationLifecycleState | None,
+    has_runtime_dispatch: bool,
+    now: datetime | None = None,
+    allow_completed: bool = True,
+) -> tuple[EvaluationRetryOutcome, EvaluationLifecycleState | None]:
+    """Pure state-machine gate deciding whether an evaluation retry can be admitted."""
+
+    if not report_found or lifecycle is None:
+        return EvaluationRetryOutcome.NOT_FOUND, None
+    if lifecycle.report_status is not ReportStatus.COMPLETED:
+        return EvaluationRetryOutcome.NOT_COMPLETED, None
+    if not allow_completed and lifecycle.evaluation_status is EvaluationStatus.COMPLETED:
+        return EvaluationRetryOutcome.ALREADY_COMPLETED, None
+    transition = lifecycle.begin(now=now)
+    if not transition.applied:
+        if transition.reason == "active_lease_conflict":
+            return EvaluationRetryOutcome.ALREADY_RUNNING, None
+        return EvaluationRetryOutcome.NOT_COMPLETED, None
+    outcome = (
+        EvaluationRetryOutcome.ADMITTED_RUNTIME
+        if has_runtime_dispatch
+        else EvaluationRetryOutcome.ADMITTED_BACKGROUND
+    )
+    return outcome, transition.state
 
 
 class ReportStorageService:
@@ -1858,6 +2002,117 @@ class ReportStorageService:
             session.commit()
             return True
 
+    def prepare_evaluation_retry(
+        self,
+        report_id: str,
+        *,
+        access_scope: str | ReportAccessScope,
+        lease_id: str | None = None,
+        execution_mode: str = "legacy",
+        allow_completed: bool = True,
+        retained_markdown_verified: bool = False,
+    ) -> EvaluationRetryResult:
+        """Lock report, verify access/policy/dispatch, and admit retry in one DB transaction."""
+
+        owner = require_report_owner(access_scope)
+        with self.db_manager.get_session() as session:
+            query = session.query(Report).filter(Report.id == report_id)
+            if owner is not None:
+                query = query.filter(Report.user_id == owner)
+            report = query.with_for_update().first()
+            if report is None:
+                return EvaluationRetryResult(outcome=EvaluationRetryOutcome.NOT_FOUND)
+
+            snapshot = self._attach_disposition_state(session, [report])[0]
+            public = public_report_content(snapshot)
+            resolved_owner = (
+                str(report.user_id)
+                if getattr(report, "user_id", None)
+                else (owner if owner is not None else None)
+            )
+            if snapshot.get("_markdown_s3_key") and snapshot.get("markdown_content") is None:
+                policy_status = snapshot.get("_markdown_policy_status")
+                if policy_status == ARTIFACT_POLICY_EXCLUDED:
+                    raise ContentPolicyExclusion(
+                        "Report contains an excluded virtual-event promotion"
+                    )
+                if policy_status != ARTIFACT_POLICY_ALLOWED and not retained_markdown_verified:
+                    return EvaluationRetryResult(
+                        outcome=EvaluationRetryOutcome.NOT_COMPLETED,
+                        owner_id=resolved_owner,
+                        report=snapshot,
+                        public_content=public,
+                        needs_retained_markdown_check=True,
+                    )
+
+            has_dispatch = (
+                session.scalar(
+                    select(ReportRuntimeDispatch.report_id).where(
+                        ReportRuntimeDispatch.report_id == report.id
+                    )
+                )
+                is not None
+            )
+            current_state = EvaluationLifecycleState.from_persisted(report)
+            needs_clock = current_state.needs_clock_for_begin() or lease_id is not None
+            now = session.scalar(select(func.clock_timestamp())) if needs_clock else None
+            outcome, next_state = plan_evaluation_retry(
+                report_found=True,
+                lifecycle=current_state,
+                has_runtime_dispatch=has_dispatch,
+                now=now,
+                allow_completed=allow_completed,
+            )
+            if (
+                outcome
+                not in (
+                    EvaluationRetryOutcome.ADMITTED_RUNTIME,
+                    EvaluationRetryOutcome.ADMITTED_BACKGROUND,
+                )
+                or next_state is None
+            ):
+                return EvaluationRetryResult(
+                    outcome=outcome,
+                    owner_id=resolved_owner,
+                    report=snapshot,
+                    public_content=public,
+                )
+
+            if outcome is EvaluationRetryOutcome.ADMITTED_BACKGROUND and execution_mode != "legacy":
+                return EvaluationRetryResult(
+                    outcome=outcome,
+                    owner_id=resolved_owner,
+                    report=snapshot,
+                    public_content=public,
+                    requires_legacy_mode=True,
+                )
+
+            applied_lease_id: str | None = None
+            if lease_id is not None:
+                claim_now = now or datetime.now(timezone.utc)
+                claimed = next_state.claim(now=claim_now, lease_token=lease_id)
+                if not claimed.mutated:
+                    return EvaluationRetryResult(
+                        outcome=EvaluationRetryOutcome.ALREADY_RUNNING,
+                        owner_id=resolved_owner,
+                        report=snapshot,
+                        public_content=public,
+                    )
+                next_state = claimed.state
+                applied_lease_id = claimed.lease_token
+
+            self._apply_evaluation_state(report, next_state)
+            self._refresh_review_status(report)
+            session.commit()
+            return EvaluationRetryResult(
+                outcome=outcome,
+                owner_id=resolved_owner,
+                evaluation_attempt=next_state.evaluation_attempts,
+                lease_id=applied_lease_id,
+                report=snapshot,
+                public_content=public,
+            )
+
     def get_pending_runtime_evaluations(self, *, limit: int = 20) -> list[tuple[str, str]]:
         with self.db_manager.get_session() as session:
             rows = (
@@ -2211,13 +2466,7 @@ class ReportStorageService:
     ) -> Dict[str, Any] | None:
         """Append an analyst judgment without overwriting earlier review history."""
 
-        normalized = AnalystDisposition(disposition)
-        if normalized is AnalystDisposition.UNREVIEWED:
-            raise ValueError("Unreviewed is derived from the absence of a current judgment")
-        clean_note = note.strip() if isinstance(note, str) and note.strip() else None
-        if clean_note is not None and len(clean_note) > 1000:
-            raise ValueError("Disposition notes must not exceed 1000 characters")
-        assert_no_virtual_event_promotions(clean_note)
+        validate_disposition_input(disposition, note)
 
         with self.db_manager.get_session() as session:
             query = session.query(Report).filter(Report.id == report_id)
@@ -2231,53 +2480,33 @@ class ReportStorageService:
                 float(report.quality_score) if report.quality_score is not None else None
             )
             quality_assessment = self._quality_assessment(report)
-            evaluation_status = coerce_evaluation_status(
-                report.evaluation_status,
-                quality_score=quality_score,
-                quality_assessment=quality_assessment,
-            )
-            if not is_judgment_eligible(
+            plan = plan_disposition_recording(
+                disposition=disposition,
+                note=note,
                 report_status=report.status or ReportStatus.COMPLETED.value,
-                evaluation_status=evaluation_status,
-                quality_score=quality_score,
-                quality_assessment=quality_assessment,
-            ):
-                raise ValueError("Only completed, evaluated reports can be dispositioned")
-            if normalized is AnalystDisposition.ACCEPTED and not is_reuse_eligible(
-                report_status=report.status or ReportStatus.COMPLETED.value,
-                evaluation_status=evaluation_status,
+                evaluation_status=report.evaluation_status,
                 quality_score=quality_score,
                 evidence_admissibility_status=(
                     report.evidence_admissibility_status
                     or EvidenceAdmissibilityStatus.UNASSESSED.value
                 ),
                 quality_assessment=quality_assessment,
-            ):
-                raise ValueError(
-                    "Only reports that passed evidence admissibility can be accepted for reuse"
-                )
-            if (
-                normalized is AnalystDisposition.ACCEPTED
-                and evaluation_conflict_count(quality_assessment) > 0
-                and clean_note is None
-            ):
-                raise ValueError(
-                    "Accepting a report with recorded conflicts requires an analyst note"
-                )
+                evaluation_attempts=report.evaluation_attempts,
+            )
 
             event = ReportDispositionEvent(
                 report_id=report.id,
                 reviewer_user_id=reviewer_user_id,
-                disposition=normalized.value,
-                note=clean_note,
-                evaluation_attempt=int(report.evaluation_attempts or 0),
+                disposition=plan.disposition.value,
+                note=plan.note,
+                evaluation_attempt=plan.evaluation_attempt,
             )
             session.add(event)
             # The new judgment changes handoff eligibility in this transaction.
-            self._refresh_review_status(report, analyst_disposition=normalized)
+            self._refresh_review_status(report, analyst_disposition=plan.disposition)
             session.flush()
             session.refresh(event)
-            payload = event.to_dict(current_evaluation_attempt=int(report.evaluation_attempts or 0))
+            payload = event.to_dict(current_evaluation_attempt=plan.evaluation_attempt)
             session.commit()
             return payload
 
@@ -2475,6 +2704,166 @@ class ReportStorageService:
             logger.error(f"Error counting reports: {e}")
             raise
 
+    def _normalize_window_filters(
+        self,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, ReportFilters]:
+        normalized: dict[str, ReportFilters] = {}
+        for label, spec in windows.items():
+            if isinstance(spec, ReportFilters):
+                wf = (
+                    replace(spec, user_id=user_id)
+                    if user_id is not None and spec.user_id is None
+                    else spec
+                )
+            else:
+                wf = self._coerce_report_filters(
+                    category=spec.get("category"),
+                    threat_type=spec.get("threat_type"),
+                    threat_types=spec.get("threat_types"),
+                    min_quality_score=spec.get("min_quality_score"),
+                    search_query=spec.get("search_query"),
+                    tags=spec.get("tags"),
+                    statuses=spec.get("statuses"),
+                    review_statuses=spec.get("review_statuses"),
+                    evaluation_verdicts=spec.get("evaluation_verdicts"),
+                    analyst_dispositions=spec.get("analyst_dispositions"),
+                    requires_action=bool(spec.get("requires_action", False)),
+                    eligible_for_handoff=bool(spec.get("eligible_for_handoff", False)),
+                    created_after=spec.get("created_after"),
+                    user_id=spec.get("user_id", user_id),
+                )
+            normalized[label] = wf
+        return normalized
+
+    def _window_count_columns(
+        self,
+        normalized: Mapping[str, ReportFilters],
+        *,
+        hoist_user: bool,
+        label_prefix: str = "",
+    ) -> list[Any]:
+        columns: list[Any] = []
+        for label, wf in normalized.items():
+            predicates = self._report_filter_expressions(
+                wf,
+                include_content_policy=False,
+                include_user_id=not hoist_user,
+            )
+            col_label = f"{label_prefix}{label}"
+            if predicates:
+                condition = and_(*predicates) if len(predicates) > 1 else predicates[0]
+                expr = func.count(Report.id).filter(condition).label(col_label)
+            else:
+                expr = func.count(Report.id).label(col_label)
+            columns.append(expr)
+        return columns
+
+    def _review_count_columns(
+        self,
+        *,
+        label_prefix: str = "",
+        extra_filter: Any = None,
+    ) -> tuple[list[Any], Any]:
+        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
+            self._evaluation_verdict_sql_parts()
+        )
+        unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
+
+        def _filtered(predicate: Any) -> Any:
+            if extra_filter is not None:
+                return and_(extra_filter, predicate)
+            return predicate
+
+        columns = [
+            func.count(Report.id)
+            .filter(_filtered(Report.quality_score.is_not(None)))
+            .label(f"{label_prefix}scored_reports"),
+            func.count(Report.id)
+            .filter(
+                _filtered(
+                    and_(
+                        Report.reader_state_version == READER_STATE_VERSION,
+                        Report.review_status.in_(
+                            [
+                                ReviewStatus.NEEDS_ATTENTION.value,
+                                ReviewStatus.NEEDS_EVALUATION.value,
+                            ]
+                        ),
+                    )
+                )
+            )
+            .label(f"{label_prefix}reconciled_attention"),
+            func.count(Report.id)
+            .filter(_filtered(unreconciled_predicate))
+            .label(f"{label_prefix}unreconciled_count"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_pass))
+            .label(f"{label_prefix}gate_passed_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_enhance))
+            .label(f"{label_prefix}gate_needs_enhancement_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_fail))
+            .label(f"{label_prefix}gate_failed_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_legacy_likert))
+            .label(f"{label_prefix}legacy_likert_reports"),
+        ]
+        return columns, unreconciled_predicate
+
+    def _finalize_dashboard_review_counts(
+        self,
+        session: Session,
+        counts: Mapping[str, Any],
+        *,
+        where_clauses: Sequence[Any],
+        unreconciled_predicate: Any,
+        label_prefix: str = "",
+    ) -> dict[str, Any]:
+        scored_reports = int(counts[f"{label_prefix}scored_reports"] or 0)
+        reconciled_attention = int(counts[f"{label_prefix}reconciled_attention"] or 0)
+        unreconciled_count = int(counts[f"{label_prefix}unreconciled_count"] or 0)
+        gate_passed_reports = int(counts[f"{label_prefix}gate_passed_reports"] or 0)
+        gate_needs_enhancement_reports = int(
+            counts[f"{label_prefix}gate_needs_enhancement_reports"] or 0
+        )
+        gate_failed_reports = int(counts[f"{label_prefix}gate_failed_reports"] or 0)
+        legacy_likert_reports = int(counts[f"{label_prefix}legacy_likert_reports"] or 0)
+        unreconciled_attention = 0
+        if unreconciled_count > 0:
+            unreconciled_rows = (
+                session.query(*self._analytics_columns())
+                .filter(*where_clauses, unreconciled_predicate)
+                .all()
+            )
+            unreconciled_records = [
+                self._analytics_record_from_row(row) for row in unreconciled_rows
+            ]
+            unreconciled_attention = sum(
+                analytics_review_status(record)
+                in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+                for record in unreconciled_records
+            )
+        evaluated_v2_reports = (
+            gate_passed_reports + gate_needs_enhancement_reports + gate_failed_reports
+        )
+        rubric_pass_rate = (
+            gate_passed_reports / evaluated_v2_reports if evaluated_v2_reports > 0 else None
+        )
+        return {
+            "scored_reports": scored_reports,
+            "needs_attention_reports": reconciled_attention + unreconciled_attention,
+            "evaluated_v2_reports": evaluated_v2_reports,
+            "gate_passed_reports": gate_passed_reports,
+            "gate_needs_enhancement_reports": gate_needs_enhancement_reports,
+            "gate_failed_reports": gate_failed_reports,
+            "legacy_likert_reports": legacy_likert_reports,
+            "rubric_pass_rate": rubric_pass_rate,
+        }
+
     def count_report_windows(
         self,
         *,
@@ -2485,33 +2874,7 @@ class ReportStorageService:
         if not windows:
             return {}
         try:
-            normalized: dict[str, ReportFilters] = {}
-            for label, spec in windows.items():
-                if isinstance(spec, ReportFilters):
-                    wf = (
-                        replace(spec, user_id=user_id)
-                        if user_id is not None and spec.user_id is None
-                        else spec
-                    )
-                else:
-                    wf = self._coerce_report_filters(
-                        category=spec.get("category"),
-                        threat_type=spec.get("threat_type"),
-                        threat_types=spec.get("threat_types"),
-                        min_quality_score=spec.get("min_quality_score"),
-                        search_query=spec.get("search_query"),
-                        tags=spec.get("tags"),
-                        statuses=spec.get("statuses"),
-                        review_statuses=spec.get("review_statuses"),
-                        evaluation_verdicts=spec.get("evaluation_verdicts"),
-                        analyst_dispositions=spec.get("analyst_dispositions"),
-                        requires_action=bool(spec.get("requires_action", False)),
-                        eligible_for_handoff=bool(spec.get("eligible_for_handoff", False)),
-                        created_after=spec.get("created_after"),
-                        user_id=spec.get("user_id", user_id),
-                    )
-                normalized[label] = wf
-
+            normalized = self._normalize_window_filters(windows, user_id=user_id)
             where_clauses: list[Any] = [self._content_policy_allows()]
             hoist_user = user_id is not None and all(
                 wf.user_id == user_id for wf in normalized.values()
@@ -2519,20 +2882,7 @@ class ReportStorageService:
             if hoist_user:
                 where_clauses.append(Report.user_id == user_id)
 
-            columns = []
-            for label, wf in normalized.items():
-                predicates = self._report_filter_expressions(
-                    wf,
-                    include_content_policy=False,
-                    include_user_id=not hoist_user,
-                )
-                if predicates:
-                    condition = and_(*predicates) if len(predicates) > 1 else predicates[0]
-                    expr = func.count(Report.id).filter(condition).label(label)
-                else:
-                    expr = func.count(Report.id).label(label)
-                columns.append(expr)
-
+            columns = self._window_count_columns(normalized, hoist_user=hoist_user)
             statement = select(*columns).select_from(Report).where(*where_clauses)
             with self.db_manager.get_session() as session:
                 row = session.execute(statement).mappings().one()
@@ -2613,80 +2963,81 @@ class ReportStorageService:
         if user_id:
             where_clauses.append(Report.user_id == user_id)
 
-        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
-            self._evaluation_verdict_sql_parts()
-        )
-        unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
-        statement = (
-            select(
-                func.count(Report.id)
-                .filter(Report.quality_score.is_not(None))
-                .label("scored_reports"),
-                func.count(Report.id)
-                .filter(
-                    and_(
-                        Report.reader_state_version == READER_STATE_VERSION,
-                        Report.review_status.in_(
-                            [
-                                ReviewStatus.NEEDS_ATTENTION.value,
-                                ReviewStatus.NEEDS_EVALUATION.value,
-                            ]
-                        ),
-                    )
-                )
-                .label("reconciled_attention"),
-                func.count(Report.id).filter(unreconciled_predicate).label("unreconciled_count"),
-                func.count(Report.id).filter(is_v2_pass).label("gate_passed_reports"),
-                func.count(Report.id).filter(is_v2_enhance).label("gate_needs_enhancement_reports"),
-                func.count(Report.id).filter(is_v2_fail).label("gate_failed_reports"),
-                func.count(Report.id).filter(is_legacy_likert).label("legacy_likert_reports"),
-            )
-            .select_from(Report)
-            .where(*where_clauses)
-        )
+        review_columns, unreconciled_predicate = self._review_count_columns()
+        statement = select(*review_columns).select_from(Report).where(*where_clauses)
         try:
             with self.db_manager.get_session() as session:
                 counts = session.execute(statement).mappings().one()
-                scored_reports = int(counts["scored_reports"] or 0)
-                reconciled_attention = int(counts["reconciled_attention"] or 0)
-                unreconciled_count = int(counts["unreconciled_count"] or 0)
-                gate_passed_reports = int(counts["gate_passed_reports"] or 0)
-                gate_needs_enhancement_reports = int(counts["gate_needs_enhancement_reports"] or 0)
-                gate_failed_reports = int(counts["gate_failed_reports"] or 0)
-                legacy_likert_reports = int(counts["legacy_likert_reports"] or 0)
-                unreconciled_attention = 0
-                if unreconciled_count > 0:
-                    unreconciled_rows = (
-                        session.query(*self._analytics_columns())
-                        .filter(*where_clauses, unreconciled_predicate)
-                        .all()
-                    )
-                    unreconciled_records = [
-                        self._analytics_record_from_row(row) for row in unreconciled_rows
-                    ]
-                    unreconciled_attention = sum(
-                        analytics_review_status(record)
-                        in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
-                        for record in unreconciled_records
-                    )
-                evaluated_v2_reports = (
-                    gate_passed_reports + gate_needs_enhancement_reports + gate_failed_reports
+                return self._finalize_dashboard_review_counts(
+                    session,
+                    counts,
+                    where_clauses=where_clauses,
+                    unreconciled_predicate=unreconciled_predicate,
                 )
-                rubric_pass_rate = (
-                    gate_passed_reports / evaluated_v2_reports if evaluated_v2_reports > 0 else None
-                )
-                return {
-                    "scored_reports": scored_reports,
-                    "needs_attention_reports": reconciled_attention + unreconciled_attention,
-                    "evaluated_v2_reports": evaluated_v2_reports,
-                    "gate_passed_reports": gate_passed_reports,
-                    "gate_needs_enhancement_reports": gate_needs_enhancement_reports,
-                    "gate_failed_reports": gate_failed_reports,
-                    "legacy_likert_reports": legacy_likert_reports,
-                    "rubric_pass_rate": rubric_pass_rate,
-                }
         except Exception as e:
             logger.error(f"Error getting dashboard review counts: {e}")
+            raise
+
+    def get_dashboard_aggregates(
+        self,
+        *,
+        user_id: str | None = None,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Fetch dashboard window counts, review counts, threat stats, and quality buckets in one DB session."""
+
+        normalized = self._normalize_window_filters(windows, user_id=user_id)
+        where_clauses: list[Any] = [self._content_policy_allows()]
+        hoist_user = user_id is not None and all(
+            wf.user_id == user_id for wf in normalized.values()
+        )
+        if hoist_user:
+            where_clauses.append(Report.user_id == user_id)
+
+        window_columns = self._window_count_columns(
+            normalized,
+            hoist_user=hoist_user,
+            label_prefix="win_",
+        )
+        review_extra_filter = (
+            Report.user_id == user_id if (user_id is not None and not hoist_user) else None
+        )
+        review_columns, unreconciled_predicate = self._review_count_columns(
+            label_prefix="rev_",
+            extra_filter=review_extra_filter,
+        )
+        combined_statement = (
+            select(*window_columns, *review_columns).select_from(Report).where(*where_clauses)
+        )
+        unreconciled_where: list[Any] = [self._content_policy_allows()]
+        if user_id:
+            unreconciled_where.append(Report.user_id == user_id)
+
+        try:
+            with self.db_manager.get_session() as session:
+                merged_row = session.execute(combined_statement).mappings().one()
+                window_counts = {
+                    label: int(merged_row[f"win_{label}"] or 0) for label in normalized
+                }
+                review_counts = self._finalize_dashboard_review_counts(
+                    session,
+                    merged_row,
+                    where_clauses=unreconciled_where,
+                    unreconciled_predicate=unreconciled_predicate,
+                    label_prefix="rev_",
+                )
+                threat_type_stats = self._query_threat_type_stats(session, user_id=user_id)
+                quality_score_distribution = self._query_quality_score_distribution(
+                    session, user_id=user_id
+                )
+                return {
+                    "window_counts": window_counts,
+                    "review_counts": review_counts,
+                    "threat_type_stats": threat_type_stats,
+                    "quality_score_distribution": quality_score_distribution,
+                }
+        except Exception as e:
+            logger.error(f"Error getting dashboard aggregates: {e}")
             raise
 
     def list_analytics_records(
@@ -2715,20 +3066,78 @@ class ReportStorageService:
         """Count search results - currently uses same logic as count_reports"""
         return self.count_reports(**filters)
 
+    @staticmethod
+    def _query_unique_threat_types(session: Session, *, user_id: Optional[str] = None) -> List[str]:
+        query = (
+            session.query(Report.threat_type)
+            .distinct()
+            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return [r[0] for r in results if r[0]]
+
+    @staticmethod
+    def _query_unique_categories(session: Session, *, user_id: Optional[str] = None) -> List[str]:
+        query = (
+            session.query(Report.category)
+            .distinct()
+            .filter(Report.category.isnot(None), Report.category != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return [r[0] for r in results if r[0]]
+
+    def _query_popular_tags(
+        self,
+        session: Session,
+        *,
+        limit: int = 50,
+        user_id: Optional[str] = None,
+    ) -> List[str]:
+        frequency = func.count(ReportTag.id)
+        query = (
+            session.query(ReportTag.tag, frequency)
+            .join(Report, Report.id == ReportTag.report_id)
+            .filter(self._content_policy_allows())
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        rows = (
+            query.group_by(ReportTag.tag)
+            .order_by(frequency.desc(), ReportTag.tag.asc())
+            .limit(limit)
+            .all()
+        )
+        return [tag for tag, _count in rows]
+
+    def get_search_filter_options(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        popular_tag_limit: int = 50,
+    ) -> Dict[str, List[str]]:
+        """Fetch unique threat types, categories, and popular tags in one DB session."""
+        try:
+            with self.db_manager.get_session() as session:
+                return {
+                    "threat_types": self._query_unique_threat_types(session, user_id=user_id),
+                    "categories": self._query_unique_categories(session, user_id=user_id),
+                    "tags": self._query_popular_tags(
+                        session, limit=popular_tag_limit, user_id=user_id
+                    ),
+                }
+        except Exception as e:
+            logger.error(f"Error getting search filter options: {e}")
+            raise
+
     def get_unique_threat_types(self, user_id: Optional[str] = None) -> List[str]:
         """Get list of unique threat types"""
         try:
             with self.db_manager.get_session() as session:
-                query = (
-                    session.query(Report.threat_type)
-                    .distinct()
-                    .filter(Report.threat_type.isnot(None), Report.threat_type != "")
-                )
-                if user_id:
-                    query = query.filter(Report.user_id == user_id)
-
-                results = query.all()
-                return [r[0] for r in results if r[0]]
+                return self._query_unique_threat_types(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting threat types: {e}")
             raise
@@ -2737,16 +3146,7 @@ class ReportStorageService:
         """Get list of unique categories"""
         try:
             with self.db_manager.get_session() as session:
-                query = (
-                    session.query(Report.category)
-                    .distinct()
-                    .filter(Report.category.isnot(None), Report.category != "")
-                )
-                if user_id:
-                    query = query.filter(Report.user_id == user_id)
-
-                results = query.all()
-                return [r[0] for r in results if r[0]]
+                return self._query_unique_categories(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting categories: {e}")
             raise
@@ -2755,88 +3155,81 @@ class ReportStorageService:
         """Most frequent tags, counted in SQL over ``report_tags``."""
         try:
             with self.db_manager.get_session() as session:
-                frequency = func.count(ReportTag.id)
-                query = (
-                    session.query(ReportTag.tag, frequency)
-                    .join(Report, Report.id == ReportTag.report_id)
-                    .filter(self._content_policy_allows())
-                )
-                if user_id:
-                    query = query.filter(Report.user_id == user_id)
-                rows = (
-                    query.group_by(ReportTag.tag)
-                    .order_by(frequency.desc(), ReportTag.tag.asc())
-                    .limit(limit)
-                    .all()
-                )
-                return [tag for tag, _count in rows]
+                return self._query_popular_tags(session, limit=limit, user_id=user_id)
 
         except Exception as e:
             logger.error(f"Error getting popular tags: {e}")
             raise
 
+    @staticmethod
+    def _query_threat_type_stats(
+        session: Session, *, user_id: Optional[str] = None
+    ) -> Dict[str, int]:
+        query = (
+            session.query(Report.threat_type, func.count(Report.id))
+            .group_by(Report.threat_type)
+            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return {threat_type: count for threat_type, count in results}
+
     def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:
         """Get threat type distribution"""
         try:
             with self.db_manager.get_session() as session:
-                from sqlalchemy import func
-
-                query = (
-                    session.query(Report.threat_type, func.count(Report.id))
-                    .group_by(Report.threat_type)
-                    .filter(Report.threat_type.isnot(None), Report.threat_type != "")
-                )
-                if user_id:
-                    query = query.filter(Report.user_id == user_id)
-
-                results = query.all()
-
-                return {threat_type: count for threat_type, count in results}
+                return self._query_threat_type_stats(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting threat type stats: {e}")
             raise
+
+    def _query_quality_score_distribution(
+        self, session: Session, *, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
+        if user_id:
+            quality_filter.append(Report.user_id == user_id)
+
+        # One aggregate row: width_bucket assigns 0-5 scores to five
+        # unit buckets; 5.00 falls in the overflow bucket and joins 4-5.
+        bucket = func.width_bucket(Report.quality_score, 0, 5, 5)
+        statement = select(
+            func.avg(Report.quality_score).label("average"),
+            func.count().filter(bucket == 1).label("b0"),
+            func.count().filter(bucket == 2).label("b1"),
+            func.count().filter(bucket == 3).label("b2"),
+            func.count().filter(bucket == 4).label("b3"),
+            func.count().filter(bucket.in_([5, 6])).label("b4"),
+            func.count().label("total"),
+        ).where(*quality_filter)
+        row = session.execute(statement).one_or_none()
+        if row is None:
+            avg_quality = None
+            values = [0] * 6
+        else:
+            avg_quality = row[0]
+            values = [int(value or 0) for value in row[1:7]]
+        buckets = {
+            "0.0-1.0": values[0],
+            "1.0-2.0": values[1],
+            "2.0-3.0": values[2],
+            "3.0-4.0": values[3],
+            "4.0-5.0": values[4],
+        }
+        total_scored = values[5]
+
+        return {
+            "average": float(avg_quality) if avg_quality is not None else None,
+            "distribution": buckets,
+            "total_scored": total_scored,
+        }
 
     def get_quality_score_distribution(self, user_id: Optional[str] = None) -> Dict[str, Any]:
         """Get quality score statistics and distribution in a single SQL query."""
         try:
             with self.db_manager.get_session() as session:
-                quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
-                if user_id:
-                    quality_filter.append(Report.user_id == user_id)
-
-                # One aggregate row: width_bucket assigns 0-5 scores to five
-                # unit buckets; 5.00 falls in the overflow bucket and joins 4-5.
-                bucket = func.width_bucket(Report.quality_score, 0, 5, 5)
-                statement = select(
-                    func.avg(Report.quality_score).label("average"),
-                    func.count().filter(bucket == 1).label("b0"),
-                    func.count().filter(bucket == 2).label("b1"),
-                    func.count().filter(bucket == 3).label("b2"),
-                    func.count().filter(bucket == 4).label("b3"),
-                    func.count().filter(bucket.in_([5, 6])).label("b4"),
-                    func.count().label("total"),
-                ).where(*quality_filter)
-                row = session.execute(statement).one_or_none()
-                if row is None:
-                    avg_quality = None
-                    values = [0] * 6
-                else:
-                    avg_quality = row[0]
-                    values = [int(value or 0) for value in row[1:7]]
-                buckets = {
-                    "0.0-1.0": values[0],
-                    "1.0-2.0": values[1],
-                    "2.0-3.0": values[2],
-                    "3.0-4.0": values[3],
-                    "4.0-5.0": values[4],
-                }
-                total_scored = values[5]
-
-                return {
-                    "average": float(avg_quality) if avg_quality is not None else None,
-                    "distribution": buckets,
-                    "total_scored": total_scored,
-                }
+                return self._query_quality_score_distribution(session, user_id=user_id)
 
         except Exception as e:
             logger.error(f"Error getting quality score distribution: {e}")

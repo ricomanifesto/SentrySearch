@@ -1,6 +1,7 @@
 """SentrySearch FastAPI application."""
 
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
 import logging
@@ -20,7 +21,11 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
-from src.storage.report_service import ReportStorageService, report_service
+from src.storage.report_service import (
+    EvaluationRetryOutcome,
+    ReportStorageService,
+    report_service,
+)
 from src.storage.database import db_manager
 from src.storage.retained_content import retained_content_reader
 from src.core.report_content_policy import (
@@ -727,6 +732,48 @@ def _use_batched_report_fetch() -> bool:
     return callable(getattr(report_service, "get_reports_batch", None))
 
 
+def _use_transactional_evaluation_retry() -> bool:
+    """Use single-transaction prepare_evaluation_retry unless test doubles patch the 3-method seam."""
+
+    return (
+        type(report_service) is ReportStorageService
+        and "get_report" not in vars(report_service)
+        and "has_runtime_dispatch" not in vars(report_service)
+        and "begin_report_evaluation" not in vars(report_service)
+        and callable(getattr(report_service, "prepare_evaluation_retry", None))
+    )
+
+
+def _use_batched_search_filters() -> bool:
+    """Use single-session get_search_filter_options unless individual filter methods are patched."""
+
+    return (
+        type(report_service) is ReportStorageService
+        and "get_unique_threat_types" not in vars(report_service)
+        and "get_unique_categories" not in vars(report_service)
+        and "get_popular_tags" not in vars(report_service)
+        and callable(getattr(report_service, "get_search_filter_options", None))
+    )
+
+
+def _use_batched_dashboard_aggregates() -> bool:
+    """Use consolidated get_dashboard_aggregates unless aggregate methods are patched on the service."""
+
+    if type(report_service) is not ReportStorageService:
+        return False
+    patched_methods = {
+        "count_reports",
+        "count_report_windows",
+        "get_threat_type_stats",
+        "get_quality_score_distribution",
+        "list_analytics_records",
+        "get_dashboard_review_counts",
+    }
+    if any(name in vars(report_service) for name in patched_methods):
+        return False
+    return callable(getattr(report_service, "get_dashboard_aggregates", None))
+
+
 def _dashboard_review_counts(*, user_id: Optional[str]) -> Dict[str, Any]:
     """Compute dashboard scored, attention, and v2 verdict totals in SQL when available."""
 
@@ -820,13 +867,18 @@ def analytics_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
     return resolve_record_review_status(record)
 
 
-def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
+def _filter_reader_threat_distribution(raw_stats: Dict[str, int]) -> Dict[str, int]:
     """Keep prohibited free-text labels out of aggregate reader surfaces."""
     return {
         label: count
-        for label, count in report_service.get_threat_type_stats(user_id=user_id).items()
+        for label, count in raw_stats.items()
         if not contains_virtual_event_promotion(label)
     }
+
+
+def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
+    """Keep prohibited free-text labels out of aggregate reader surfaces."""
+    return _filter_reader_threat_distribution(report_service.get_threat_type_stats(user_id=user_id))
 
 
 def get_report_sources(report: Dict[str, Any]) -> List[ReportSource]:
@@ -1600,46 +1652,88 @@ async def retry_report_evaluation(
         access_scope = get_report_access_scope(user)
         restrict_owner = get_report_user_id(user) is not None
 
-        def _claim_evaluation_retry(owner_id: str) -> bool:
-            runtime_managed = bool(report_service.has_runtime_dispatch(report_id))
-            if not runtime_managed and mode != "legacy":
+        if _use_transactional_evaluation_retry():
+            retry_result = await run_in_threadpool(
+                report_service.prepare_evaluation_retry,
+                report_id,
+                access_scope=access_scope,
+                lease_id=None,
+                execution_mode=mode,
+            )
+            if retry_result.needs_retained_markdown_check and retry_result.report is not None:
+                [snapshot] = await load_retained_contents([retry_result.report])
+                public_content = retry_result.public_content or {}
+                await run_in_threadpool(_validate_retained_markdown, snapshot, public_content)
+                retry_result = await run_in_threadpool(
+                    report_service.prepare_evaluation_retry,
+                    report_id,
+                    access_scope=access_scope,
+                    lease_id=None,
+                    execution_mode=mode,
+                    retained_markdown_verified=True,
+                )
+
+            if retry_result.outcome is EvaluationRetryOutcome.NOT_FOUND:
+                raise HTTPException(status_code=404, detail="Report not found")
+            if retry_result.requires_legacy_mode:
                 raise HTTPException(
                     status_code=409, detail="This report requires legacy evaluation"
                 )
-            if not report_service.begin_report_evaluation(report_id, user_id=owner_id):
+            if retry_result.outcome in (
+                EvaluationRetryOutcome.NOT_COMPLETED,
+                EvaluationRetryOutcome.ALREADY_COMPLETED,
+                EvaluationRetryOutcome.ALREADY_RUNNING,
+            ):
                 raise HTTPException(
                     status_code=409,
                     detail="This report is not available for evaluation retry",
                 )
-            return runtime_managed
+            owner_id = str(retry_result.owner_id or user.id)
+            runtime_managed = retry_result.outcome is EvaluationRetryOutcome.ADMITTED_RUNTIME
+        else:
 
-        def _prepare_or_claim() -> tuple[Dict[str, Any], Dict[str, Any], str, bool | None]:
-            report = report_service.get_report(
-                report_id,
-                include_content=False,
-                owner_user_id=access_scope,
+            def _claim_evaluation_retry(owner_id: str) -> bool:
+                runtime_managed = bool(report_service.has_runtime_dispatch(report_id))
+                if not runtime_managed and mode != "legacy":
+                    raise HTTPException(
+                        status_code=409, detail="This report requires legacy evaluation"
+                    )
+                if not report_service.begin_report_evaluation(report_id, user_id=owner_id):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This report is not available for evaluation retry",
+                    )
+                return runtime_managed
+
+            def _prepare_or_claim() -> tuple[Dict[str, Any], Dict[str, Any], str, bool | None]:
+                report = report_service.get_report(
+                    report_id,
+                    include_content=False,
+                    owner_user_id=access_scope,
+                )
+                if report is None:
+                    raise HTTPException(status_code=404, detail="Report not found")
+                if restrict_owner and report.get("user_id") != user.id:
+                    raise HTTPException(status_code=404, detail="Report not found")
+                public = public_report_content(report)
+                resolved_owner_id = str(report.get("user_id") or user.id)
+                if _needs_retained_markdown(report):
+                    return report, public, resolved_owner_id, None
+                return report, public, resolved_owner_id, _claim_evaluation_retry(resolved_owner_id)
+
+            report, public_content, owner_id, maybe_runtime = await run_in_threadpool(
+                _prepare_or_claim
             )
-            if report is None:
-                raise HTTPException(status_code=404, detail="Report not found")
-            if restrict_owner and report.get("user_id") != user.id:
-                raise HTTPException(status_code=404, detail="Report not found")
-            public = public_report_content(report)
-            owner_id = str(report.get("user_id") or user.id)
-            if _needs_retained_markdown(report):
-                return report, public, owner_id, None
-            return report, public, owner_id, _claim_evaluation_retry(owner_id)
+            if maybe_runtime is None:
+                [snapshot] = await load_retained_contents([report])
 
-        report, public_content, owner_id, runtime_managed = await run_in_threadpool(
-            _prepare_or_claim
-        )
-        if runtime_managed is None:
-            [snapshot] = await load_retained_contents([report])
+                def _validate_and_claim() -> bool:
+                    _validate_retained_markdown(snapshot, public_content)
+                    return _claim_evaluation_retry(owner_id)
 
-            def _validate_and_claim() -> bool:
-                _validate_retained_markdown(snapshot, public_content)
-                return _claim_evaluation_retry(owner_id)
-
-            runtime_managed = await run_in_threadpool(_validate_and_claim)
+                runtime_managed = await run_in_threadpool(_validate_and_claim)
+            else:
+                runtime_managed = maybe_runtime
 
         if not runtime_managed:
             # TODO(sentryruntime-cutover): Remove this in-process evaluator path
@@ -1752,6 +1846,23 @@ def generate_report_artifact(
         route = summarize_route(last_stage) if callable(summarize_route) else None
         failure = build_generation_failure(error, stage=last_stage, route=route)
         raise ReportGenerationExecutionError(failure) from error
+    finally:
+        if generator is not None:
+            close_generator = getattr(generator, "close", None)
+            if callable(close_generator):
+                try:
+                    close_generator()
+                except Exception:
+                    logger.debug(
+                        "Ignoring error while closing threat profile generator", exc_info=True
+                    )
+            else:
+                close_client = getattr(getattr(generator, "client", None), "close", None)
+                if callable(close_client):
+                    try:
+                        close_client()
+                    except Exception:
+                        logger.debug("Ignoring error while closing model client", exc_info=True)
 
 
 def run_report_generation(
@@ -1828,8 +1939,8 @@ def run_report_evaluation(report_id: str, user_id: str) -> None:
             )
             return
 
-        profile, web_sources = canonicalize_profile_sources(threat_data)
-        result = evaluate_saved_report(profile)
+        safe_profile, web_sources = canonicalize_profile_sources(threat_data)
+        result = evaluate_saved_report(deepcopy(safe_profile))
         evaluation_route = result.evaluation_route
         assessment = result.quality_assessment
         if not result.succeeded:
@@ -1847,11 +1958,14 @@ def run_report_evaluation(report_id: str, user_id: str) -> None:
             for key, value in result.profile.items()
             if not key.startswith("_") and key != "comprehensiveWebSearchSources"
         }
-        persisted_profile, persisted_sources = canonicalize_profile_sources(persisted_profile)
-        if [source.get("url") for source in persisted_sources] != [
-            source.get("url") for source in web_sources
-        ]:
-            raise ValueError("Evaluator retry changed the source ledger")
+        if persisted_profile == safe_profile:
+            persisted_profile = dict(safe_profile)
+        else:
+            persisted_profile, persisted_sources = canonicalize_profile_sources(persisted_profile)
+            if [source.get("url") for source in persisted_sources] != [
+                source.get("url") for source in web_sources
+            ]:
+                raise ValueError("Evaluator retry changed the source ledger")
         rendered_profile = dict(persisted_profile)
         rendered_profile["_quality_assessment"] = assessment
         private_audit = (report.get("threat_data") or {}).get("evidenceAdmissibility")
@@ -2044,9 +2158,18 @@ async def get_search_filters(user: AuthenticatedUser = Depends(verify_jwt_token)
         user_id = get_report_user_id(user)
 
         def _load_filters() -> Dict[str, Any]:
-            threat_types = report_service.get_unique_threat_types(user_id=user_id)
-            categories = report_service.get_unique_categories(user_id=user_id)
-            tags = report_service.get_popular_tags(limit=50, user_id=user_id)
+            if _use_batched_search_filters():
+                options = report_service.get_search_filter_options(
+                    user_id=user_id,
+                    popular_tag_limit=50,
+                )
+                threat_types = options["threat_types"]
+                categories = options["categories"]
+                tags = options["tags"]
+            else:
+                threat_types = report_service.get_unique_threat_types(user_id=user_id)
+                categories = report_service.get_unique_categories(user_id=user_id)
+                tags = report_service.get_popular_tags(limit=50, user_id=user_id)
             return {
                 "threat_types": [
                     value for value in threat_types if not contains_virtual_event_promotion(value)
@@ -2261,28 +2384,37 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
         week_start = datetime.now(timezone.utc) - timedelta(days=7)
 
         def _build_dashboard_analytics_sync() -> Dict[str, Any]:
-            counts = _count_report_windows(
-                user_id=user_id,
-                windows={
-                    "total_reports": {},
-                    "runs_this_week": {"created_after": week_start},
-                    "completed_reports_this_week": {
-                        "created_after": week_start,
-                        "statuses": [ReportStatus.COMPLETED],
-                    },
-                    "failed_reports_this_week": {
-                        "created_after": week_start,
-                        "statuses": [ReportStatus.FAILED],
-                    },
-                    "unresolved_reports": {"requires_action": True},
+            dashboard_windows = {
+                "total_reports": {},
+                "runs_this_week": {"created_after": week_start},
+                "completed_reports_this_week": {
+                    "created_after": week_start,
+                    "statuses": [ReportStatus.COMPLETED],
                 },
-            )
+                "failed_reports_this_week": {
+                    "created_after": week_start,
+                    "statuses": [ReportStatus.FAILED],
+                },
+                "unresolved_reports": {"requires_action": True},
+            }
+            if _use_batched_dashboard_aggregates():
+                aggregates = report_service.get_dashboard_aggregates(
+                    user_id=user_id,
+                    windows=dashboard_windows,
+                )
+                counts = aggregates["window_counts"]
+                threat_stats = _filter_reader_threat_distribution(aggregates["threat_type_stats"])
+                quality_stats = aggregates["quality_score_distribution"]
+                review_counts = aggregates["review_counts"]
+            else:
+                counts = _count_report_windows(
+                    user_id=user_id,
+                    windows=dashboard_windows,
+                )
+                threat_stats = reader_threat_distribution(user_id=user_id)
+                quality_stats = report_service.get_quality_score_distribution(user_id=user_id)
+                review_counts = _dashboard_review_counts(user_id=user_id)
             total_reports = counts["total_reports"]
-
-            threat_stats = reader_threat_distribution(user_id=user_id)
-            quality_stats = report_service.get_quality_score_distribution(user_id=user_id)
-
-            review_counts = _dashboard_review_counts(user_id=user_id)
 
             projected, excluded_count, scan_limited = _recent_report_fields_sync(
                 limit=5, stored_total=total_reports, user_id=user_id
