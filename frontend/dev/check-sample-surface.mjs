@@ -169,6 +169,21 @@ const expectations = [
     source: sample,
     absentPattern: /2-5 min|30-60s/,
   },
+  {
+    name: 'includes an analyst inspection guide heading on the sample page',
+    source: sample,
+    pattern: /What to inspect in this sample/,
+  },
+  {
+    name: 'frames the three analyst proof points in plain language',
+    source: sample,
+    pattern: /Claim-to-source binding[\s\S]*Detection & triage starter[\s\S]*Separate gate & human review/,
+  },
+  {
+    name: 'replaces internal schema-fixture jargon in the public sample header caveat',
+    source: sample,
+    absentPattern: /retained schema-4 fixture/,
+  },
 ];
 
 const failures = expectations.filter(({ source, pattern, absentPattern }) => {

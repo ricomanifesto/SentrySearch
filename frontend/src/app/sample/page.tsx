@@ -16,6 +16,24 @@ const sampleSignals = [
   { label: 'Sources', value: `${SAMPLE_REPORT.web_sources.length} cited`, detail: 'Open and inspect each source' },
 ];
 
+const sampleInspectionPoints = [
+  {
+    step: '01',
+    title: 'Claim-to-source binding',
+    body: 'Inline [S1]–[S3] citations jump directly to captured product docs, MITRE ATT&CK S0154, and CISA AA23-187A in the Sources rail.',
+  },
+  {
+    step: '02',
+    title: 'Detection & triage starter',
+    body: 'Includes process-creation Sigma logic and network callback hunting steps alongside dual-use context so defenders investigate behavior rather than a bare indicator.',
+  },
+  {
+    step: '03',
+    title: 'Separate gate & human review',
+    body: `Automated binary checks (${SAMPLE_REPORT.checks_passed}/${SAMPLE_REPORT.checks_total} passed) verify structural completeness, while analyst acceptance and handoff remain explicit human decisions.`,
+  },
+];
+
 export default function SampleReport() {
   return (
     <main data-surface="sample-report" className="overflow-x-hidden bg-[var(--surface-0)]">
@@ -50,13 +68,15 @@ export default function SampleReport() {
             </span>
           </div>
           <p className="mt-4 max-w-2xl text-lg leading-8 text-zinc-600">
-            A curated, source-backed profile showing how the production renderer presents
-            narrative, code, metadata, and citation evidence for review.
+            Turn scattered advisories into one reviewable profile combining adversary behavior,
+            ATT&amp;CK context, inline [S1]–[S3] source links, an experimental Sigma detection
+            starter, and prioritized mitigations without chasing separate tabs.
           </p>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-500">
             This sample is intentionally shorter than a generated report and omits the full
-            research methodology, raw extraction record, and evaluator appendix. It is a retained
-            schema-4 fixture, so current snapshot-verified admissibility is intentionally unassessed.
+            research methodology, raw extraction record, and evaluator appendix. Inline claims
+            are bound to the captured sources in the side rail, while live snapshot-admissibility
+            verification runs on newly generated workspace reports rather than this static example.
           </p>
         </header>
 
@@ -70,7 +90,35 @@ export default function SampleReport() {
           ))}
         </dl>
 
-        <div className="fade-up fade-up-2 mt-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+        <section
+          aria-labelledby="sample-inspection-heading"
+          className="fade-up fade-up-2 mt-8"
+        >
+          <h2
+            id="sample-inspection-heading"
+            className="text-sm font-semibold text-zinc-950"
+          >
+            What to inspect in this sample
+          </h2>
+          <ol className="mt-3 grid gap-4 md:grid-cols-3">
+            {sampleInspectionPoints.map((point) => (
+              <li
+                key={point.title}
+                className="rounded-xl border border-zinc-200 bg-white p-5"
+              >
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-sm font-medium tabular-nums text-blue-700">
+                    {point.step}
+                  </span>
+                  <h3 className="text-base font-semibold text-zinc-950">{point.title}</h3>
+                </div>
+                <p className="mt-2 text-sm leading-6 text-zinc-600">{point.body}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <div className="fade-up fade-up-3 mt-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
           <section className="order-last min-w-0 rounded-xl border border-zinc-200 bg-white p-6 sm:p-8 lg:order-first">
             <p className="text-base font-semibold text-zinc-950">Intelligence narrative</p>
             <ReportNarrative markdown={SAMPLE_REPORT.markdown_content ?? ''} />
