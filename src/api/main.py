@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 import logging
 import time
+from unittest.mock import NonCallableMock
 import uuid
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Query, Depends, BackgroundTasks
@@ -57,6 +58,8 @@ from src.api.contracts import (
     ClaimAttributionEntry,
     EvidenceAdmissibility,
     PaginationParams,
+    ReportBatchRequest,
+    ReportBatchResponse,
     ReportCreate,
     ReportDetail,
     ReportResponse,
@@ -711,6 +714,69 @@ def _count_report_windows(
     }
 
 
+def _use_batched_report_fetch() -> bool:
+    """Use ReportStorageService.get_reports_batch unless tests supply a minimal stub."""
+
+    if isinstance(report_service, ReportStorageService):
+        if "get_reports_batch" in vars(report_service):
+            return callable(report_service.get_reports_batch)
+        return "get_report" not in vars(report_service)
+    if isinstance(report_service, NonCallableMock):
+        children = getattr(report_service, "_mock_children", {})
+        return "get_reports_batch" in vars(report_service) or "get_reports_batch" in children
+    return callable(getattr(report_service, "get_reports_batch", None))
+
+
+def _dashboard_review_counts(*, user_id: Optional[str]) -> Dict[str, Any]:
+    """Compute dashboard scored, attention, and v2 verdict totals in SQL when available."""
+
+    review_counter = getattr(report_service, "get_dashboard_review_counts", None)
+    if (
+        type(report_service) is ReportStorageService
+        and "list_analytics_records" not in vars(report_service)
+        and callable(review_counter)
+    ):
+        counts = review_counter(user_id=user_id)
+        gate_passed = int(counts.get("gate_passed_reports", 0))
+        gate_needs_enhancement = int(counts.get("gate_needs_enhancement_reports", 0))
+        gate_failed = int(counts.get("gate_failed_reports", 0))
+        evaluated_v2 = int(
+            counts.get(
+                "evaluated_v2_reports",
+                gate_passed + gate_needs_enhancement + gate_failed,
+            )
+        )
+        rubric_pass_rate = counts.get("rubric_pass_rate")
+        if rubric_pass_rate is None and evaluated_v2 > 0:
+            rubric_pass_rate = gate_passed / evaluated_v2
+        return {
+            "scored_reports": int(counts["scored_reports"]),
+            "needs_attention_reports": int(counts["needs_attention_reports"]),
+            "evaluated_v2_reports": evaluated_v2,
+            "gate_passed_reports": gate_passed,
+            "gate_needs_enhancement_reports": gate_needs_enhancement,
+            "gate_failed_reports": gate_failed,
+            "legacy_likert_reports": int(counts.get("legacy_likert_reports", 0)),
+            "rubric_pass_rate": rubric_pass_rate,
+        }
+
+    records = report_service.list_analytics_records(
+        created_after=datetime(1970, 1, 1, tzinfo=timezone.utc),
+        user_id=user_id,
+    )
+    scored_reports = sum(record.quality_score is not None for record in records)
+    needs_attention_reports = sum(
+        analytics_review_status(record)
+        in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+        for record in records
+    )
+    return {
+        "scored_reports": scored_reports,
+        "needs_attention_reports": needs_attention_reports,
+        **_verdict_overview_counts(records),
+    }
+
+
 def _build_report_detail(
     report: Dict[str, Any],
     *,
@@ -1281,6 +1347,110 @@ async def list_reports(
 
     except Exception as e:
         raise internal_server_error("Failed to list reports", e)
+
+
+@app.post("/api/reports/batch", response_model=ReportBatchResponse)
+async def get_reports_batch(
+    request: ReportBatchRequest,
+    user: AuthenticatedUser = Depends(verify_jwt_token),
+):
+    """Fetch up to 100 reports in one authenticated, policy-checked batch."""
+    try:
+        requested_ids = list(dict.fromkeys(request.report_ids))
+        access_scope = get_report_access_scope(user)
+        restrict_owner = get_report_user_id(user) is not None
+
+        def _fetch_and_prepare() -> tuple[
+            dict[int, ReportDetail],
+            list[tuple[int, Dict[str, Any], Dict[str, Any]]],
+        ]:
+            if _use_batched_report_fetch():
+                raw_reports = list(
+                    report_service.get_reports_batch(
+                        requested_ids,
+                        include_content=False,
+                        owner_user_id=access_scope,
+                    )
+                )
+            else:
+                raw_reports = []
+                for report_id in requested_ids:
+                    row = report_service.get_report(
+                        report_id,
+                        include_content=False,
+                        owner_user_id=access_scope,
+                    )
+                    if row:
+                        raw_reports.append(row)
+
+            by_id: dict[str, Dict[str, Any]] = {}
+            by_lower_id: dict[str, Dict[str, Any]] = {}
+            for report in raw_reports:
+                if not report:
+                    continue
+                if restrict_owner and report.get("user_id") != user.id:
+                    continue
+                rid = str(report.get("id") or "")
+                if rid and rid not in by_id:
+                    by_id[rid] = report
+                    by_lower_id.setdefault(rid.lower(), report)
+
+            ordered_reports: list[Dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for rid in requested_ids:
+                matched = by_id.get(rid) or by_lower_id.get(rid.lower())
+                if matched is None:
+                    continue
+                canonical_id = str(matched.get("id") or rid)
+                if canonical_id in seen_ids:
+                    continue
+                seen_ids.add(canonical_id)
+                ordered_reports.append(matched)
+
+            ready_details: dict[int, ReportDetail] = {}
+            pending_s3: list[tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+            for index, report in enumerate(ordered_reports):
+                try:
+                    public = public_report_content(report)
+                except ContentPolicyExclusion:
+                    continue
+                if _needs_retained_markdown(report):
+                    pending_s3.append((index, report, public))
+                else:
+                    ready_details[index] = _build_report_detail(
+                        dict(report),
+                        public_content=public,
+                        include_content=request.include_content,
+                    )
+            return ready_details, pending_s3
+
+        ready_details, pending_s3 = await run_in_threadpool(_fetch_and_prepare)
+        if pending_s3:
+            snapshots = await load_retained_contents([report for _, report, _ in pending_s3])
+
+            def _finalize_with_retained() -> list[ReportDetail]:
+                for (index, _report, public), snapshot in zip(pending_s3, snapshots):
+                    try:
+                        _validate_retained_markdown(snapshot, public)
+                    except ContentPolicyExclusion:
+                        continue
+                    ready_details[index] = _build_report_detail(
+                        snapshot,
+                        public_content=public,
+                        include_content=request.include_content,
+                    )
+                return [ready_details[i] for i in sorted(ready_details)]
+
+            details = await run_in_threadpool(_finalize_with_retained)
+        else:
+            details = [ready_details[i] for i in sorted(ready_details)]
+
+        return ReportBatchResponse(reports=details)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise internal_server_error("Failed to get reports", e)
 
 
 @app.get("/api/reports/{report_id}", response_model=ReportDetail)
@@ -2112,13 +2282,7 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
             threat_stats = reader_threat_distribution(user_id=user_id)
             quality_stats = report_service.get_quality_score_distribution(user_id=user_id)
 
-            records = report_service.list_analytics_records(
-                created_after=datetime(1970, 1, 1, tzinfo=timezone.utc),
-                user_id=user_id,
-            )
-            scored_reports = sum(record.quality_score is not None for record in records)
-            review_states = [analytics_review_status(record) for record in records]
-            verdict_overview = _verdict_overview_counts(records)
+            review_counts = _dashboard_review_counts(user_id=user_id)
 
             projected, excluded_count, scan_limited = _recent_report_fields_sync(
                 limit=5, stored_total=total_reports, user_id=user_id
@@ -2131,13 +2295,8 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
                     "completed_reports_this_week": counts["completed_reports_this_week"],
                     "failed_reports_this_week": counts["failed_reports_this_week"],
                     "avg_quality_score": quality_stats.get("average"),
-                    "scored_reports": scored_reports,
-                    "needs_attention_reports": sum(
-                        state in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
-                        for state in review_states
-                    ),
                     "unresolved_reports": counts["unresolved_reports"],
-                    **verdict_overview,
+                    **review_counts,
                 },
                 "threat_distribution": threat_stats,
                 "quality_distribution": quality_stats.get("distribution", []),

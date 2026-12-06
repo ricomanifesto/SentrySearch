@@ -1216,3 +1216,383 @@ def test_list_analytics_records_loads_quality_assessment_and_latest_disposition_
     assert records[0].evaluation_status.value == "completed"
     assert records[0].evaluation_verdict is EvaluationVerdict.PASS
     assert records[0].analyst_disposition is AnalystDisposition.ACCEPTED
+
+
+def test_get_reports_batch_deduplicates_preserves_order_and_batches_dispositions():
+    v2_assessment = {
+        "evaluation_schema_version": 2,
+        "verdict": "pass",
+        "overall_score": None,
+        "checks_passed": 12,
+        "checks_total": 12,
+        "blocking_failures": 0,
+        "advisory_failures": 0,
+    }
+    report_a = Report(
+        id="report-a",
+        tool_name="Tool A",
+        status="completed",
+        evaluation_status="completed",
+        evaluation_attempts=1,
+        quality_score=4.2,
+        user_id="owner-1",
+    )
+    report_b = Report(
+        id="report-b",
+        tool_name="Tool B",
+        status="completed",
+        evaluation_status="completed",
+        evaluation_attempts=1,
+        quality_score=None,
+        quality_assessment=v2_assessment,
+        user_id="owner-1",
+    )
+    event_b = ReportDispositionEvent(
+        id="event-b",
+        report_id="report-b",
+        reviewer_user_id="owner-1",
+        disposition=AnalystDisposition.ACCEPTED.value,
+        evaluation_attempt=1,
+        created_at=datetime(2026, 8, 15, 12, tzinfo=timezone.utc),
+    )
+    queried_models: list[Any] = []
+    report_filters: list[str] = []
+    disposition_filters: list[str] = []
+
+    class FakeQuery:
+        def __init__(self, model: Any):
+            self.model = model
+
+        def filter(self, *expressions: Any):
+            compiled = [str(expr.compile(dialect=postgresql.dialect())) for expr in expressions]
+            if self.model is Report:
+                report_filters.extend(compiled)
+            elif self.model is ReportDispositionEvent:
+                disposition_filters.extend(compiled)
+            return self
+
+        def order_by(self, *_args: Any):
+            return self
+
+        def all(self):
+            if self.model is Report:
+                # Deliberately return rows out of caller order.
+                return [report_a, report_b]
+            if self.model is ReportDispositionEvent:
+                return [event_b]
+            return []
+
+    class FakeSession:
+        def query(self, model: Any):
+            queried_models.append(model)
+            return FakeQuery(model)
+
+    session_opens = 0
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            nonlocal session_opens
+            session_opens += 1
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    assert service.get_reports_batch([], owner_user_id="owner-1") == []
+    assert session_opens == 0
+
+    results = service.get_reports_batch(
+        ["report-b", "report-a", "report-b", "report-missing"],
+        include_content=False,
+        owner_user_id="owner-1",
+    )
+
+    assert session_opens == 1
+    assert queried_models == [Report, ReportDispositionEvent]
+    assert any("reports.id IN" in expr for expr in report_filters)
+    assert any("reports.user_id =" in expr for expr in report_filters)
+    assert any("report_disposition_events.report_id IN" in expr for expr in disposition_filters)
+    assert [row["id"] for row in results] == ["report-b", "report-a"]
+    assert results[0]["analyst_disposition"] == AnalystDisposition.ACCEPTED.value
+    assert results[0]["quality_assessment"] == v2_assessment
+    assert results[1]["analyst_disposition"] == AnalystDisposition.UNREVIEWED.value
+
+
+def test_get_dashboard_review_counts_aggregates_in_one_query_when_reconciled():
+    statements: list[str] = []
+
+    class FakeSession:
+        def execute(self, statement: Any):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(
+                    one=lambda: {
+                        "scored_reports": 11,
+                        "reconciled_attention": 4,
+                        "unreconciled_count": 0,
+                        "gate_passed_reports": 6,
+                        "gate_needs_enhancement_reports": 2,
+                        "gate_failed_reports": 2,
+                        "legacy_likert_reports": 11,
+                    }
+                )
+            )
+
+        def query(self, *_args: Any):
+            raise AssertionError("Reconciled rows must not trigger a fallback row query")
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    counts = service.get_dashboard_review_counts(user_id="analyst-user")
+
+    assert counts == {
+        "scored_reports": 11,
+        "needs_attention_reports": 4,
+        "evaluated_v2_reports": 10,
+        "gate_passed_reports": 6,
+        "gate_needs_enhancement_reports": 2,
+        "gate_failed_reports": 2,
+        "legacy_likert_reports": 11,
+        "rubric_pass_rate": 0.6,
+    }
+    assert len(statements) == 1
+    assert "FILTER (WHERE" in statements[0]
+    assert "reports.quality_score IS NOT NULL" in statements[0]
+    assert "reports.reader_state_version IS DISTINCT FROM" in statements[0]
+    assert "reports.user_id =" in statements[0]
+    assert "report_artifacts.policy_status" in statements[0]
+    assert "reports.quality_assessment ->>" in statements[0]
+
+
+def test_get_dashboard_review_counts_matches_analytics_review_and_verdict_overview_with_unreconciled_rows():
+    from src.api import main as api_main
+    from src.domain.reports import READER_STATE_VERSION
+
+    v2_pass = {
+        "evaluation_schema_version": 2,
+        "verdict": "pass",
+        "overall_score": None,
+        "checks_passed": 12,
+        "checks_total": 12,
+        "blocking_failures": 0,
+        "advisory_failures": 0,
+        "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
+    }
+    v2_enhance = {
+        "evaluation_schema_version": 2,
+        "verdict": "needs_enhancement",
+        "overall_score": None,
+        "checks_passed": 10,
+        "checks_total": 12,
+        "blocking_failures": 0,
+        "advisory_failures": 2,
+        "summary": {"passed_sections": 3, "failed_sections": 1, "unavailable_sections": 0},
+    }
+    v2_fail = {
+        "evaluation_schema_version": 2,
+        "verdict": "fail",
+        "overall_score": None,
+        "checks_passed": 6,
+        "checks_total": 12,
+        "blocking_failures": 2,
+        "advisory_failures": 4,
+        "summary": {"passed_sections": 1, "failed_sections": 3, "unavailable_sections": 0},
+    }
+
+    reconciled_rows = [
+        # Reconciled v2 pass -> reviewable
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=None,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="completed",
+            quality_assessment=v2_pass,
+            review_status=ReviewStatus.REVIEWABLE.value,
+            evidence_admissibility_status="passed",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=READER_STATE_VERSION,
+        ),
+        # Reconciled v2 needs_enhancement -> needs_attention
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=None,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="completed",
+            quality_assessment=v2_enhance,
+            review_status=ReviewStatus.NEEDS_ATTENTION.value,
+            evidence_admissibility_status="passed",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=READER_STATE_VERSION,
+        ),
+        # Reconciled legacy Likert scored -> needs_attention
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=2.5,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="completed",
+            quality_assessment=None,
+            review_status=ReviewStatus.NEEDS_ATTENTION.value,
+            evidence_admissibility_status="blocked",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=READER_STATE_VERSION,
+        ),
+    ]
+    unreconciled_rows = [
+        # Unreconciled v2 fail with null review_status -> derives needs_attention
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=None,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="completed",
+            quality_assessment=v2_fail,
+            review_status=None,
+            evidence_admissibility_status="passed",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=None,
+        ),
+        # Unreconciled failed evaluator -> unrecorded verdict, derives needs_evaluation
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=None,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="failed",
+            quality_assessment=None,
+            review_status=None,
+            evidence_admissibility_status="unassessed",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=None,
+        ),
+        # Unreconciled legacy Likert scored -> legacy_likert verdict, derives needs_attention
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=4.0,
+            processing_time_ms=100,
+            status="completed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status=None,
+            quality_assessment=None,
+            review_status=None,
+            evidence_admissibility_status="unassessed",
+            generation_error_code=None,
+            generation_failure_stage=None,
+            analyst_disposition=None,
+            reader_state_version=0,
+        ),
+        # Unreconciled failed generation -> unrecorded verdict, derives generation_failed
+        SimpleNamespace(
+            created_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+            quality_score=None,
+            processing_time_ms=100,
+            status="failed",
+            threat_type="malware",
+            generation_route=None,
+            synthesis_route=None,
+            evaluation_status="unrecorded",
+            quality_assessment=None,
+            review_status=None,
+            evidence_admissibility_status="unassessed",
+            generation_error_code="unknown",
+            generation_failure_stage="researching",
+            analyst_disposition=None,
+            reader_state_version=None,
+        ),
+    ]
+
+    all_rows = reconciled_rows + unreconciled_rows
+    expected_records = [ReportStorageService._analytics_record_from_row(row) for row in all_rows]
+    expected_scored = sum(r.quality_score is not None for r in expected_records)
+    expected_attention = sum(
+        api_main.analytics_review_status(r)
+        in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+        for r in expected_records
+    )
+    expected_verdict_overview = api_main._verdict_overview_counts(expected_records)
+
+    fallback_filters: list[str] = []
+
+    class FakeQuery:
+        def filter(self, *expressions: Any):
+            fallback_filters.extend(
+                str(expr.compile(dialect=postgresql.dialect())) for expr in expressions
+            )
+            return self
+
+        def all(self):
+            return unreconciled_rows
+
+    class FakeSession:
+        def execute(self, _statement: Any):
+            return SimpleNamespace(
+                mappings=lambda: SimpleNamespace(
+                    one=lambda: {
+                        "scored_reports": expected_scored,
+                        "reconciled_attention": 2,
+                        "unreconciled_count": len(unreconciled_rows),
+                        "gate_passed_reports": expected_verdict_overview["gate_passed_reports"],
+                        "gate_needs_enhancement_reports": expected_verdict_overview[
+                            "gate_needs_enhancement_reports"
+                        ],
+                        "gate_failed_reports": expected_verdict_overview["gate_failed_reports"],
+                        "legacy_likert_reports": expected_verdict_overview["legacy_likert_reports"],
+                    }
+                )
+            )
+
+        def query(self, *_args: Any):
+            return FakeQuery()
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+
+    counts = service.get_dashboard_review_counts(user_id="analyst-user")
+
+    assert counts == {
+        "scored_reports": expected_scored,
+        "needs_attention_reports": expected_attention,
+        **expected_verdict_overview,
+    }
+    assert any("reports.reader_state_version IS DISTINCT FROM" in expr for expr in fallback_filters)

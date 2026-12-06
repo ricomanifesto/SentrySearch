@@ -148,6 +148,15 @@ export interface ReportDetail extends Report {
   disposition_history: AnalystDispositionEvent[];
 }
 
+export interface ReportBatchRequest {
+  report_ids: string[];
+  include_content?: boolean;
+}
+
+export interface ReportBatchResponse {
+  reports: ReportDetail[];
+}
+
 export interface AnalystDispositionEvent {
   id: string;
   disposition: StoredAnalystDisposition;

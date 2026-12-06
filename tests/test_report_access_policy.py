@@ -105,6 +105,33 @@ def test_report_id_operations_include_the_requested_owner_in_the_query(operation
         assert locks == [True]
 
 
+def test_get_reports_batch_includes_requested_owner_and_id_list_in_query():
+    filters = []
+
+    class Query:
+        def filter(self, *expressions):
+            filters.extend(expressions)
+            return self
+
+        def all(self):
+            return []
+
+    @contextmanager
+    def get_session():
+        yield SimpleNamespace(query=lambda _: Query())
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = SimpleNamespace(get_session=get_session)
+    assert service.get_reports_batch(["report-1", "report-2"], owner_user_id="owner") == []
+    compiled = [str(expr.compile(dialect=postgresql.dialect())) for expr in filters]
+    assert any("reports.id IN" in expr for expr in compiled)
+    assert any("reports.user_id =" in expr for expr in compiled)
+    assert any("owner" in expr.compile().params.values() for expr in filters)
+
+    with pytest.raises(ValueError):
+        service.get_reports_batch(["report-1"], owner_user_id="")
+
+
 @pytest.mark.parametrize(
     "operation",
     ["get_report", "append_report_disposition", "retry_report_evaluation"],

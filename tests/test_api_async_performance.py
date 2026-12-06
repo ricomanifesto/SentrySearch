@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import Mock
 import uuid
 
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
@@ -80,6 +80,7 @@ def _sample_report(*, with_s3: bool = False) -> dict[str, Any]:
         "readiness_check",
         "list_reports",
         "get_report",
+        "get_reports_batch",
         "append_report_disposition",
         "retry_report_evaluation",
         "delete_report",
@@ -135,6 +136,19 @@ def test_async_routes_offload_blocking_storage_work_concurrently(monkeypatch, en
                     "user_id": ANALYST.id,
                     "status": "completed",
                 }
+            )
+
+        def get_reports_batch(self, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return record_blocking_sleep(
+                [
+                    {
+                        "id": "report-1",
+                        "tool_name": "Concurrent Tool",
+                        "created_at": datetime(2026, 8, 15, 12, 0, tzinfo=timezone.utc),
+                        "user_id": ANALYST.id,
+                        "status": "completed",
+                    }
+                ]
             )
 
         def append_report_disposition(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -196,6 +210,11 @@ def test_async_routes_offload_blocking_storage_work_concurrently(monkeypatch, en
             return api_main.list_reports(api_main.PaginationParams(), ANALYST)
         if endpoint == "get_report":
             return api_main.get_report("report-1", False, ANALYST)
+        if endpoint == "get_reports_batch":
+            return api_main.get_reports_batch(
+                api_main.ReportBatchRequest(report_ids=["report-1"], include_content=False),
+                ANALYST,
+            )
         if endpoint == "append_report_disposition":
             return api_main.append_report_disposition(
                 "report-1",
@@ -701,3 +720,288 @@ def test_health_and_readiness_probe_state_helpers():
     errored_resp = errored.to_response()
     assert not isinstance(errored_resp, dict)
     assert errored_resp.body == b'{"status":"unready","error":"Readiness check failed"}'
+
+
+@pytest.mark.parametrize("include_content", [True, False])
+def test_batch_reports_authenticates_once_enforces_owner_and_policy_with_single_s3_batch(
+    monkeypatch, include_content
+):
+    from src.storage.retained_content import RetainedContentReader
+
+    report_1 = {
+        **_sample_report(with_s3=True),
+        "id": "r-1",
+        "_markdown_s3_key": "r-1.md",
+        "quality_score": None,
+        "quality_assessment": {
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "overall_score": None,
+            "checks_passed": 12,
+            "checks_total": 12,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
+        },
+    }
+    report_2 = {**_sample_report(with_s3=True), "id": "r-2", "_markdown_s3_key": "r-2.md"}
+    other_owner = {
+        **_sample_report(with_s3=True),
+        "id": "r-other",
+        "user_id": "someone-else",
+        "_markdown_s3_key": "r-other.md",
+    }
+    profile_blocked = {
+        **_sample_report(with_s3=True),
+        "id": "r-profile-blocked",
+        "tool_name": "[Virtual Event] Register now",
+        "_markdown_s3_key": "r-profile-blocked.md",
+    }
+    s3_blocked = {
+        **_sample_report(with_s3=True),
+        "id": "r-s3-blocked",
+        "_markdown_s3_key": "r-s3-blocked.md",
+    }
+    inline_report = {**_sample_report(with_s3=False), "id": "r-inline"}
+
+    service = Mock()
+    # Deliberately return rows out of order and include an unowned row to verify defense-in-depth.
+    service.get_reports_batch.return_value = [
+        report_1,
+        other_owner,
+        profile_blocked,
+        s3_blocked,
+        inline_report,
+        report_2,
+    ]
+    markdown_by_key = {
+        "r-1.md": "# Report 1\n\nLegitimate security analysis.",
+        "r-2.md": "# Report 2\n\nLegitimate security analysis.",
+        "r-s3-blocked.md": "# Blocked\n\n[Virtual Event] Register now for our webinar.",
+    }
+    service.s3_manager.download_content.side_effect = lambda key: markdown_by_key[key]
+    monkeypatch.setattr(api_main, "report_service", service)
+
+    s3_batch_calls: list[list[str]] = []
+    orig_load_retained = api_main.load_retained_contents
+
+    async def spy_load_retained(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        s3_batch_calls.append([str(r["id"]) for r in reports])
+        return await orig_load_retained(reports)
+
+    monkeypatch.setattr(api_main, "load_retained_contents", spy_load_retained)
+
+    reader = RetainedContentReader(max_workers=4, timeout_seconds=2.0)
+    monkeypatch.setattr(api_main, "retained_content_reader", reader)
+
+    auth_calls = 0
+
+    async def fake_user() -> AuthenticatedUser:
+        nonlocal auth_calls
+        auth_calls += 1
+        return ANALYST
+
+    async def scenario() -> Any:
+        api_main.app.dependency_overrides[api_main.verify_jwt_token] = fake_user
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=api_main.app), base_url="http://testserver"
+            ) as client:
+                return await client.post(
+                    "/api/reports/batch",
+                    json={
+                        "report_ids": [
+                            " r-2 ",
+                            "r-other",
+                            "r-profile-blocked",
+                            "r-s3-blocked",
+                            "r-inline",
+                            "r-1",
+                            "r-2",
+                        ],
+                        "include_content": include_content,
+                    },
+                )
+        finally:
+            api_main.app.dependency_overrides.clear()
+
+    try:
+        response = asyncio.run(scenario())
+    finally:
+        reader.close()
+
+    assert response.status_code == 200
+    assert auth_calls == 1
+    service.get_reports_batch.assert_called_once_with(
+        ["r-2", "r-other", "r-profile-blocked", "r-s3-blocked", "r-inline", "r-1"],
+        include_content=False,
+        owner_user_id=ANALYST.id,
+    )
+    # Exactly one S3 batch call covering only owned, profile-clean rows needing S3.
+    assert s3_batch_calls == [["r-2", "r-s3-blocked", "r-1"]]
+    payload = response.json()
+    assert [item["id"] for item in payload["reports"]] == ["r-2", "r-inline", "r-1"]
+    assert payload["reports"][2]["evaluation_verdict"] == "pass"
+    assert payload["reports"][2]["evaluation_schema_version"] == 2
+    assert payload["reports"][2]["checks_passed"] == 12
+    assert payload["reports"][2]["checks_total"] == 12
+    assert payload["reports"][2]["blocking_failures"] == 0
+    assert payload["reports"][2]["advisory_failures"] == 0
+    if include_content:
+        assert payload["reports"][0]["markdown_content"] == markdown_by_key["r-2.md"]
+        assert payload["reports"][1]["markdown_content"] == inline_report["markdown_content"]
+        assert payload["reports"][2]["markdown_content"] == markdown_by_key["r-1.md"]
+    else:
+        assert all(item["markdown_content"] is None for item in payload["reports"])
+
+
+@pytest.mark.parametrize(
+    "report_ids",
+    [
+        [],
+        ["   "],
+        ["valid-id", ""],
+        [f"r-{i}" for i in range(101)],
+    ],
+)
+def test_batch_reports_rejects_invalid_id_lists_with_422(report_ids):
+    async def fake_user() -> AuthenticatedUser:
+        return ANALYST
+
+    async def scenario() -> Any:
+        api_main.app.dependency_overrides[api_main.verify_jwt_token] = fake_user
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=api_main.app), base_url="http://testserver"
+            ) as client:
+                return await client.post(
+                    "/api/reports/batch",
+                    json={"report_ids": report_ids, "include_content": True},
+                )
+        finally:
+            api_main.app.dependency_overrides.clear()
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 422
+
+
+def test_batch_reports_falls_back_to_get_report_for_minimal_mock(monkeypatch):
+    report_1 = {**_sample_report(with_s3=False), "id": "r-1"}
+    service = Mock()
+    service.get_report.side_effect = lambda report_id, **_: (
+        report_1 if report_id == "r-1" else None
+    )
+    monkeypatch.setattr(api_main, "report_service", service)
+
+    result = asyncio.run(
+        api_main.get_reports_batch(
+            api_main.ReportBatchRequest(report_ids=["r-1", "r-missing"], include_content=True),
+            ANALYST,
+        )
+    )
+
+    assert [report.id for report in result.reports] == ["r-1"]
+    assert service.get_report.call_count == 2
+
+
+def test_batch_reports_surfaces_retained_content_unavailable_as_500(monkeypatch):
+    from src.storage.retained_content import RetainedContentUnavailable
+
+    report_1 = {
+        **_sample_report(with_s3=True),
+        "id": "r-1",
+        "_markdown_s3_key": "r-1.md",
+        "quality_score": None,
+        "quality_assessment": {
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "overall_score": None,
+            "checks_passed": 12,
+            "checks_total": 12,
+            "blocking_failures": 0,
+            "advisory_failures": 0,
+            "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
+        },
+    }
+    service = Mock()
+    service.get_reports_batch.return_value = [report_1]
+    monkeypatch.setattr(api_main, "report_service", service)
+
+    async def fail_retained(_reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        raise RetainedContentUnavailable("Report content temporarily unavailable")
+
+    monkeypatch.setattr(api_main, "load_retained_contents", fail_retained)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            api_main.get_reports_batch(
+                api_main.ReportBatchRequest(report_ids=["r-1"], include_content=True),
+                ANALYST,
+            )
+        )
+
+    assert exc_info.value.status_code == 500
+
+
+def test_dashboard_uses_get_dashboard_review_counts_on_unpatched_storage_service(monkeypatch):
+    service = ReportStorageService.__new__(ReportStorageService)
+    review_count_calls: list[str | None] = []
+
+    monkeypatch.setattr(
+        ReportStorageService,
+        "count_report_windows",
+        lambda self, *, user_id=None, windows=None: {
+            "total_reports": 14,
+            "runs_this_week": 5,
+            "completed_reports_this_week": 4,
+            "failed_reports_this_week": 1,
+            "unresolved_reports": 3,
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        ReportStorageService,
+        "get_dashboard_review_counts",
+        lambda self, *, user_id=None: (
+            review_count_calls.append(user_id)
+            or {
+                "scored_reports": 9,
+                "needs_attention_reports": 4,
+                "evaluated_v2_reports": 5,
+                "gate_passed_reports": 3,
+                "gate_needs_enhancement_reports": 1,
+                "gate_failed_reports": 1,
+                "legacy_likert_reports": 9,
+                "rubric_pass_rate": 0.6,
+            }
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        ReportStorageService,
+        "list_analytics_records",
+        lambda self, **kwargs: (_ for _ in ()).throw(
+            AssertionError(
+                "list_analytics_records must not run when get_dashboard_review_counts is available"
+            )
+        ),
+    )
+    service.get_threat_type_stats = lambda **_: {}  # type: ignore[method-assign]
+    service.get_quality_score_distribution = lambda **_: {  # type: ignore[method-assign]
+        "average": 4.1,
+        "distribution": [],
+    }
+    service.list_reports = lambda **_: []  # type: ignore[method-assign]
+    monkeypatch.setattr(api_main, "report_service", service)
+
+    result = asyncio.run(api_main.get_dashboard_analytics(ANALYST))
+
+    assert review_count_calls == [ANALYST.id]
+    assert result["summary"]["scored_reports"] == 9
+    assert result["summary"]["needs_attention_reports"] == 4
+    assert result["summary"]["evaluated_v2_reports"] == 5
+    assert result["summary"]["gate_passed_reports"] == 3
+    assert result["summary"]["gate_needs_enhancement_reports"] == 1
+    assert result["summary"]["gate_failed_reports"] == 1
+    assert result["summary"]["legacy_likert_reports"] == 9
+    assert result["summary"]["rubric_pass_rate"] == 0.6

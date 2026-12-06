@@ -16,6 +16,7 @@ import type {
   ListReportFilters,
   PaginatedResponse,
   Report,
+  ReportBatchResponse,
   ReportCreateRequest,
   ReportDetail,
   ReportSort,
@@ -36,26 +37,41 @@ export class ExportHandoffEligibilityError extends Error {
 
 // API Configuration
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001';
+const REPORT_BATCH_SIZE = 100;
 
-async function mapWithConcurrency<T, U>(
-  items: T[],
-  concurrency: number,
-  task: (item: T) => Promise<U>,
-): Promise<U[]> {
-  const results = new Array<U>(items.length);
-  let nextIndex = 0;
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex;
-        nextIndex += 1;
-        results[index] = await task(items[index]);
-      }
-    },
-  );
-  await Promise.all(workers);
-  return results;
+function normalizeReportDetail(report: ReportDetail): ReportDetail {
+  const assessmentVerdict = report.quality_assessment?.verdict;
+  const derivedVerdict: EvaluationVerdict = report.evaluation_verdict
+    ?? (assessmentVerdict === 'pass' || assessmentVerdict === 'needs_enhancement' || assessmentVerdict === 'fail'
+      ? assessmentVerdict
+      : report.quality_score != null
+        ? 'legacy_likert'
+        : 'unrecorded');
+  const hasCompletedEvaluation = derivedVerdict !== 'unrecorded' || report.evaluation_schema_version === 2;
+  return {
+    ...report,
+    evaluation_verdict: derivedVerdict,
+    generation_stage: report.generation_stage
+      ?? (report.status === 'generating' ? 'queued' : report.status ?? 'completed'),
+    evaluation_status: report.evaluation_status ?? (hasCompletedEvaluation ? 'completed' : 'unrecorded'),
+    evaluation_attempts: report.evaluation_attempts ?? 0,
+    review_status: report.review_status ?? (
+      hasCompletedEvaluation
+        ? (derivedVerdict === 'pass' ? 'reviewable' : 'needs_attention')
+        : 'needs_evaluation'
+    ),
+    analyst_disposition: report.analyst_disposition ?? 'unreviewed',
+    eligible_for_judgment: report.eligible_for_judgment === true,
+    eligible_for_acceptance: report.eligible_for_acceptance === true,
+    eligible_for_handoff: report.eligible_for_handoff === true,
+    classification_status: report.classification_status ?? 'unrecorded',
+    claim_attribution_status: report.claim_attribution_status ?? 'legacy',
+    evidence_admissibility_status: report.evidence_admissibility_status ?? 'unassessed',
+    claim_attributions: report.claim_attributions ?? [],
+    web_sources: report.web_sources ?? [],
+    search_tags: report.search_tags ?? [],
+    disposition_history: report.disposition_history ?? [],
+  };
 }
 
 // Shared React Query key for dashboard analytics + activity trail deduplication
@@ -201,39 +217,19 @@ export class SentrySearchAPI {
 
   async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
     const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
-    const report = response.data as ReportDetail;
-    const assessmentVerdict = report.quality_assessment?.verdict;
-    const derivedVerdict: EvaluationVerdict = report.evaluation_verdict
-      ?? (assessmentVerdict === 'pass' || assessmentVerdict === 'needs_enhancement' || assessmentVerdict === 'fail'
-        ? assessmentVerdict
-        : report.quality_score != null
-          ? 'legacy_likert'
-          : 'unrecorded');
-    const hasCompletedEvaluation = derivedVerdict !== 'unrecorded' || report.evaluation_schema_version === 2;
-    return {
-      ...report,
-      evaluation_verdict: derivedVerdict,
-      generation_stage: report.generation_stage
-        ?? (report.status === 'generating' ? 'queued' : report.status ?? 'completed'),
-      evaluation_status: report.evaluation_status ?? (hasCompletedEvaluation ? 'completed' : 'unrecorded'),
-      evaluation_attempts: report.evaluation_attempts ?? 0,
-      review_status: report.review_status ?? (
-        hasCompletedEvaluation
-          ? (derivedVerdict === 'pass' ? 'reviewable' : 'needs_attention')
-          : 'needs_evaluation'
-      ),
-      analyst_disposition: report.analyst_disposition ?? 'unreviewed',
-      eligible_for_judgment: report.eligible_for_judgment === true,
-      eligible_for_acceptance: report.eligible_for_acceptance === true,
-      eligible_for_handoff: report.eligible_for_handoff === true,
-      classification_status: report.classification_status ?? 'unrecorded',
-      claim_attribution_status: report.claim_attribution_status ?? 'legacy',
-      evidence_admissibility_status: report.evidence_admissibility_status ?? 'unassessed',
-      claim_attributions: report.claim_attributions ?? [],
-      web_sources: report.web_sources ?? [],
-      search_tags: report.search_tags ?? [],
-      disposition_history: report.disposition_history ?? [],
-    };
+    return normalizeReportDetail(response.data as ReportDetail);
+  }
+
+  async getReportsBatch(reportIds: string[], includeContent: boolean = true): Promise<ReportDetail[]> {
+    if (reportIds.length === 0) {
+      return [];
+    }
+    const response = await this.client.post<ReportBatchResponse>('/api/reports/batch', {
+      report_ids: reportIds,
+      include_content: includeContent,
+    });
+    const reports = Array.isArray(response.data?.reports) ? response.data.reports : [];
+    return reports.map(normalizeReportDetail);
   }
 
   async createReport(request: ReportCreateRequest): Promise<{ report_id: string; status: string; message: string }> {
@@ -305,18 +301,13 @@ export class SentrySearchAPI {
       : 1000;
     const maxReports = Math.min(Math.max(configuredMaximum, 1), 1000);
     const readExportReports = async (ids: string[]): Promise<ReportDetail[]> => {
-      const details = await mapWithConcurrency(ids, 8, async (id) => {
-        try {
-          return await this.getReport(id, config.include_content);
-        } catch (error) {
-          if (axios.isAxiosError(error) && error.response?.status === 404
-            && error.response.data?.detail === 'Report unavailable under content policy') {
-            return null;
-          }
-          throw error;
-        }
-      });
-      return details.filter((report): report is ReportDetail => report !== null);
+      const results: ReportDetail[] = [];
+      for (let offset = 0; offset < ids.length; offset += REPORT_BATCH_SIZE) {
+        const chunk = ids.slice(offset, offset + REPORT_BATCH_SIZE);
+        const batch = await this.getReportsBatch(chunk, config.include_content);
+        results.push(...batch);
+      }
+      return results;
     };
     let reports: ReportDetail[];
 

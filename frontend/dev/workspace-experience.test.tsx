@@ -119,10 +119,11 @@ function exportReadError(status: number, detail: string) {
 
 for (const selected of [true, false]) {
   test(`policy-excluded detail does not disable a ${selected ? 'selected' : 'matching'} export`, async (t) => {
-    t.mock.method(api, 'getReport', async (id: string) => {
-      if (id === 'blocked') throw exportReadError(404, 'Report unavailable under content policy');
-      return { ...SAMPLE_REPORT, id, eligible_for_handoff: true };
-    });
+    t.mock.method(api, 'getReportsBatch', async (ids: string[]) =>
+      ids
+        .filter((id) => id !== 'blocked')
+        .map((id) => ({ ...SAMPLE_REPORT, id, eligible_for_handoff: true })),
+    );
     t.mock.method(api, 'searchReports', async () => ({
       reports: ['blocked', 'clean'].map((id) => ({ ...SAMPLE_REPORT, id, eligible_for_handoff: true })),
       pagination: { page: 1, limit: 100, total: 2, pages: 1 },
@@ -152,16 +153,17 @@ test('matching export continues after a completely excluded page', async (t) => 
 for (const [status, detail] of [[404, 'Report not found'], [500, 'Report unavailable under content policy']] as const) {
   test(`export preserves unrelated ${status} errors`, async (t) => {
     const error = exportReadError(status, detail);
-    t.mock.method(api, 'getReport', async () => { throw error; });
+    t.mock.method(api, 'getReportsBatch', async () => { throw error; });
     await assert.rejects(api.exportReports({ ...contentExportConfig, selected_reports: ['clean'] }), (actual) => actual === error);
   });
 }
 
 test('policy exclusions never relax the remaining reports handoff gate', async (t) => {
-  t.mock.method(api, 'getReport', async (id: string) => {
-    if (id === 'blocked') throw exportReadError(404, 'Report unavailable under content policy');
-    return { ...SAMPLE_REPORT, id, eligible_for_handoff: false };
-  });
+  t.mock.method(api, 'getReportsBatch', async (ids: string[]) =>
+    ids
+      .filter((id) => id !== 'blocked')
+      .map((id) => ({ ...SAMPLE_REPORT, id, eligible_for_handoff: false })),
+  );
   await assert.rejects(api.exportReports({ ...contentExportConfig, selected_reports: ['blocked', 'ineligible'] }), ExportHandoffEligibilityError);
 });
 

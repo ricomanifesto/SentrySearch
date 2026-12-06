@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { ExportConfig } from '../src/lib/api-contracts';
+import { ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
+import type { ExportConfig, ReportDetail } from '../src/lib/api-contracts';
 import { buildReportExport } from '../src/lib/report-export';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
@@ -12,6 +13,16 @@ const config: ExportConfig = {
   include_tags: false,
   include_sources: false,
 };
+
+function makeEligibleReport(id: string, overrides: Partial<ReportDetail> = {}): ReportDetail {
+  return {
+    ...SAMPLE_REPORT,
+    id,
+    tool_name: `Tool ${id}`,
+    eligible_for_handoff: true,
+    ...overrides,
+  };
+}
 
 for (const name of ['=Example', '+Example', '-Example', '@Example', '  =Example', '\tExample', '\rExample', '\nExample']) {
   test(`CSV exports treat ${JSON.stringify(name)} as literal cell text`, () => {
@@ -63,4 +74,208 @@ test('metadata exports include binary evaluation verdict and check counts in JSO
   assert.match(headerLine, /"blocking_failures"/);
   assert.match(headerLine, /"advisory_failures"/);
   assert.match(rowLine, /"pass","2","28","28","0","0"/);
+});
+
+test('getReportsBatch normalizes returned reports and skips empty requests', async () => {
+  const requests: Array<{ method?: string; url?: string; data?: unknown }> = [];
+  const client = new SentrySearchAPI({
+    adapter: async (req) => {
+      requests.push({ method: req.method, url: req.url, data: req.data ? JSON.parse(String(req.data)) : undefined });
+      return {
+        data: {
+          reports: [
+            {
+              id: 'rep-1',
+              tool_name: 'Sparse Report',
+              category: 'malware',
+              threat_type: 'trojan',
+              quality_score: null,
+              created_at: '2026-08-15T12:00:00Z',
+              processing_time_ms: 500,
+              status: 'completed',
+              eligible_for_handoff: true,
+            },
+            {
+              id: 'rep-v2',
+              tool_name: 'Binary Evaluated Report',
+              category: 'malware',
+              threat_type: 'trojan',
+              quality_score: null,
+              quality_assessment: { evaluation_schema_version: 2, verdict: 'pass' },
+              created_at: '2026-08-15T12:00:00Z',
+              processing_time_ms: 500,
+              status: 'completed',
+              eligible_for_handoff: true,
+            },
+          ],
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: req,
+      };
+    },
+  });
+
+  assert.deepEqual(await client.getReportsBatch([], true), []);
+  assert.equal(requests.length, 0);
+
+  const reports = await client.getReportsBatch(['rep-1', 'rep-v2'], false);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'post');
+  assert.equal(requests[0].url, '/api/reports/batch');
+  assert.deepEqual(requests[0].data, { report_ids: ['rep-1', 'rep-v2'], include_content: false });
+  assert.equal(reports.length, 2);
+  assert.equal(reports[0].evaluation_verdict, 'unrecorded');
+  assert.equal(reports[0].evaluation_status, 'unrecorded');
+  assert.equal(reports[0].review_status, 'needs_evaluation');
+  assert.equal(reports[0].analyst_disposition, 'unreviewed');
+  assert.deepEqual(reports[0].web_sources, []);
+  assert.equal(reports[1].evaluation_verdict, 'pass');
+  assert.equal(reports[1].evaluation_status, 'completed');
+  assert.equal(reports[1].review_status, 'reviewable');
+  assert.deepEqual(reports[0].search_tags, []);
+  assert.deepEqual(reports[0].claim_attributions, []);
+  assert.deepEqual(reports[0].disposition_history, []);
+});
+
+test('exportReports fetches 150 selected reports in 2 batch requests without per-report GETs', async () => {
+  const batchChunks: string[][] = [];
+  const getUrls: string[] = [];
+  const ids = Array.from({ length: 150 }, (_, index) => `rep-${index + 1}`);
+  const omittedPolicyId = 'rep-42';
+
+  const client = new SentrySearchAPI({
+    adapter: async (req) => {
+      if (req.method === 'get') {
+        getUrls.push(String(req.url));
+        throw new Error(`Unexpected GET request: ${req.url}`);
+      }
+      if (req.method === 'post' && req.url === '/api/reports/batch') {
+        const body = JSON.parse(String(req.data)) as { report_ids: string[]; include_content: boolean };
+        assert.equal(body.include_content, true);
+        batchChunks.push(body.report_ids);
+        return {
+          data: {
+            reports: body.report_ids
+              .filter((id) => id !== omittedPolicyId)
+              .map((id) => makeEligibleReport(id)),
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: req,
+        };
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    },
+  });
+
+  const exported = await client.exportReports({
+    ...config,
+    format: 'json',
+    include_content: true,
+    selected_reports: [...ids, 'rep-1', 'rep-2'],
+  });
+
+  assert.deepEqual(getUrls, []);
+  assert.deepEqual(batchChunks.map((chunk) => chunk.length), [100, 50]);
+  const parsed = JSON.parse(exported) as { reports: Array<{ id: string }> };
+  assert.equal(parsed.reports.length, 149);
+  assert.ok(!parsed.reports.some((report) => report.id === omittedPolicyId));
+});
+
+test('exportReports preserves ExportHandoffEligibilityError on ineligible batched reports', async () => {
+  const client = new SentrySearchAPI({
+    adapter: async (req) => {
+      const body = JSON.parse(String(req.data)) as { report_ids: string[] };
+      return {
+        data: {
+          reports: body.report_ids.map((id, idx) =>
+            makeEligibleReport(id, { eligible_for_handoff: idx === 0 }),
+          ),
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: req,
+      };
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      client.exportReports({
+        ...config,
+        format: 'json',
+        include_content: true,
+        selected_reports: ['rep-1', 'rep-2', 'rep-3'],
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ExportHandoffEligibilityError);
+      assert.equal(error.blockedCount, 2);
+      return true;
+    },
+  );
+});
+
+test('exportReports paginates search and fetches 150 matching details in 2 batch requests', async () => {
+  const batchChunks: string[][] = [];
+  const searchPages: number[] = [];
+
+  const client = new SentrySearchAPI({
+    adapter: async (req) => {
+      if (req.method === 'post' && String(req.url).startsWith('/api/search?')) {
+        const searchBody = JSON.parse(String(req.data)) as { evaluation_verdicts?: string[] };
+        assert.deepEqual(searchBody.evaluation_verdicts, ['pass']);
+        const page = Number(new URL(`http://test.local${req.url}`).searchParams.get('page'));
+        searchPages.push(page);
+        const start = (page - 1) * 100;
+        const count = page === 1 ? 100 : 50;
+        const summaries = Array.from({ length: count }, (_, idx) =>
+          makeEligibleReport(`search-${start + idx + 1}`),
+        );
+        return {
+          data: {
+            reports: summaries,
+            pagination: { page, limit: 100, total: 150, pages: 2 },
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: req,
+        };
+      }
+      if (req.method === 'post' && req.url === '/api/reports/batch') {
+        const body = JSON.parse(String(req.data)) as { report_ids: string[]; include_content: boolean };
+        assert.equal(body.include_content, false);
+        batchChunks.push(body.report_ids);
+        return {
+          data: {
+            reports: body.report_ids.map((id) => makeEligibleReport(id)),
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: req,
+        };
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+    },
+  });
+
+  const exported = await client.exportReports({
+    ...config,
+    format: 'json',
+    include_sources: true,
+    evaluation_verdicts: ['pass'],
+    max_reports: 150,
+  });
+
+  assert.deepEqual(searchPages, [1, 2]);
+  assert.deepEqual(batchChunks.map((chunk) => chunk.length), [100, 50]);
+  const parsed = JSON.parse(exported) as { reports: Array<{ id: string }> };
+  assert.equal(parsed.reports.length, 150);
+  assert.equal(parsed.reports[0].id, 'search-1');
+  assert.equal(parsed.reports[149].id, 'search-150');
 });

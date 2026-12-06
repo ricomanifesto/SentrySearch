@@ -172,6 +172,26 @@ class ReportDetail(ReportResponse):
     disposition_history: list[AnalystDispositionEvent] = Field(default_factory=list)
 
 
+class ReportBatchRequest(BaseModel):
+    report_ids: list[str] = Field(..., min_length=1, max_length=100)
+    include_content: bool = True
+
+    @field_validator("report_ids")
+    @classmethod
+    def normalize_report_ids(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for report_id in value:
+            cleaned = report_id.strip()
+            if not cleaned:
+                raise ValueError("Report IDs must not be blank")
+            normalized.append(cleaned)
+        return normalized
+
+
+class ReportBatchResponse(BaseModel):
+    reports: list[ReportDetail]
+
+
 class SearchFilters(BaseModel):
     query: str | None = Field(default=None, max_length=500)
     threat_types: list[str] = Field(default_factory=list, max_length=50)

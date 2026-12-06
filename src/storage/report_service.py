@@ -41,6 +41,7 @@ from src.domain.report_admission import (
 )
 
 from src.domain.reports import (
+    READER_STATE_VERSION,
     AnalystDisposition,
     ClaimAttributionStatus,
     ClassificationStatus,
@@ -57,6 +58,7 @@ from src.domain.reports import (
     ReviewStatus,
     SortOrder,
     advance_generation_stage,
+    analytics_review_status,
     coerce_evaluation_status,
     complete_generation,
     derive_generation_route_scope,
@@ -2094,6 +2096,72 @@ class ReportStorageService:
             logger.error(f"Error getting report: {e}")
             raise
 
+    def get_reports_batch(
+        self,
+        report_ids: Sequence[str],
+        include_content: bool = False,
+        *,
+        owner_user_id: str | ReportAccessScope,
+    ) -> List[Dict[str, Any]]:
+        """Fetch multiple reports in requested order using batched SQL queries."""
+        owner = require_report_owner(owner_user_id)
+        unique_ids = list(dict.fromkeys(report_ids))
+        if not unique_ids:
+            return []
+        try:
+            with self.db_manager.get_session() as session:
+                query = session.query(Report).filter(Report.id.in_(unique_ids))
+                if owner is not None:
+                    query = query.filter(Report.user_id == owner)
+                rows = query.all()
+                if not rows:
+                    return []
+
+                reports_by_id = {str(report.id): report for report in rows}
+                reports_by_lower_id = {rid.lower(): report for rid, report in reports_by_id.items()}
+                ordered_reports: list[Report] = []
+                seen_ids: set[str] = set()
+                for report_id in unique_ids:
+                    matched = reports_by_id.get(report_id) or reports_by_lower_id.get(
+                        report_id.lower()
+                    )
+                    if matched is None:
+                        continue
+                    canonical_id = str(matched.id)
+                    if canonical_id in seen_ids:
+                        continue
+                    seen_ids.add(canonical_id)
+                    ordered_reports.append(matched)
+
+                if not ordered_reports:
+                    return []
+
+                projected = self._attach_disposition_state(session, ordered_reports)
+                if include_content:
+                    for report, report_dict in zip(ordered_reports, projected):
+                        markdown_key = cast(str | None, report.markdown_s3_key)
+                        if markdown_key:
+                            try:
+                                report_dict["markdown_content"] = self.s3_manager.download_content(
+                                    markdown_key
+                                )
+                            except Exception as e:
+                                logger.warning(f"Could not load markdown content: {e}")
+
+                        trace_key = cast(str | None, report.trace_s3_key)
+                        if trace_key:
+                            try:
+                                trace_content = self.s3_manager.download_content(trace_key)
+                                report_dict["trace_data"] = json.loads(trace_content)
+                            except Exception as e:
+                                logger.warning(f"Could not load trace data: {e}")
+
+                return projected
+
+        except Exception as e:
+            logger.error(f"Error getting reports batch: {e}")
+            raise
+
     def append_report_disposition(
         self,
         report_id: str,
@@ -2435,6 +2503,154 @@ class ReportStorageService:
             logger.error(f"Error counting report windows: {e}")
             raise
 
+    @classmethod
+    def _analytics_columns(cls) -> tuple[Any, ...]:
+        return (
+            Report.created_at,
+            Report.quality_score,
+            Report.processing_time_ms,
+            Report.status,
+            Report.threat_type,
+            Report.generation_route,
+            Report.synthesis_route,
+            Report.evaluation_status,
+            Report.quality_assessment,
+            Report.review_status,
+            Report.evidence_admissibility_status,
+            Report.generation_error_code,
+            Report.generation_failure_stage,
+            cls._latest_disposition_expression().label("analyst_disposition"),
+        )
+
+    @staticmethod
+    def _analytics_record_from_row(row: Any) -> ReportAnalyticsRecord:
+        quality_score = float(row.quality_score) if row.quality_score is not None else None
+        raw_assessment = getattr(row, "quality_assessment", None)
+        quality_assessment = raw_assessment if isinstance(raw_assessment, dict) else None
+        raw_disposition = getattr(row, "analyst_disposition", None)
+        return ReportAnalyticsRecord(
+            created_at=row.created_at,
+            quality_score=quality_score,
+            processing_time_ms=row.processing_time_ms,
+            status=ReportStatus(row.status or ReportStatus.COMPLETED.value),
+            threat_type=row.threat_type,
+            generation_used_fallback=generation_fallback_state(
+                row.synthesis_route or row.generation_route
+            ),
+            generation_route_scope=derive_generation_route_scope(
+                synthesis_route=row.synthesis_route,
+                generation_route=row.generation_route,
+            ),
+            evaluation_status=coerce_evaluation_status(
+                row.evaluation_status,
+                quality_score=quality_score,
+                quality_assessment=quality_assessment,
+            ),
+            quality_assessment=quality_assessment,
+            review_status=ReviewStatus(row.review_status) if row.review_status else None,
+            evidence_admissibility_status=EvidenceAdmissibilityStatus(
+                row.evidence_admissibility_status or EvidenceAdmissibilityStatus.UNASSESSED.value
+            ),
+            generation_error_code=(
+                GenerationErrorCode(row.generation_error_code)
+                if row.generation_error_code
+                else None
+            ),
+            generation_failure_stage=(
+                GenerationStage(row.generation_failure_stage)
+                if row.generation_failure_stage
+                else None
+            ),
+            analyst_disposition=(
+                AnalystDisposition(raw_disposition)
+                if raw_disposition
+                else AnalystDisposition.UNREVIEWED
+            ),
+        )
+
+    def get_dashboard_review_counts(self, *, user_id: str | None = None) -> dict[str, Any]:
+        """Compute dashboard scored, attention, and v2 verdict totals via SQL aggregation."""
+
+        where_clauses: list[Any] = [self._content_policy_allows()]
+        if user_id:
+            where_clauses.append(Report.user_id == user_id)
+
+        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
+            self._evaluation_verdict_sql_parts()
+        )
+        unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
+        statement = (
+            select(
+                func.count(Report.id)
+                .filter(Report.quality_score.is_not(None))
+                .label("scored_reports"),
+                func.count(Report.id)
+                .filter(
+                    and_(
+                        Report.reader_state_version == READER_STATE_VERSION,
+                        Report.review_status.in_(
+                            [
+                                ReviewStatus.NEEDS_ATTENTION.value,
+                                ReviewStatus.NEEDS_EVALUATION.value,
+                            ]
+                        ),
+                    )
+                )
+                .label("reconciled_attention"),
+                func.count(Report.id).filter(unreconciled_predicate).label("unreconciled_count"),
+                func.count(Report.id).filter(is_v2_pass).label("gate_passed_reports"),
+                func.count(Report.id).filter(is_v2_enhance).label("gate_needs_enhancement_reports"),
+                func.count(Report.id).filter(is_v2_fail).label("gate_failed_reports"),
+                func.count(Report.id).filter(is_legacy_likert).label("legacy_likert_reports"),
+            )
+            .select_from(Report)
+            .where(*where_clauses)
+        )
+        try:
+            with self.db_manager.get_session() as session:
+                counts = session.execute(statement).mappings().one()
+                scored_reports = int(counts["scored_reports"] or 0)
+                reconciled_attention = int(counts["reconciled_attention"] or 0)
+                unreconciled_count = int(counts["unreconciled_count"] or 0)
+                gate_passed_reports = int(counts["gate_passed_reports"] or 0)
+                gate_needs_enhancement_reports = int(counts["gate_needs_enhancement_reports"] or 0)
+                gate_failed_reports = int(counts["gate_failed_reports"] or 0)
+                legacy_likert_reports = int(counts["legacy_likert_reports"] or 0)
+                unreconciled_attention = 0
+                if unreconciled_count > 0:
+                    unreconciled_rows = (
+                        session.query(*self._analytics_columns())
+                        .filter(*where_clauses, unreconciled_predicate)
+                        .all()
+                    )
+                    unreconciled_records = [
+                        self._analytics_record_from_row(row) for row in unreconciled_rows
+                    ]
+                    unreconciled_attention = sum(
+                        analytics_review_status(record)
+                        in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+                        for record in unreconciled_records
+                    )
+                evaluated_v2_reports = (
+                    gate_passed_reports + gate_needs_enhancement_reports + gate_failed_reports
+                )
+                rubric_pass_rate = (
+                    gate_passed_reports / evaluated_v2_reports if evaluated_v2_reports > 0 else None
+                )
+                return {
+                    "scored_reports": scored_reports,
+                    "needs_attention_reports": reconciled_attention + unreconciled_attention,
+                    "evaluated_v2_reports": evaluated_v2_reports,
+                    "gate_passed_reports": gate_passed_reports,
+                    "gate_needs_enhancement_reports": gate_needs_enhancement_reports,
+                    "gate_failed_reports": gate_failed_reports,
+                    "legacy_likert_reports": legacy_likert_reports,
+                    "rubric_pass_rate": rubric_pass_rate,
+                }
+        except Exception as e:
+            logger.error(f"Error getting dashboard review counts: {e}")
+            raise
+
     def list_analytics_records(
         self, *, created_after: datetime, user_id: Optional[str] = None
     ) -> List[ReportAnalyticsRecord]:
@@ -2444,78 +2660,11 @@ class ReportStorageService:
         try:
             with self.db_manager.get_session() as session:
                 rows = (
-                    session.query(
-                        Report.created_at,
-                        Report.quality_score,
-                        Report.processing_time_ms,
-                        Report.status,
-                        Report.threat_type,
-                        Report.generation_route,
-                        Report.synthesis_route,
-                        Report.evaluation_status,
-                        Report.quality_assessment,
-                        Report.review_status,
-                        Report.evidence_admissibility_status,
-                        Report.generation_error_code,
-                        Report.generation_failure_stage,
-                        self._latest_disposition_expression().label("analyst_disposition"),
-                    )
+                    session.query(*self._analytics_columns())
                     .filter(*self._report_filter_expressions(filters))
                     .all()
                 )
-                results: List[ReportAnalyticsRecord] = []
-                for row in rows:
-                    quality_score = (
-                        float(row.quality_score) if row.quality_score is not None else None
-                    )
-                    quality_assessment = (
-                        row.quality_assessment if isinstance(row.quality_assessment, dict) else None
-                    )
-                    results.append(
-                        ReportAnalyticsRecord(
-                            created_at=row.created_at,
-                            quality_score=quality_score,
-                            processing_time_ms=row.processing_time_ms,
-                            status=ReportStatus(row.status or ReportStatus.COMPLETED.value),
-                            threat_type=row.threat_type,
-                            generation_used_fallback=generation_fallback_state(
-                                row.synthesis_route or row.generation_route
-                            ),
-                            generation_route_scope=derive_generation_route_scope(
-                                synthesis_route=row.synthesis_route,
-                                generation_route=row.generation_route,
-                            ),
-                            evaluation_status=coerce_evaluation_status(
-                                row.evaluation_status,
-                                quality_score=quality_score,
-                                quality_assessment=quality_assessment,
-                            ),
-                            quality_assessment=quality_assessment,
-                            review_status=(
-                                ReviewStatus(row.review_status) if row.review_status else None
-                            ),
-                            evidence_admissibility_status=EvidenceAdmissibilityStatus(
-                                row.evidence_admissibility_status
-                                or EvidenceAdmissibilityStatus.UNASSESSED.value
-                            ),
-                            generation_error_code=(
-                                GenerationErrorCode(row.generation_error_code)
-                                if row.generation_error_code
-                                else None
-                            ),
-                            generation_failure_stage=(
-                                GenerationStage(row.generation_failure_stage)
-                                if row.generation_failure_stage
-                                else None
-                            ),
-                            analyst_disposition=(
-                                AnalystDisposition(row.analyst_disposition)
-                                if row.analyst_disposition
-                                else AnalystDisposition.UNREVIEWED
-                            ),
-                        )
-                    )
-                return results
+                return [self._analytics_record_from_row(row) for row in rows]
         except Exception as e:
             logger.error(f"Error listing analytics records: {e}")
             raise

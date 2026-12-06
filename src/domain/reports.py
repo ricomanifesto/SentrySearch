@@ -732,6 +732,21 @@ def derive_review_status(
     return ReviewStatus.REVIEWABLE
 
 
+def analytics_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
+    """Return the stored review state, deriving it when absent on unbackfilled rows."""
+
+    if record.review_status is not None:
+        return record.review_status
+    return derive_review_status(
+        report_status=record.status,
+        evaluation_status=record.evaluation_status,
+        quality_score=record.quality_score,
+        quality_assessment=record.quality_assessment,
+        source_count=record.source_count,
+        evidence_admissibility_status=record.evidence_admissibility_status,
+    )
+
+
 # Bump when any rule that feeds the stored reader state changes; the release
 # reconciliation recomputes every row whose stored version is older.
 READER_STATE_VERSION = 1
