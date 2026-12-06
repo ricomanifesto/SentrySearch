@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from typing import Any, Literal
 
 from src.core.sample_bounds import half_width
@@ -24,6 +25,55 @@ from src.domain.reports import (
 )
 
 CALIBRATION_DELTA = 0.05
+
+
+class CalibrationOutcome(StrEnum):
+    """Confusion-matrix outcome comparing automated review gate against analyst disposition."""
+
+    TRUE_PASS = "true_pass"
+    TRUE_FLAG = "true_flag"
+    FALSE_PASS = "false_pass"
+    FALSE_FLAG = "false_flag"
+    UNCALIBRATED = "uncalibrated"
+
+
+class JudgeGateSignal(StrEnum):
+    """Normalized automated review-gate posture for calibration."""
+
+    INELIGIBLE = "ineligible"
+    CLEARED = "cleared"
+    FLAGGED = "flagged"
+
+
+class AnalystReviewSignal(StrEnum):
+    """Normalized analyst disposition posture for calibration."""
+
+    UNREVIEWED = "unreviewed"
+    ACCEPTED = "accepted"
+    FLAGGED_FOR_CHANGE = "flagged_for_change"
+
+
+_CALIBRATION_MATRIX: Mapping[tuple[JudgeGateSignal, AnalystReviewSignal], CalibrationOutcome] = {
+    (JudgeGateSignal.INELIGIBLE, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
+    (JudgeGateSignal.INELIGIBLE, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.UNCALIBRATED,
+    (
+        JudgeGateSignal.INELIGIBLE,
+        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
+    ): CalibrationOutcome.UNCALIBRATED,
+    (JudgeGateSignal.CLEARED, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
+    (JudgeGateSignal.CLEARED, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.TRUE_PASS,
+    (
+        JudgeGateSignal.CLEARED,
+        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
+    ): CalibrationOutcome.FALSE_PASS,
+    (JudgeGateSignal.FLAGGED, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
+    (JudgeGateSignal.FLAGGED, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.FALSE_FLAG,
+    (
+        JudgeGateSignal.FLAGGED,
+        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
+    ): CalibrationOutcome.TRUE_FLAG,
+}
+
 CalibrationBucket = Literal[
     "true_pass",
     "true_flag",
@@ -32,6 +82,42 @@ CalibrationBucket = Literal[
     "uncalibrated",
 ]
 _REGRESSION_TIMESTAMP = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+
+
+def derive_judge_gate_signal(review_status: ReviewStatus) -> JudgeGateSignal:
+    """Project a review-gate status onto the normalized judge calibration signal."""
+
+    if review_status is ReviewStatus.REVIEWABLE:
+        return JudgeGateSignal.CLEARED
+    if review_status is ReviewStatus.NEEDS_ATTENTION:
+        return JudgeGateSignal.FLAGGED
+    return JudgeGateSignal.INELIGIBLE
+
+
+def derive_analyst_review_signal(
+    analyst_disposition: AnalystDisposition,
+) -> AnalystReviewSignal:
+    """Project an analyst disposition onto the normalized human calibration signal."""
+
+    if analyst_disposition is AnalystDisposition.UNREVIEWED:
+        return AnalystReviewSignal.UNREVIEWED
+    if analyst_disposition is AnalystDisposition.ACCEPTED:
+        return AnalystReviewSignal.ACCEPTED
+    return AnalystReviewSignal.FLAGGED_FOR_CHANGE
+
+
+def classify_calibration_bucket(
+    review_status: ReviewStatus,
+    analyst_disposition: AnalystDisposition,
+) -> CalibrationOutcome:
+    """Classify one (review_status, analyst_disposition) pair via the calibration matrix."""
+
+    return _CALIBRATION_MATRIX[
+        (
+            derive_judge_gate_signal(review_status),
+            derive_analyst_review_signal(analyst_disposition),
+        )
+    ]
 
 
 def resolve_record_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
@@ -60,21 +146,20 @@ def build_judge_calibration(records: Sequence[ReportAnalyticsRecord]) -> dict[st
 
     for record in records:
         review_status = resolve_record_review_status(record)
-        if review_status not in (ReviewStatus.REVIEWABLE, ReviewStatus.NEEDS_ATTENTION):
+        judge_signal = derive_judge_gate_signal(review_status)
+        if judge_signal is JudgeGateSignal.INELIGIBLE:
             continue
-        if record.analyst_disposition is AnalystDisposition.UNREVIEWED:
+        analyst_signal = derive_analyst_review_signal(record.analyst_disposition)
+        outcome = _CALIBRATION_MATRIX[(judge_signal, analyst_signal)]
+        if outcome is CalibrationOutcome.UNCALIBRATED:
             uncalibrated_evaluated_count += 1
-            continue
-
-        judge_pass = review_status is ReviewStatus.REVIEWABLE
-        human_pass = record.analyst_disposition is AnalystDisposition.ACCEPTED
-        if judge_pass and human_pass:
+        elif outcome is CalibrationOutcome.TRUE_PASS:
             true_pass_count += 1
-        elif not judge_pass and not human_pass:
+        elif outcome is CalibrationOutcome.TRUE_FLAG:
             true_flag_count += 1
-        elif judge_pass and not human_pass:
+        elif outcome is CalibrationOutcome.FALSE_PASS:
             false_pass_count += 1
-        else:
+        elif outcome is CalibrationOutcome.FALSE_FLAG:
             false_flag_count += 1
 
     calibrated_count = true_pass_count + true_flag_count + false_pass_count + false_flag_count
@@ -562,18 +647,14 @@ def evaluate_regression_corpus(
         )
         analytics_records.append(record)
 
-        single_calibration = build_judge_calibration([record])
-        bucket_checks: dict[CalibrationBucket, bool] = {
-            "true_pass": single_calibration["true_pass_count"] == 1,
-            "true_flag": single_calibration["true_flag_count"] == 1,
-            "false_pass": single_calibration["false_pass_count"] == 1,
-            "false_flag": single_calibration["false_flag_count"] == 1,
-            "uncalibrated": single_calibration["calibrated_count"] == 0,
-        }
-        if not bucket_checks[case.expected_calibration_bucket]:
+        actual_bucket = classify_calibration_bucket(
+            resolve_record_review_status(record),
+            record.analyst_disposition,
+        )
+        if actual_bucket.value != case.expected_calibration_bucket:
             failures.append(
                 f"calibration bucket expected {case.expected_calibration_bucket}, "
-                f"got {single_calibration}"
+                f"got {actual_bucket.value}"
             )
 
         results.append(

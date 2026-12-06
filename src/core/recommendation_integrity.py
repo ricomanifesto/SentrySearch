@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
 from ipaddress import ip_address
 import re
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 _IP = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
 _HASH = re.compile(
@@ -20,6 +23,46 @@ _IOC_FIELD_PATTERNS = {
     "urls": re.compile(r"\burls?\b", re.IGNORECASE),
     "hashes": re.compile(r"\b(?:hashes?|sha-?256|sha-?1|md5)\b", re.IGNORECASE),
 }
+
+
+class RecommendationVerificationOutcome(StrEnum):
+    """Deterministic outcome for one evaluator recommendation check."""
+
+    NO_IOC_ASSERTION = "no_ioc_assertion"
+    VERIFIED_GROUNDED = "verified_grounded"
+    UNVERIFIED_UNGROUNDED = "unverified_ungrounded"
+
+
+class PostVerificationGateAction(StrEnum):
+    """Assessment gate transition triggered after recommendation verification."""
+
+    PRESERVE = "preserve"
+    FLAG_NEEDS_IMPROVEMENT = "flag_needs_improvement"
+    DOWNGRADE_PASS_TO_ENHANCEMENT = "downgrade_pass_to_enhancement"
+
+
+@dataclass(frozen=True, slots=True)
+class RecommendationVerificationResult:
+    """Outcome and grounded evidence for a single recommendation string."""
+
+    recommendation: str
+    outcome: RecommendationVerificationOutcome
+    candidate_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    reason: str | None = None
+
+
+def resolve_post_verification_gate_action(
+    *,
+    current_verdict: Any,
+    has_unverified: bool,
+) -> PostVerificationGateAction:
+    """Determine the post-verification assessment gate transition."""
+
+    if not has_unverified:
+        return PostVerificationGateAction.PRESERVE
+    if current_verdict == "pass":
+        return PostVerificationGateAction.DOWNGRADE_PASS_TO_ENHANCEMENT
+    return PostVerificationGateAction.FLAG_NEEDS_IMPROVEMENT
 
 
 def _operational_snapshot_text(
@@ -89,6 +132,50 @@ def _requested_ioc_fields(recommendation: str) -> list[str]:
     ]
 
 
+def _verify_recommendation(
+    recommendation: str,
+    *,
+    get_snapshot_candidates: Callable[[str], frozenset[str]],
+) -> RecommendationVerificationResult:
+    requested_fields = _requested_ioc_fields(recommendation)
+    if not requested_fields:
+        return RecommendationVerificationResult(
+            recommendation=recommendation,
+            outcome=RecommendationVerificationOutcome.NO_IOC_ASSERTION,
+        )
+
+    candidates: dict[str, tuple[str, ...]] = {}
+    missing: list[str] = []
+    for ioc_field in requested_fields:
+        allowed_values = get_snapshot_candidates(ioc_field)
+        matched = tuple(
+            value
+            for value in _candidate_values(ioc_field, recommendation)
+            if value in allowed_values
+        )
+        candidates[ioc_field] = matched
+        if not matched:
+            missing.append(ioc_field)
+
+    if missing:
+        reason = (
+            "The suggestion does not name a concrete admitted source-backed "
+            + ", ".join(missing)
+            + " value."
+        )
+        return RecommendationVerificationResult(
+            recommendation=recommendation,
+            outcome=RecommendationVerificationOutcome.UNVERIFIED_UNGROUNDED,
+            reason=reason,
+        )
+
+    return RecommendationVerificationResult(
+        recommendation=recommendation,
+        outcome=RecommendationVerificationOutcome.VERIFIED_GROUNDED,
+        candidate_values=candidates,
+    )
+
+
 def validate_quality_recommendations(
     assessment: dict[str, Any],
     research_sources: Iterable[Mapping[str, Any]],
@@ -96,7 +183,20 @@ def validate_quality_recommendations(
 ) -> None:
     """Separate source-checkable IOC advice from unsupported evaluator prose."""
 
-    snapshot_text = _operational_snapshot_text(research_sources, profile)
+    snapshot_text: str | None = None
+    snapshot_candidate_sets: dict[str, frozenset[str]] = {}
+
+    def _get_snapshot_candidates(ioc_field: str) -> frozenset[str]:
+        nonlocal snapshot_text
+        cached = snapshot_candidate_sets.get(ioc_field)
+        if cached is not None:
+            return cached
+        if snapshot_text is None:
+            snapshot_text = _operational_snapshot_text(research_sources, profile)
+        computed = frozenset(_candidate_values(ioc_field, snapshot_text))
+        snapshot_candidate_sets[ioc_field] = computed
+        return computed
+
     unverified: list[dict[str, str]] = []
     seen_unverified: set[tuple[str, str]] = set()
     evidence: list[dict[str, Any]] = []
@@ -120,28 +220,15 @@ def validate_quality_recommendations(
             recommendation = str(raw_recommendation or "").strip()
             if not recommendation:
                 continue
-            requested_fields = _requested_ioc_fields(recommendation)
-            if not requested_fields:
+            result = _verify_recommendation(
+                recommendation,
+                get_snapshot_candidates=_get_snapshot_candidates,
+            )
+            if result.outcome is RecommendationVerificationOutcome.NO_IOC_ASSERTION:
                 verified.append(recommendation)
                 continue
-            snapshot_candidates = {
-                field: _candidate_values(field, snapshot_text) for field in requested_fields
-            }
-            candidates = {
-                field: [
-                    value
-                    for value in _candidate_values(field, recommendation)
-                    if value in snapshot_candidates[field]
-                ]
-                for field in requested_fields
-            }
-            missing = [field for field, values in candidates.items() if not values]
-            if missing:
-                reason = (
-                    "The suggestion does not name a concrete admitted source-backed "
-                    + ", ".join(missing)
-                    + " value."
-                )
+            if result.outcome is RecommendationVerificationOutcome.UNVERIFIED_UNGROUNDED:
+                reason = result.reason or ""
                 dedupe_key = (recommendation, reason)
                 if dedupe_key not in seen_unverified:
                     seen_unverified.add(dedupe_key)
@@ -154,14 +241,21 @@ def validate_quality_recommendations(
                     {
                         "recommendation": recommendation,
                         "candidateValues": {
-                            field: values[:5] for field, values in candidates.items()
+                            ioc_field: list(values[:5])
+                            for ioc_field, values in result.candidate_values.items()
                         },
                     }
                 )
         container[key] = verified
+
     assessment["recommendation_evidence"] = evidence
     assessment["unverified_recommendations"] = unverified
-    if unverified:
+    gate_action = resolve_post_verification_gate_action(
+        current_verdict=assessment.get("verdict"),
+        has_unverified=bool(unverified),
+    )
+    if gate_action is PostVerificationGateAction.FLAG_NEEDS_IMPROVEMENT:
         assessment["needs_improvement"] = True
-        if assessment.get("verdict") == "pass":
-            assessment["verdict"] = "needs_enhancement"
+    elif gate_action is PostVerificationGateAction.DOWNGRADE_PASS_TO_ENHANCEMENT:
+        assessment["needs_improvement"] = True
+        assessment["verdict"] = "needs_enhancement"

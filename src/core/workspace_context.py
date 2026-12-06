@@ -19,7 +19,7 @@ from ipaddress import ip_address
 import math
 import re
 from typing import Any, Iterable, Mapping, TypeVar
-from urllib.parse import unquote
+from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urlunsplit
 
 from src.core.evidence_admissibility import (
     EvidenceDisposition,
@@ -31,7 +31,6 @@ from src.core.evidence_admissibility import (
 from src.core.promotion_content import has_promotion_marker
 from src.core.source_urls import (
     attestation_match_key,
-    canonical_source_url,
     parse_http_url,
 )
 from src.domain.reports import (
@@ -58,6 +57,9 @@ _REPORTING_FRAGMENT_RE = re.compile(r"^reporting-[0-9a-f]{12}$")
 _CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 _VALID_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
 _CONTROL_OR_WHITESPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_WHITESPACE_RE = re.compile(r"\s+")
+_TRACKING_PARAMETERS = frozenset({"fbclid", "gclid"})
+_TRACKING_PREFIX = "utm_"
 _UNSAFE_HOST_SUFFIXES = frozenset(
     {
         "home.arpa",
@@ -94,6 +96,97 @@ class SiblingProducer(StrEnum):
     GRCINSIGHT = "grcinsight"
 
 
+class SeedRejectionReason(StrEnum):
+    """Deterministic rejection reasons for sibling briefing seeds."""
+
+    INVALID_RECORD = "invalid_record"
+    UNSUPPORTED_PRODUCER = "unsupported_producer"
+    INVALID_URL = "invalid_url"
+    CREDENTIALED_URL = "credentialed_url"
+    UNSAFE_HOST = "unsafe_host"
+    PROMOTION_MARKER = "promotion_marker"
+    TRAINING_OR_NON_OPERATIONAL = "training_or_non_operational"
+    INVALID_REPORTING_FRAGMENT = "invalid_reporting_fragment"
+    INVALID_CVE_ID = "invalid_cve_id"
+    INVALID_PUBLISHED_AT = "invalid_published_at"
+    DUPLICATE_SOURCE = "duplicate_source"
+
+
+class SeedPipelineStage(StrEnum):
+    """Explicit lifecycle stages for sibling seed validation and budget gating."""
+
+    RAW = "raw"
+    NORMALIZED = "normalized"
+    SAFETY_VERIFIED = "safety_verified"
+    DEDUPLICATED = "deduplicated"
+    ADMITTED = "admitted"
+    TRUNCATED = "truncated"
+    REJECTED = "rejected"
+
+
+SEED_PIPELINE_TRANSITIONS: Mapping[SeedPipelineStage, frozenset[SeedPipelineStage]] = {
+    SeedPipelineStage.RAW: frozenset({SeedPipelineStage.NORMALIZED, SeedPipelineStage.REJECTED}),
+    SeedPipelineStage.NORMALIZED: frozenset(
+        {SeedPipelineStage.SAFETY_VERIFIED, SeedPipelineStage.REJECTED}
+    ),
+    SeedPipelineStage.SAFETY_VERIFIED: frozenset(
+        {SeedPipelineStage.DEDUPLICATED, SeedPipelineStage.REJECTED}
+    ),
+    SeedPipelineStage.DEDUPLICATED: frozenset(
+        {SeedPipelineStage.ADMITTED, SeedPipelineStage.TRUNCATED}
+    ),
+    SeedPipelineStage.ADMITTED: frozenset(),
+    SeedPipelineStage.TRUNCATED: frozenset(),
+    SeedPipelineStage.REJECTED: frozenset(),
+}
+
+
+def can_transition_seed_stage(
+    current: SeedPipelineStage,
+    target: SeedPipelineStage,
+) -> bool:
+    """Return whether a sibling seed may transition from ``current`` to ``target``."""
+
+    return target in SEED_PIPELINE_TRANSITIONS[current]
+
+
+class PriorReportIneligibilityReason(StrEnum):
+    """Explicit reasons a candidate workspace report is excluded from prior context."""
+
+    NOT_MAPPING = "not_mapping"
+    TOOL_MISMATCH = "tool_mismatch"
+    WRONG_WORKSPACE_USER = "wrong_workspace_user"
+    UNSAFE_PROMOTION_CONTENT = "unsafe_promotion_content"
+    NOT_COMPLETED = "not_completed"
+    EVALUATION_NOT_COMPLETED = "evaluation_not_completed"
+    DISALLOWED_EVALUATION_VERDICT = "disallowed_evaluation_verdict"
+    EVALUATION_FAILURES_PRESENT = "evaluation_failures_present"
+    EVIDENCE_ADMISSIBILITY_NOT_PASSED = "evidence_admissibility_not_passed"
+    DISPOSITION_NOT_ACCEPTED = "disposition_not_accepted"
+    UNATTRIBUTED_CLAIMS = "unattributed_claims"
+    LEGACY_CLAIM_SCHEMA = "legacy_claim_schema"
+    EXPLICITLY_INELIGIBLE_FOR_HANDOFF = "explicitly_ineligible_for_handoff"
+    INVALID_QUALITY_ASSESSMENT = "invalid_quality_assessment"
+    INVALID_QUALITY_SCORE = "invalid_quality_score"
+    HANDOFF_GATE_FAILED = "handoff_gate_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class PriorReportEligibilityDecision:
+    """Pure eligibility decision for one candidate prior workspace report."""
+
+    eligible: bool
+    reason: PriorReportIneligibilityReason | None = None
+
+    def __post_init__(self) -> None:
+        if self.eligible and self.reason is not None:
+            raise ValueError(
+                "An eligible prior report decision cannot carry an ineligibility reason."
+            )
+        if not self.eligible and self.reason is None:
+            raise ValueError("An ineligible prior report decision must specify a reason.")
+
+
 @dataclass(frozen=True, slots=True)
 class SiblingSeed:
     """One validated, bounded sibling-app seed for candidate discovery only."""
@@ -115,7 +208,7 @@ class RejectedSiblingSeed:
     index: int
     producer: str | None
     source_url: str | None
-    reason: str
+    reason: SeedRejectionReason
     detail: str
 
 
@@ -183,12 +276,16 @@ def _parse_enum(enum_cls: type[_EnumT], value: Any) -> _EnumT | None:
         return None
 
 
+def _collapse_ws(value: str) -> str:
+    return _WHITESPACE_RE.sub(" ", value).strip()
+
+
 def _normalize_text(value: Any, *, max_length: int) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
         return None
-    cleaned = " ".join(value.split()).strip()
+    cleaned = _collapse_ws(value)
     if not cleaned:
         return None
     if len(cleaned) > max_length:
@@ -199,7 +296,7 @@ def _normalize_text(value: Any, *, max_length: int) -> str | None:
 def _normalize_tool_name(value: Any) -> str:
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split()).strip().casefold()
+    return _collapse_ws(value).casefold()
 
 
 def _parse_iso_timestamp(value: Any) -> datetime | None:
@@ -228,59 +325,80 @@ def _has_unsafe_host_suffix(hostname: str) -> bool:
     return any(host == suffix or host.endswith(f".{suffix}") for suffix in _UNSAFE_HOST_SUFFIXES)
 
 
-def _validate_public_http_url(raw_url: Any) -> tuple[str, str] | tuple[None, str]:
+def _canonical_and_match_key_from_parts(parts: SplitResult) -> tuple[str, str]:
+    lower_netloc = parts.netloc.lower()
+    canonical = urlunsplit((parts.scheme.lower(), lower_netloc, parts.path or "", parts.query, ""))
+    path = parts.path.rstrip("/") or "/"
+    if parts.query:
+        query = urlencode(
+            sorted(
+                (key, item)
+                for key, item in parse_qsl(parts.query, keep_blank_values=True)
+                if not key.lower().startswith(_TRACKING_PREFIX)
+                and key.lower() not in _TRACKING_PARAMETERS
+            )
+        )
+        match_key = f"{lower_netloc}{path}?{query}" if query else f"{lower_netloc}{path}"
+    else:
+        match_key = f"{lower_netloc}{path}"
+    return canonical, match_key
+
+
+def _validate_public_http_url(
+    raw_url: Any,
+) -> tuple[str, str] | tuple[None, SeedRejectionReason]:
     """Validate an external HTTP(S) URL and return (canonical_url, match_key) or (None, reason)."""
 
     if not isinstance(raw_url, str):
-        return None, "invalid_url"
+        return None, SeedRejectionReason.INVALID_URL
     candidate = raw_url.strip()
     if not candidate or _CONTROL_OR_WHITESPACE_RE.search(candidate):
-        return None, "invalid_url"
+        return None, SeedRejectionReason.INVALID_URL
 
     parts = parse_http_url(candidate)
     if parts is None:
-        return None, "invalid_url"
+        return None, SeedRejectionReason.INVALID_URL
 
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        return None, "credentialed_url"
+        return None, SeedRejectionReason.CREDENTIALED_URL
 
     try:
         _ = parts.port
     except ValueError:
-        return None, "invalid_url"
+        return None, SeedRejectionReason.INVALID_URL
 
     hostname = (parts.hostname or "").strip().casefold()
     if not hostname or "%" in hostname:
-        return None, "unsafe_host"
+        return None, SeedRejectionReason.UNSAFE_HOST
 
     if _has_unsafe_host_suffix(hostname):
-        return None, "unsafe_host"
+        return None, SeedRejectionReason.UNSAFE_HOST
 
     is_ip_literal = False
-    try:
-        ip_address(hostname)
-        is_ip_literal = True
-    except ValueError:
-        is_ip_literal = False
+    if ":" in hostname or hostname[-1].isdigit():
+        try:
+            ip_address(hostname)
+            is_ip_literal = True
+        except ValueError:
+            is_ip_literal = False
 
     if is_ip_literal:
         disposition, _, _ = _classify_ip(hostname)
         if disposition is not EvidenceDisposition.ADMITTED:
-            return None, "unsafe_host"
+            return None, SeedRejectionReason.UNSAFE_HOST
     else:
         if "[" in parts.netloc or "]" in parts.netloc:
-            return None, "unsafe_host"
+            return None, SeedRejectionReason.UNSAFE_HOST
         host_stripped = hostname.rstrip(".")
         if "." not in host_stripped:
-            return None, "unsafe_host"
+            return None, SeedRejectionReason.UNSAFE_HOST
         tld = host_stripped.rsplit(".", 1)[-1]
         if not _VALID_TLD_RE.fullmatch(tld):
-            return None, "unsafe_host"
+            return None, SeedRejectionReason.UNSAFE_HOST
 
-    canonical = canonical_source_url(candidate)
-    match_key = attestation_match_key(candidate)
+    canonical, match_key = _canonical_and_match_key_from_parts(parts)
     if not canonical or not match_key:
-        return None, "invalid_url"
+        return None, SeedRejectionReason.INVALID_URL
     return canonical, match_key
 
 
@@ -290,25 +408,31 @@ def _check_url_and_text_safety(
     canonical_url: str,
     title: str | None,
     summary: str | None,
-) -> tuple[str, str] | None:
+    source_id: str = "SEED",
+    reject_excluded_rule_ids: bool = False,
+) -> tuple[SeedRejectionReason, str] | None:
     """Return (reason_code, detail) when promotion, training, or reserved markers match."""
 
-    for field_name, text in (
-        ("source_url", raw_url),
-        ("source_url", unquote(raw_url)),
-        ("title", title or ""),
-        ("summary", summary or ""),
-    ):
+    decoded_url = unquote(raw_url)
+    url_variants = (raw_url,) if decoded_url == raw_url else (raw_url, decoded_url)
+    for text in url_variants:
         if text and has_promotion_marker(text):
             return (
-                "promotion_marker",
+                SeedRejectionReason.PROMOTION_MARKER,
+                "source_url contains an excluded virtual-event promotion marker.",
+            )
+
+    for field_name, text in (("title", title or ""), ("summary", summary or "")):
+        if text and has_promotion_marker(text):
+            return (
+                SeedRejectionReason.PROMOTION_MARKER,
                 f"{field_name} contains an excluded virtual-event promotion marker.",
             )
 
     classified = classify_sources(
         [
             {
-                "sourceId": "SEED",
+                "sourceId": source_id,
                 "url": canonical_url,
                 "title": title or "",
                 "contentSnapshot": {
@@ -323,17 +447,22 @@ def _check_url_and_text_safety(
         if row.purpose == SourcePurpose.EXCLUDED_NON_OPERATIONAL.value:
             if row.rule_id == "source.virtual-event-promotion":
                 return (
-                    "promotion_marker",
+                    SeedRejectionReason.PROMOTION_MARKER,
                     row.reason or "Virtual-event promotions are excluded.",
                 )
             if row.rule_id == "source.reserved-example-host":
                 return (
-                    "unsafe_host",
+                    SeedRejectionReason.UNSAFE_HOST,
                     row.reason or "Reserved example infrastructure is excluded.",
                 )
             return (
-                "training_or_non_operational",
+                SeedRejectionReason.TRAINING_OR_NON_OPERATIONAL,
                 row.reason or "Training, tabletop, or non-operational material is excluded.",
+            )
+        if reject_excluded_rule_ids and row.rule_id in _EXCLUDED_SOURCE_RULE_IDS:
+            return (
+                SeedRejectionReason.TRAINING_OR_NON_OPERATIONAL,
+                row.reason or "Special-use or non-operational reference is excluded.",
             )
     return None
 
@@ -375,7 +504,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=None,
                     source_url=None,
-                    reason="invalid_record",
+                    reason=SeedRejectionReason.INVALID_RECORD,
                     detail="Seed item must be a mapping.",
                 )
             )
@@ -393,7 +522,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=producer_label,
                     source_url=url_label,
-                    reason="unsupported_producer",
+                    reason=SeedRejectionReason.UNSUPPORTED_PRODUCER,
                     detail="Producer must be one of sentrydigest, sentryinsight, or grcinsight.",
                 )
             )
@@ -401,6 +530,7 @@ def validate_sibling_seed_context(
 
         canonical_url, url_result = _validate_public_http_url(raw_url)
         if canonical_url is None:
+            assert isinstance(url_result, SeedRejectionReason)
             rejected.append(
                 RejectedSiblingSeed(
                     index=index,
@@ -411,7 +541,7 @@ def validate_sibling_seed_context(
                 )
             )
             continue
-        match_key = url_result
+        match_key = str(url_result)
 
         raw_title = raw_item.get("title")
         if raw_title is not None and not isinstance(raw_title, str):
@@ -420,7 +550,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=producer.value,
                     source_url=canonical_url,
-                    reason="invalid_record",
+                    reason=SeedRejectionReason.INVALID_RECORD,
                     detail="Seed title must be a string when provided.",
                 )
             )
@@ -434,7 +564,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=producer.value,
                     source_url=canonical_url,
-                    reason="invalid_record",
+                    reason=SeedRejectionReason.INVALID_RECORD,
                     detail="Seed summary must be a string when provided.",
                 )
             )
@@ -471,7 +601,7 @@ def validate_sibling_seed_context(
                         index=index,
                         producer=producer.value,
                         source_url=canonical_url,
-                        reason="invalid_reporting_fragment",
+                        reason=SeedRejectionReason.INVALID_REPORTING_FRAGMENT,
                         detail="reporting_fragment must match ^reporting-[0-9a-f]{12}$.",
                     )
                 )
@@ -485,7 +615,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=producer.value,
                     source_url=canonical_url,
-                    reason="invalid_cve_id",
+                    reason=SeedRejectionReason.INVALID_CVE_ID,
                     detail=cve_error or "Invalid cve_ids field.",
                 )
             )
@@ -502,7 +632,7 @@ def validate_sibling_seed_context(
                         index=index,
                         producer=producer.value,
                         source_url=canonical_url,
-                        reason="invalid_published_at",
+                        reason=SeedRejectionReason.INVALID_PUBLISHED_AT,
                         detail="published_at must be a valid ISO-8601 timestamp.",
                     )
                 )
@@ -552,7 +682,7 @@ def validate_sibling_seed_context(
                     index=index,
                     producer=seed.producer.value,
                     source_url=seed.source_url,
-                    reason="duplicate_source",
+                    reason=SeedRejectionReason.DUPLICATE_SOURCE,
                     detail=f"Duplicate seed matching {seed.match_key}.",
                 )
             )
@@ -627,96 +757,175 @@ def _has_nonzero_failure_count(mapping: Mapping[str, Any], key: str) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def _is_prior_report_eligible(record: Mapping[str, Any], normalized_target: str) -> bool:
-    """Fail-closed eligibility check tolerant of legacy numeric and v2 binary rubric reports."""
+def evaluate_prior_report_eligibility(
+    row: Any,
+    *,
+    normalized_target: str | None = None,
+    expected_user_id: str | None = None,
+) -> PriorReportEligibilityDecision:
+    """Fail-closed eligibility state machine tolerant of legacy numeric and v2 binary reports."""
 
-    if not normalized_target:
-        return False
+    if not isinstance(row, Mapping):
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.NOT_MAPPING,
+        )
 
-    report_tool = record.get("tool_name")
-    if _normalize_tool_name(report_tool) != normalized_target:
-        return False
+    if expected_user_id is not None:
+        row_user_id = row.get("user_id")
+        if not isinstance(row_user_id, str) or row_user_id.strip() != expected_user_id.strip():
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.WRONG_WORKSPACE_USER,
+            )
+
+    report_tool = row.get("tool_name")
+    if normalized_target is not None:
+        if not normalized_target or _normalize_tool_name(report_tool) != normalized_target:
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.TOOL_MISMATCH,
+            )
 
     if contains_virtual_event_promotion(report_tool):
-        return False
-    category = record.get("category")
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.UNSAFE_PROMOTION_CONTENT,
+        )
+    category = row.get("category")
     if category is not None and contains_virtual_event_promotion(category):
-        return False
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.UNSAFE_PROMOTION_CONTENT,
+        )
 
-    status = _parse_enum(ReportStatus, record.get("status") or record.get("report_status"))
+    status = _parse_enum(ReportStatus, row.get("status") or row.get("report_status"))
     if status is not ReportStatus.COMPLETED:
-        return False
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.NOT_COMPLETED,
+        )
 
-    raw_stage = record.get("generation_stage")
+    raw_stage = row.get("generation_stage")
     if raw_stage is not None:
         stage = _parse_enum(GenerationStage, raw_stage)
         if stage is not GenerationStage.COMPLETED:
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.NOT_COMPLETED,
+            )
 
-    evaluation_status = _parse_enum(EvaluationStatus, record.get("evaluation_status"))
+    evaluation_status = _parse_enum(EvaluationStatus, row.get("evaluation_status"))
     if evaluation_status is not EvaluationStatus.COMPLETED:
-        return False
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.EVALUATION_NOT_COMPLETED,
+        )
 
-    if "evaluation_verdict" in record and record.get("evaluation_verdict") is not None:
-        verdict = _parse_enum(EvaluationVerdict, record.get("evaluation_verdict"))
+    if "evaluation_verdict" in row and row.get("evaluation_verdict") is not None:
+        verdict = _parse_enum(EvaluationVerdict, row.get("evaluation_verdict"))
         if verdict is None or verdict in _DISALLOWED_EVALUATION_VERDICTS:
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.DISALLOWED_EVALUATION_VERDICT,
+            )
 
-    if _has_nonzero_failure_count(record, "blocking_failures") or _has_nonzero_failure_count(
-        record, "advisory_failures"
+    if _has_nonzero_failure_count(row, "blocking_failures") or _has_nonzero_failure_count(
+        row, "advisory_failures"
     ):
-        return False
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.EVALUATION_FAILURES_PRESENT,
+        )
 
     admissibility_status = _parse_enum(
-        EvidenceAdmissibilityStatus, record.get("evidence_admissibility_status")
+        EvidenceAdmissibilityStatus, row.get("evidence_admissibility_status")
     )
     if admissibility_status is not EvidenceAdmissibilityStatus.PASSED:
-        return False
-
-    disposition = _parse_enum(AnalystDisposition, record.get("analyst_disposition"))
-    if disposition is not AnalystDisposition.ACCEPTED:
-        return False
-
-    if "claim_attribution_status" in record and record.get("claim_attribution_status") is not None:
-        attribution_status = _parse_enum(
-            ClaimAttributionStatus, record.get("claim_attribution_status")
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.EVIDENCE_ADMISSIBILITY_NOT_PASSED,
         )
+
+    disposition = _parse_enum(AnalystDisposition, row.get("analyst_disposition"))
+    if disposition is not AnalystDisposition.ACCEPTED:
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.DISPOSITION_NOT_ACCEPTED,
+        )
+
+    if "claim_attribution_status" in row and row.get("claim_attribution_status") is not None:
+        attribution_status = _parse_enum(
+            ClaimAttributionStatus, row.get("claim_attribution_status")
+        )
+        if attribution_status is ClaimAttributionStatus.LEGACY:
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.LEGACY_CLAIM_SCHEMA,
+            )
         if attribution_status is not ClaimAttributionStatus.ATTRIBUTED:
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.UNATTRIBUTED_CLAIMS,
+            )
 
-    if "eligible_for_handoff" in record and record["eligible_for_handoff"] is not True:
-        return False
+    if "eligible_for_handoff" in row and row["eligible_for_handoff"] is not True:
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.EXPLICITLY_INELIGIBLE_FOR_HANDOFF,
+        )
 
-    quality_assessment, assessment_valid = _extract_quality_assessment(record)
+    quality_assessment, assessment_valid = _extract_quality_assessment(row)
     if not assessment_valid:
-        return False
+        return PriorReportEligibilityDecision(
+            eligible=False,
+            reason=PriorReportIneligibilityReason.INVALID_QUALITY_ASSESSMENT,
+        )
 
     if quality_assessment is not None:
         schema_version = quality_assessment.get("evaluation_schema_version")
         if not isinstance(schema_version, bool) and schema_version == 2:
             if not has_completed_v2_evaluation(quality_assessment):
-                return False
+                return PriorReportEligibilityDecision(
+                    eligible=False,
+                    reason=PriorReportIneligibilityReason.EVALUATION_NOT_COMPLETED,
+                )
             if quality_assessment.get("verdict") != EvaluationVerdict.PASS.value:
-                return False
+                return PriorReportEligibilityDecision(
+                    eligible=False,
+                    reason=PriorReportIneligibilityReason.DISALLOWED_EVALUATION_VERDICT,
+                )
             if _has_nonzero_failure_count(
                 quality_assessment, "blocking_failures"
             ) or _has_nonzero_failure_count(quality_assessment, "advisory_failures"):
-                return False
+                return PriorReportEligibilityDecision(
+                    eligible=False,
+                    reason=PriorReportIneligibilityReason.EVALUATION_FAILURES_PRESENT,
+                )
             summary = quality_assessment.get("summary")
             if isinstance(summary, Mapping) and (
                 _has_nonzero_failure_count(summary, "blocking_failures")
                 or _has_nonzero_failure_count(summary, "advisory_failures")
             ):
-                return False
+                return PriorReportEligibilityDecision(
+                    eligible=False,
+                    reason=PriorReportIneligibilityReason.EVALUATION_FAILURES_PRESENT,
+                )
 
-    raw_score = record.get("quality_score")
+    raw_score = row.get("quality_score")
     score: float | None = None
     if raw_score is not None:
         if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.INVALID_QUALITY_SCORE,
+            )
         score = float(raw_score)
         if not math.isfinite(score):
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.INVALID_QUALITY_SCORE,
+            )
 
     if score is not None or quality_assessment is not None:
         if not is_handoff_eligible(
@@ -727,27 +936,42 @@ def _is_prior_report_eligible(record: Mapping[str, Any], normalized_target: str)
             analyst_disposition=disposition,
             quality_assessment=quality_assessment,
         ):
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.HANDOFF_GATE_FAILED,
+            )
 
-    for assessment in _nested_admissibility_dicts(record):
+    for assessment in _nested_admissibility_dicts(row):
         nested_status = assessment.get("status")
         if nested_status is not None:
             if (
                 _parse_enum(EvidenceAdmissibilityStatus, nested_status)
                 is not EvidenceAdmissibilityStatus.PASSED
             ):
-                return False
+                return PriorReportEligibilityDecision(
+                    eligible=False,
+                    reason=PriorReportIneligibilityReason.EVIDENCE_ADMISSIBILITY_NOT_PASSED,
+                )
 
-    current_disposition = record.get("current_disposition")
+    current_disposition = row.get("current_disposition")
     if isinstance(current_disposition, Mapping):
         current_value = current_disposition.get("disposition")
         if (
             current_value is not None
             and _parse_enum(AnalystDisposition, current_value) is not AnalystDisposition.ACCEPTED
         ):
-            return False
+            return PriorReportEligibilityDecision(
+                eligible=False,
+                reason=PriorReportIneligibilityReason.DISPOSITION_NOT_ACCEPTED,
+            )
 
-    return True
+    return PriorReportEligibilityDecision(eligible=True)
+
+
+def _is_prior_report_eligible(record: Mapping[str, Any], normalized_target: str) -> bool:
+    """Fail-closed eligibility check tolerant of legacy numeric and v2 binary rubric reports."""
+
+    return evaluate_prior_report_eligibility(record, normalized_target=normalized_target).eligible
 
 
 def _source_observation_index(
@@ -804,38 +1028,8 @@ def _extract_verified_operational_source_urls(
         canonical_url, url_result = _validate_public_http_url(raw_url)
         if canonical_url is None:
             continue
-        match_key = url_result
+        match_key = str(url_result)
         if match_key in seen_keys:
-            continue
-
-        title = _normalize_text(source.get("title"), max_length=MAX_TITLE_CHARS)
-        findings = _normalize_text(
-            source.get("key_findings") or source.get("keyFindings"),
-            max_length=MAX_SUMMARY_CHARS,
-        )
-        if (
-            _check_url_and_text_safety(
-                raw_url=str(raw_url),
-                canonical_url=canonical_url,
-                title=title,
-                summary=findings,
-            )
-            is not None
-        ):
-            continue
-
-        # Also classify via evidence_admissibility to reject special-use references (e.g. RFC 5737).
-        classified = classify_sources(
-            [
-                {
-                    "sourceId": str(source.get("source_id") or source.get("sourceId") or "S"),
-                    "url": canonical_url,
-                    "title": title or "",
-                    "contentSnapshot": {"status": "unavailable", "text": findings or ""},
-                }
-            ]
-        )
-        if classified and classified[0].rule_id in _EXCLUDED_SOURCE_RULE_IDS:
             continue
 
         source_id = str(source.get("source_id") or source.get("sourceId") or "").strip()
@@ -883,6 +1077,24 @@ def _extract_verified_operational_source_urls(
             purpose is None
             and snapshot_status is not None
             and str(snapshot_status).strip().casefold() != "captured"
+        ):
+            continue
+
+        title = _normalize_text(source.get("title"), max_length=MAX_TITLE_CHARS)
+        findings = _normalize_text(
+            source.get("key_findings") or source.get("keyFindings"),
+            max_length=MAX_SUMMARY_CHARS,
+        )
+        if (
+            _check_url_and_text_safety(
+                raw_url=str(raw_url),
+                canonical_url=canonical_url,
+                title=title,
+                summary=findings,
+                source_id=source_id or "S",
+                reject_excluded_rule_ids=True,
+            )
+            is not None
         ):
             continue
 
@@ -944,6 +1156,7 @@ def build_prior_workspace_context(
     *,
     max_reports: int = DEFAULT_MAX_PRIOR_REPORTS,
     max_sources_per_report: int = DEFAULT_MAX_SOURCES_PER_REPORT,
+    expected_user_id: str | None = None,
 ) -> PriorWorkspaceContext:
     """Build bounded, orientation-only prior workspace memory for one target tool."""
 
@@ -961,10 +1174,12 @@ def build_prior_workspace_context(
 
     for record in reports:
         considered_count += 1
-        if not isinstance(record, Mapping):
-            excluded_count += 1
-            continue
-        if not _is_prior_report_eligible(record, normalized_target):
+        decision = evaluate_prior_report_eligibility(
+            record,
+            normalized_target=normalized_target,
+            expected_user_id=expected_user_id,
+        )
+        if not decision.eligible:
             excluded_count += 1
             continue
 
