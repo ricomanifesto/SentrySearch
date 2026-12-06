@@ -1,7 +1,7 @@
 'use client';
 
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -144,7 +144,13 @@ function ReportsWorkspace() {
     return () => window.clearTimeout(timerId);
   }, [filters, replaceQuery, searchInput]);
 
-  const { data: reportsData, isLoading, error } = useQuery({
+  const {
+    data: reportsData,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    error,
+  } = useQuery({
     queryKey: ['reports', 'list', currentPage, filters],
     queryFn: () => api.searchReports(
       toSearchFilters(filters),
@@ -152,6 +158,7 @@ function ReportsWorkspace() {
       20,
       toReportSort(filters),
     ),
+    placeholderData: keepPreviousData,
   });
 
   const { data: filterOptions } = useQuery({
@@ -303,10 +310,16 @@ function ReportsWorkspace() {
               {excludedOnPage > 0 && (
                 <span className="block">{excludedOnPage} {excludedOnPage === 1 ? 'report' : 'reports'} excluded on this page.</span>
               )}
+              {isFetching && !isLoading && (
+                <span className="ml-2 text-zinc-500" aria-live="polite">Updating…</span>
+              )}
             </p>
           )}
 
-          <div className="mt-4">
+          <div
+            className={`mt-4 transition-opacity duration-150 ${isPlaceholderData ? 'opacity-65' : ''}`}
+            aria-busy={isFetching}
+          >
             {isLoading ? (
               <div className="space-y-4" role="status" aria-label="Loading reports">
                 {[...Array(4)].map((_, i) => (
@@ -371,7 +384,7 @@ function ReportsWorkspace() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={currentPage <= 1}
+                    disabled={isPlaceholderData || currentPage <= 1}
                     onClick={() => replaceQuery(filters, Math.max(1, currentPage - 1))}
                     className={`${secondaryButtonClass} disabled:pointer-events-none disabled:opacity-50`}
                   >
@@ -379,7 +392,7 @@ function ReportsWorkspace() {
                   </button>
                   <button
                     type="button"
-                    disabled={currentPage >= reportsData.pagination.pages}
+                    disabled={isPlaceholderData || currentPage >= reportsData.pagination.pages}
                     onClick={() => replaceQuery(filters, Math.min(reportsData.pagination.pages, currentPage + 1))}
                     className={`${secondaryButtonClass} disabled:pointer-events-none disabled:opacity-50`}
                   >

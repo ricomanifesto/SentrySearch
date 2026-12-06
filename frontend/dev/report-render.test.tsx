@@ -10,6 +10,7 @@ import { SourceEvidence } from '../src/components/report/SourceEvidence';
 import { GenerationProgress } from '../src/components/report/GenerationProgress';
 import { RouteProvenance } from '../src/components/report/RouteProvenance';
 import { getQualityLabel } from '../src/lib/report-query';
+import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
 type ProseNode = { type: string; tagName?: string; value?: string; children?: ProseNode[] };
 
@@ -373,4 +374,75 @@ test('exported narratives cite source URLs instead of in-page anchors', async ()
       '- Unknown [S9]',
     ].join('\n'),
   );
+});
+
+test('inline source citations expand hit area and source ledger rows carry :target highlight classes', () => {
+  const narrative = renderToStaticMarkup(
+    <ReportNarrative markdown="## Detection\n\n- Periodic callbacks [S2](#source-S2)" />,
+  );
+  const sources = renderToStaticMarkup(
+    <SourceEvidence
+      sources={[
+        {
+          source_id: 'S2',
+          title: 'MITRE ATT&CK: Cobalt Strike (S0154)',
+          url: 'https://attack.mitre.org/software/S0154/',
+          domain: 'attack.mitre.org',
+          access_date: '2026-08-13',
+          relevance_score: '0.99',
+          content_type: 'Threat knowledge base',
+          key_findings: 'Maps observed techniques.',
+        },
+      ]}
+      evidenceAdmissibility={{
+        schema_version: '1',
+        status: 'blocked',
+        source_observations: [
+          {
+            source_id: 'S3',
+            title: 'Tabletop training scenario',
+            url: 'https://example.com/scenario',
+            domain: 'example.com',
+            purpose: 'excluded_non_operational',
+            disposition: 'excluded',
+            reason: 'Training material is not operational evidence.',
+            rule_id: 'source.training-scenario',
+          },
+        ],
+        indicator_observations: [],
+        blocking_findings: [],
+        summary: {
+          operationalSources: 1,
+          contextSources: 0,
+          excludedSources: 1,
+          admittedIndicators: 0,
+          contextIndicators: 0,
+          rejectedIndicators: 0,
+          coveredOperationalClaims: 1,
+        },
+      }}
+    />,
+  );
+
+  assert.match(narrative, /<a href="#source-S2"[^>]*relative[^>]*after:absolute[^>]*after:-inset-1\.5[^>]*>S2<\/a>/);
+  assert.match(sources, /<li id="source-S2"[^>]*source-evidence-item[^>]*target:border-l-\[var\(--accent\)\][^>]*target:bg-\[var\(--bg-accent\)\]/);
+  assert.match(sources, /<li id="source-S3"[^>]*source-evidence-item[^>]*target:border-l-\[var\(--accent\)\]/);
+});
+
+test('sample narrative deduplicates the leading report title heading while keeping section structure', () => {
+  assert.match(SAMPLE_REPORT.markdown_content ?? '', /^# Cobalt Strike\n/);
+
+  const sampleHtml = renderToStaticMarkup(
+    <ReportNarrative markdown={SAMPLE_REPORT.markdown_content ?? ''} />,
+  );
+  assert.doesNotMatch(sampleHtml, /<h2[^>]*>Cobalt Strike<\/h2>/);
+  assert.match(sampleHtml, /<h3 id="report-section-executive-summary"/);
+  assert.match(sampleHtml, /href="#source-S1"/);
+  assert.match(sampleHtml, /href="#source-S2"/);
+  assert.match(sampleHtml, /href="#source-S3"/);
+
+  const nonLeadingHtml = renderToStaticMarkup(
+    <ReportNarrative markdown={'## Intro\n\nBody.\n\n# Appendix Heading\n\nDetails.'} />,
+  );
+  assert.match(nonLeadingHtml, /<h2[^>]*>Appendix Heading<\/h2>/);
 });

@@ -20,8 +20,13 @@ type ReportNarrativeProps = {
 };
 
 const SOURCE_ANCHOR = /\]\(#source-S[1-9]\d*\)/;
+const LEADING_TITLE_HEADING = /^(?:\uFEFF)?[ \t]*# [^\n]+(?:\r?\n)+(?=\S)/;
 const MAX_MEMO_ENTRIES_PER_ATTRIBUTION_LIST = 32;
 const attributionCache = new WeakMap<ClaimAttributionEntry[], Map<string, string>>();
+
+function stripLeadingTitleHeading(markdown: string): string {
+  return markdown.replace(LEADING_TITLE_HEADING, '');
+}
 
 // TODO(retained-narrative-citations): Remove this compatibility path and
 // claim-attribution.ts once no retained report's Markdown lacks server-placed
@@ -30,20 +35,21 @@ export function narrativeMarkdown(
   markdown: string,
   claimAttributions?: ClaimAttributionEntry[],
 ): string {
-  if (!claimAttributions?.length || SOURCE_ANCHOR.test(markdown)) return markdown;
+  const normalized = stripLeadingTitleHeading(markdown);
+  if (!claimAttributions?.length || SOURCE_ANCHOR.test(normalized)) return normalized;
   let byMarkdown = attributionCache.get(claimAttributions);
-  const cached = byMarkdown?.get(markdown);
+  const cached = byMarkdown?.get(normalized);
   if (cached !== undefined) {
     return cached;
   }
-  const attributed = applyClaimAttributions(markdown, claimAttributions);
+  const attributed = applyClaimAttributions(normalized, claimAttributions);
   if (!byMarkdown) {
     byMarkdown = new Map<string, string>();
     attributionCache.set(claimAttributions, byMarkdown);
   } else if (byMarkdown.size >= MAX_MEMO_ENTRIES_PER_ATTRIBUTION_LIST) {
     byMarkdown.clear();
   }
-  byMarkdown.set(markdown, attributed);
+  byMarkdown.set(normalized, attributed);
   return attributed;
 }
 
@@ -92,7 +98,7 @@ export const NARRATIVE_MARKDOWN_COMPONENTS: Components = {
         target={isSourceLink ? undefined : '_blank'}
         rel={isSourceLink ? undefined : 'noopener noreferrer'}
         className={isSourceLink
-          ? 'ml-1 inline-flex rounded bg-blue-50 px-1.5 py-0.5 font-mono text-xs font-semibold text-blue-700 no-underline hover:bg-blue-100'
+          ? "relative ml-1 inline-flex rounded bg-blue-50 px-1.5 py-0.5 font-mono text-xs font-semibold text-blue-700 no-underline transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
           : 'font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-800'}
       >
         {children}

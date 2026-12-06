@@ -85,14 +85,14 @@ export default function Landing() {
             href="/sample"
             className="fade-up fade-up-2 group block rounded-xl border border-zinc-200 bg-white transition-colors duration-150 hover:border-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2"
           >
-            <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-4">
-              <div className="flex items-center gap-3">
-                <span className="text-base font-semibold text-zinc-950">{SAMPLE_REPORT.tool_name}</span>
-                <span className={`rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-200 px-5 py-4">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <span className="whitespace-nowrap text-base font-semibold text-zinc-950">{SAMPLE_REPORT.tool_name}</span>
+                <span className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
                   {sampleGate.badge}
                 </span>
               </div>
-              <span className="text-sm text-zinc-400">Example report</span>
+              <span className="shrink-0 whitespace-nowrap text-sm text-zinc-400">Example report</span>
             </div>
             <div className="divide-y divide-zinc-100">
               {SAMPLE_REPORT_CARD.findings.map((finding, index) => (

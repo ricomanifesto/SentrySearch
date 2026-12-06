@@ -103,17 +103,17 @@ export function SourceEvidence({
       ) : null}
 
       {sources.length > 0 ? (
-        <ol className="mt-4 space-y-4">
+        <ol className="mt-3">
           {sources.map((source, index) => {
             const safeUrl = getSafeExternalUrl(source.url);
             return (
               <li
                 id={source.source_id ? `source-${source.source_id}` : undefined}
                 key={`${source.url}-${index}`}
-                className="scroll-mt-24 border-t border-zinc-100 pt-4 first:border-t-0 first:pt-0"
+                className="group source-evidence-item -mx-3 scroll-mt-24 border-t border-zinc-100 px-3 py-3 transition-colors duration-150 first:border-t-0 target:rounded-lg target:border-t-transparent target:border-l-4 target:border-l-[var(--accent)] target:bg-[var(--bg-accent)] target:pl-2 target:ring-1 target:ring-blue-200"
               >
                 <div className="flex items-start gap-3">
-                  <span className="pt-0.5 font-mono text-sm text-zinc-400">
+                  <span className="pt-0.5 font-mono text-sm text-zinc-400 group-target:font-semibold group-target:text-[var(--text-accent)]">
                     {source.source_id ?? String(index + 1).padStart(2, '0')}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -166,7 +166,11 @@ export function SourceEvidence({
             {nonOperationalSources.map((source) => {
               const safeUrl = getSafeExternalUrl(source.url);
               return (
-                <li id={source.source_id ? `source-${source.source_id}` : undefined} key={`${source.source_id ?? source.url}-${source.rule_id}`} className="scroll-mt-24 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                <li
+                  id={source.source_id ? `source-${source.source_id}` : undefined}
+                  key={`${source.source_id ?? source.url}-${source.rule_id}`}
+                  className="source-evidence-item scroll-mt-24 rounded-lg border border-amber-200 bg-amber-50 p-3 transition-colors duration-150 target:border-l-4 target:border-l-[var(--accent)] target:ring-2 target:ring-[var(--accent)]/40"
+                >
                   <p className="text-sm font-medium text-zinc-950">
                     {safeUrl ? (
                       <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline underline-offset-2">

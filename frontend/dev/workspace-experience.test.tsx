@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AxiosError, AxiosHeaders } from 'axios';
@@ -34,7 +35,7 @@ import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import { api, ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
 import ReportsPage from '../src/app/reports/page';
 import AnalyticsPage from '../src/app/analytics/page';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { keepPreviousData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
@@ -1064,4 +1065,35 @@ test('analytics renders an honest empty calibration state before dispositions ar
 
   assert.match(html, /Awaiting analyst dispositions/);
   assert.match(html, /4 evaluated reports awaiting analyst disposition/);
+});
+
+test('review queue keeps previous results across search/filter updates while preserving the initial skeleton', () => {
+  const reportsPageSource = readFileSync(new URL('../src/app/reports/page.tsx', import.meta.url), 'utf8');
+  assert.match(reportsPageSource, /placeholderData:\s*keepPreviousData/);
+  assert.match(reportsPageSource, /aria-busy=\{isFetching\}/);
+
+  const previousPage = {
+    reports: [SAMPLE_REPORT],
+    pagination: { page: 1, limit: 20, total: 1, pages: 1 },
+  };
+  assert.strictEqual(keepPreviousData(previousPage), previousPage);
+
+  // An empty cache (initial load) still renders the accessible loading skeleton.
+  const emptyClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  const params = new URLSearchParams('review_state=actionable&page=1');
+  const workspace = ReportsPage().props.children;
+  try {
+    const html = renderToStaticMarkup(
+      <AppRouterContext.Provider value={{ back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {}, bfcacheId: 'test' }}>
+        <PathnameContext.Provider value="/reports">
+          <SearchParamsContext.Provider value={params}>
+            <QueryClientProvider client={emptyClient}>{workspace}</QueryClientProvider>
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>,
+    );
+    assert.match(html, /role="status" aria-label="Loading reports"/);
+  } finally {
+    emptyClient.clear();
+  }
 });
