@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AxiosError, AxiosHeaders } from 'axios';
 
 import { DashboardBriefingSignals } from '../src/components/DashboardBriefingSignals';
 import { ReviewStatusBanner } from '../src/components/report/ReviewStatusBanner';
-import { AnalystDispositionPanel } from '../src/components/report/AnalystDispositionPanel';
+import {
+  AnalystDispositionPanel,
+  HITSTOP_FREEZE_MS,
+  HITSTOP_RELEASE_MS,
+} from '../src/components/report/AnalystDispositionPanel';
+import { GenerationProgress } from '../src/components/report/GenerationProgress';
 import { NavigationSessionActions } from '../src/components/layout/Navigation';
 import type {
   AnalyticsDashboard,
@@ -1096,4 +1102,295 @@ test('review queue keeps previous results across search/filter updates while pre
   } finally {
     emptyClient.clear();
   }
+});
+
+function findReactElement(
+  node: React.ReactNode,
+  predicate: (element: React.ReactElement<Record<string, unknown>>) => boolean,
+): React.ReactElement<Record<string, unknown>> | null {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const match = findReactElement(child, predicate);
+      if (match) return match;
+    }
+    return null;
+  }
+  if (React.isValidElement(node)) {
+    const element = node as React.ReactElement<Record<string, unknown>>;
+    if (predicate(element)) return element;
+    return findReactElement(element.props.children as React.ReactNode, predicate);
+  }
+  return null;
+}
+
+function mountAnalystDispositionPanel(
+  t: test.TestContext,
+  props: React.ComponentProps<typeof AnalystDispositionPanel>,
+) {
+  const states: unknown[] = [];
+  const refs: Array<{ current: unknown }> = [];
+  const cleanups: Array<() => void> = [];
+  let effectMounted = false;
+  let stateCursor = 0;
+  let refCursor = 0;
+
+  t.mock.method(React, 'useReducer', (<S, A, I>(
+    reducer: (state: S, action: A) => S,
+    initialArg: I,
+    init?: (arg: I) => S,
+  ) => {
+    const slot = stateCursor++;
+    if (!(slot in states)) {
+      states[slot] = init ? init(initialArg) : initialArg;
+    }
+    const dispatch = (action: A) => {
+      states[slot] = reducer(states[slot] as S, action);
+    };
+    return [states[slot] as S, dispatch] as const;
+  }) as typeof React.useReducer);
+
+  t.mock.method(React, 'useState', (<S,>(initial: S | (() => S)) => {
+    const slot = stateCursor++;
+    if (!(slot in states)) {
+      states[slot] = typeof initial === 'function' ? (initial as () => S)() : initial;
+    }
+    const setState = (next: S | ((prev: S) => S)) => {
+      states[slot] = typeof next === 'function'
+        ? (next as (prev: S) => S)(states[slot] as S)
+        : next;
+    };
+    return [states[slot] as S, setState] as const;
+  }) as typeof React.useState);
+
+  t.mock.method(React, 'useRef', (<T,>(initial: T) => {
+    const slot = refCursor++;
+    if (!(slot in refs)) {
+      refs[slot] = { current: initial };
+    }
+    return refs[slot] as React.RefObject<T>;
+  }) as typeof React.useRef);
+
+  t.mock.method(React, 'useMemo', (<T,>(factory: () => T) => factory()) as typeof React.useMemo);
+
+  t.mock.method(React, 'useEffect', ((effect: () => void | (() => void)) => {
+    if (!effectMounted) {
+      effectMounted = true;
+      const cleanup = effect();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+    }
+  }) as typeof React.useEffect);
+
+  const render = () => {
+    stateCursor = 0;
+    refCursor = 0;
+    return AnalystDispositionPanel(props);
+  };
+
+  const unmount = () => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+  };
+
+  return { render, unmount };
+}
+
+test('AnalystDispositionPanel calls onRecord immediately and runs freeze -> release -> idle hitstop when motion is enabled', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      matchMedia: (query: string) => ({
+        matches: false,
+        media: query,
+      }),
+    },
+  });
+
+  const recorded: Array<[string, string]> = [];
+  const report = {
+    ...SAMPLE_REPORT,
+    analyst_disposition: 'needs_revision' as const,
+    current_disposition: {
+      id: 'event-hitstop-1',
+      disposition: 'needs_revision' as const,
+      note: '',
+      evaluation_attempt: 1,
+      created_at: '2026-08-14T12:00:00.000Z',
+      is_current: true,
+    },
+    disposition_history: [],
+  };
+
+  const { render, unmount } = mountAnalystDispositionPanel(t, {
+    report,
+    onRecord: (disposition, note) => {
+      recorded.push([disposition, note]);
+    },
+    onReevaluate: () => undefined,
+  });
+
+  try {
+    let tree = render();
+    const getRecordButton = () => findReactElement(
+      tree,
+      (el) => el.type === 'button' && el.props.children === 'Record judgment',
+    );
+    const getStatusBadge = () => findReactElement(
+      tree,
+      (el) => el.type === 'span' && 'data-hitstop-badge' in el.props,
+    );
+
+    const initialButton = getRecordButton();
+    const initialBadge = getStatusBadge();
+    assert.ok(initialButton, 'Expected Record judgment button');
+    assert.ok(initialBadge, 'Expected disposition status badge');
+    assert.equal(initialButton.props['data-hitstop'], 'idle');
+    assert.equal(initialBadge.props['data-hitstop-badge'], 'idle');
+
+    // Frame 0: clicking Record judgment invokes onRecord synchronously and enters freeze
+    (initialButton.props.onClick as () => void)();
+    assert.deepEqual(recorded, [['needs_revision', '']]);
+
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'freeze');
+    assert.equal(getStatusBadge()?.props['data-hitstop-badge'], 'freeze');
+
+    // Still frozen just before 80ms
+    t.mock.timers.tick(HITSTOP_FREEZE_MS - 1);
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'freeze');
+
+    // At 80ms: transitions to release
+    t.mock.timers.tick(1);
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'release');
+    assert.equal(getStatusBadge()?.props['data-hitstop-badge'], 'release');
+
+    // After 160ms release window: returns to idle
+    t.mock.timers.tick(HITSTOP_RELEASE_MS);
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'idle');
+    assert.equal(getStatusBadge()?.props['data-hitstop-badge'], 'idle');
+
+    // Triggering again and unmounting mid-freeze cleans up pending timers safely
+    (getRecordButton()?.props.onClick as () => void)();
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'freeze');
+    unmount();
+    t.mock.timers.tick(HITSTOP_FREEZE_MS + HITSTOP_RELEASE_MS);
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'freeze');
+  } finally {
+    unmount();
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+    }
+  }
+});
+
+test('AnalystDispositionPanel keeps data-hitstop idle when prefers-reduced-motion: reduce is active', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      matchMedia: (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+      }),
+    },
+  });
+
+  const recorded: Array<[string, string]> = [];
+  const report = {
+    ...SAMPLE_REPORT,
+    analyst_disposition: 'rejected' as const,
+    current_disposition: {
+      id: 'event-hitstop-reduced',
+      disposition: 'rejected' as const,
+      note: '',
+      evaluation_attempt: 1,
+      created_at: '2026-08-14T12:00:00.000Z',
+      is_current: true,
+    },
+    disposition_history: [],
+  };
+
+  const { render, unmount } = mountAnalystDispositionPanel(t, {
+    report,
+    onRecord: (disposition, note) => {
+      recorded.push([disposition, note]);
+    },
+    onReevaluate: () => undefined,
+  });
+
+  try {
+    let tree = render();
+    const getRecordButton = () => findReactElement(
+      tree,
+      (el) => el.type === 'button' && el.props.children === 'Record judgment',
+    );
+    const getStatusBadge = () => findReactElement(
+      tree,
+      (el) => el.type === 'span' && 'data-hitstop-badge' in el.props,
+    );
+
+    (getRecordButton()?.props.onClick as () => void)();
+    assert.deepEqual(recorded, [['rejected', '']]);
+
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'idle');
+    assert.equal(getStatusBadge()?.props['data-hitstop-badge'], 'idle');
+
+    t.mock.timers.tick(HITSTOP_FREEZE_MS + HITSTOP_RELEASE_MS);
+    tree = render();
+    assert.equal(getRecordButton()?.props['data-hitstop'], 'idle');
+    assert.equal(getStatusBadge()?.props['data-hitstop-badge'], 'idle');
+  } finally {
+    unmount();
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+    }
+  }
+});
+
+test('landing hero sample card, /sample gate badges, and motion CSS preserve responsive non-squeezed and reduced-motion contracts', () => {
+  const landingSource = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
+  const sampleSource = readFileSync(new URL('../src/app/sample/page.tsx', import.meta.url), 'utf8');
+  const globalsCss = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
+
+  // Landing hero sample card header wraps cleanly without squeezing badges or Example report
+  assert.match(landingSource, /flex flex-wrap items-center justify-between[\s\S]*SAMPLE_REPORT\.tool_name[\s\S]*whitespace-nowrap[\s\S]*sampleGate\.badge[\s\S]*whitespace-nowrap[^>]*>Example report</);
+  assert.match(landingSource, /tactile-press/);
+
+  // /sample keeps gate badge and Evaluation gate value non-wrapping without text-xs
+  assert.match(sampleSource, /whitespace-nowrap[^>]*>\s*\{sampleGate\.badge\}/);
+  assert.match(sampleSource, /label: 'Evaluation gate'[\s\S]*nowrap: true/);
+  assert.match(sampleSource, /signal\.nowrap \? 'whitespace-nowrap' : ''/);
+  assert.match(sampleSource, /tactile-press/);
+  assert.doesNotMatch(landingSource, /text-xs|bg-gradient/);
+  assert.doesNotMatch(sampleSource, /text-xs|bg-gradient/);
+
+  // Motion tokens and hitstop rules live behind prefers-reduced-motion: no-preference
+  assert.match(globalsCss, /--dur-hitstop:\s*80ms;/);
+  assert.match(
+    globalsCss,
+    /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*\.tactile-press:active:not\(:disabled\)[\s\S]*\.hitstop-commit\[data-hitstop="freeze"\][\s\S]*\.hitstop-commit\[data-hitstop="release"\][\s\S]*\[data-hitstop-badge="freeze"\]/,
+  );
+
+  // GenerationProgress exposes distinct completed vs current stage attributes
+  const progressHtml = renderToStaticMarkup(
+    <GenerationProgress toolName="Cobalt Strike" stage="finalizing" elapsedSeconds={95} />,
+  );
+  assert.match(progressHtml, /data-contract="Report\.GenerationProgress\.v1"/);
+  assert.equal((progressHtml.match(/data-stage-complete="true"/g) ?? []).length, 4);
+  assert.equal((progressHtml.match(/data-current-stage="true"/g) ?? []).length, 1);
+  assert.match(progressHtml, /data-current-stage="true"[^>]*>[\s\S]*Saving review record[\s\S]*In progress/);
 });

@@ -19,6 +19,66 @@ import {
 } from '@/lib/review-state-machine';
 import { formatDate } from '@/lib/utils';
 
+export type HitstopPhase = 'idle' | 'freeze' | 'release';
+
+export const HITSTOP_FREEZE_MS = 80;
+export const HITSTOP_RELEASE_MS = 160;
+
+export type HitstopTimerHandles = {
+  freeze: ReturnType<typeof setTimeout> | null;
+  release: ReturnType<typeof setTimeout> | null;
+};
+
+export function clearHitstopTimers(
+  timers: HitstopTimerHandles,
+  cancelTimer: typeof clearTimeout = clearTimeout,
+): void {
+  if (timers.freeze !== null) {
+    cancelTimer(timers.freeze);
+    timers.freeze = null;
+  }
+  if (timers.release !== null) {
+    cancelTimer(timers.release);
+    timers.release = null;
+  }
+}
+
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+export function triggerHitstopBeat(
+  timers: HitstopTimerHandles,
+  setPhase: (phase: HitstopPhase) => void,
+  options: {
+    isReducedMotion?: () => boolean;
+    schedule?: typeof setTimeout;
+    cancelTimer?: typeof clearTimeout;
+  } = {},
+): void {
+  const isReducedMotion = options.isReducedMotion ?? prefersReducedMotion;
+  const schedule = options.schedule ?? setTimeout;
+  const cancelTimer = options.cancelTimer ?? clearTimeout;
+
+  clearHitstopTimers(timers, cancelTimer);
+
+  if (isReducedMotion()) {
+    setPhase('idle');
+    return;
+  }
+
+  setPhase('freeze');
+  timers.freeze = schedule(() => {
+    timers.freeze = null;
+    setPhase('release');
+    timers.release = schedule(() => {
+      timers.release = null;
+      setPhase('idle');
+    }, HITSTOP_RELEASE_MS);
+  }, HITSTOP_FREEZE_MS);
+}
+
 type AnalystDispositionPanelProps = {
   report: ReportDetail;
   disabled?: boolean;
@@ -70,6 +130,16 @@ export function AnalystDispositionPanel({
     currentSelection,
     createJudgmentFormState,
   );
+  const [hitstopPhase, setHitstopPhase] = React.useState<HitstopPhase>('idle');
+  const hitstopTimersRef = React.useRef<HitstopTimerHandles>({ freeze: null, release: null });
+
+  React.useEffect(() => {
+    const timers = hitstopTimersRef.current;
+    return () => {
+      clearHitstopTimers(timers);
+    };
+  }, []);
+
   const conflictCount = React.useMemo(
     () => getRecordedConflictCount(report.quality_assessment),
     [report.quality_assessment],
@@ -100,7 +170,10 @@ export function AnalystDispositionPanel({
             Record whether this evaluation vintage can be reused. Each judgment is appended to the audit history; earlier decisions are never overwritten.
           </p>
         </div>
-        <span className={`shrink-0 rounded-md px-2 py-1 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
+        <span
+          data-hitstop-badge={hitstopPhase}
+          className={`shrink-0 rounded-md px-2 py-1 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}
+        >
           {getAnalystDispositionLabel(report.analyst_disposition)}
         </span>
       </div>
@@ -157,11 +230,14 @@ export function AnalystDispositionPanel({
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
         <button
           type="button"
+          data-hitstop={hitstopPhase}
           disabled={gate.status !== 'ready'}
           onClick={() => {
-            if (gate.status === 'ready') onRecord(gate.selected, gate.note);
+            if (gate.status !== 'ready') return;
+            onRecord(gate.selected, gate.note);
+            triggerHitstopBeat(hitstopTimersRef.current, setHitstopPhase);
           }}
-          className="inline-flex h-10 items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          className="tactile-press hitstop-commit inline-flex h-10 items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
           {gate.status === 'submitting' ? 'Recording judgment…' : 'Record judgment'}
         </button>
@@ -170,7 +246,7 @@ export function AnalystDispositionPanel({
             type="button"
             disabled={disabled || reevaluationPending}
             onClick={onReevaluate}
-            className="inline-flex h-10 items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50"
+            className="tactile-press inline-flex h-10 items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50"
           >
             {reevaluationPending ? 'Starting re-evaluation…' : 'Re-run evaluation'}
           </button>

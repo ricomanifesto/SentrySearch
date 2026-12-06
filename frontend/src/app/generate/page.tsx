@@ -205,7 +205,7 @@ function GenerateWorkspace() {
               <button
                 type="submit"
                 disabled={!presentation.canSubmit}
-                className="mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                className="tactile-press mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 <DocumentMagnifyingGlassIcon className="h-5 w-5" aria-hidden="true" />
                 {presentation.submitLabel}

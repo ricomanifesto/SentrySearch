@@ -20,7 +20,7 @@ export function WorkspaceHandoff({ href }: WorkspaceHandoffProps) {
       </div>
       <Link
         href={href}
-        className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-zinc-950 px-6 text-base font-medium text-white transition-colors duration-150 hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:self-auto"
+        className="tactile-press group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-zinc-950 px-6 text-base font-medium text-white transition-colors duration-150 hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:self-auto"
       >
         Open workspace
         <ArrowRightIcon

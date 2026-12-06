@@ -47,6 +47,7 @@
   --radius: 0.5rem;
   --radius-lg: 0.75rem;
 
+  --dur-hitstop: 80ms;
   --dur-fast: 150ms;
   --dur-base: 200ms;
   --dur-slow: 320ms;
@@ -200,6 +201,51 @@ body {
 
 .source-evidence-item:target {
   animation: source-target-pulse 650ms var(--ease-out) 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tactile-press {
+    transition-property: color, background-color, border-color, box-shadow, transform;
+    transition-duration: var(--dur-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .tactile-press:active:not(:disabled) {
+    transition-duration: 0ms;
+    transform: translateY(1px) scale(0.99);
+  }
+
+  .hitstop-commit[data-hitstop="freeze"] {
+    transition: none !important;
+    animation-play-state: paused !important;
+    transform: scale(0.988);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+
+  .hitstop-commit[data-hitstop="release"] {
+    transition:
+      transform var(--dur-base) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out);
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+
+  [data-hitstop-badge="freeze"] {
+    transition: none !important;
+    animation-play-state: paused !important;
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+
+  [data-hitstop-badge="release"] {
+    transition:
+      transform var(--dur-base) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out);
+    box-shadow: 0 0 0 0 transparent;
+  }
+
+  [data-contract="Report.GenerationProgress.v1"] li {
+    transition: border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

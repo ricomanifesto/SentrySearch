@@ -47,11 +47,21 @@ export function GenerationProgress({ toolName, stage, elapsedSeconds }: Generati
 
       <ol className="mt-7 grid gap-3 sm:grid-cols-5">
         {visibleStages.map((item, index) => {
-          const state = index < stageIndex ? 'Complete' : index === stageIndex ? 'In progress' : 'Waiting';
+          const isComplete = index < stageIndex;
+          const isCurrent = index === stageIndex;
+          const state = isComplete ? 'Complete' : isCurrent ? 'In progress' : 'Waiting';
           return (
-            <li key={item.stage} className="border-t-2 border-zinc-200 pt-3 data-[active=true]:border-blue-600" data-active={index <= stageIndex}>
+            <li
+              key={item.stage}
+              className="border-t-2 border-zinc-200 pt-3 data-[stage-complete=true]:border-blue-600 data-[current-stage=true]:border-zinc-950"
+              data-active={index <= stageIndex}
+              data-stage-complete={isComplete}
+              data-current-stage={isCurrent}
+            >
               <p className="text-sm font-medium text-zinc-950">{item.label}</p>
-              <p className="mt-1 text-sm text-zinc-500">{state}</p>
+              <p className={`mt-1 text-sm ${isComplete ? 'font-medium text-blue-700' : isCurrent ? 'font-medium text-zinc-800' : 'text-zinc-500'}`}>
+                {state}
+              </p>
             </li>
           );
         })}

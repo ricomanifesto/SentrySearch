@@ -9,8 +9,8 @@ import { SAMPLE_REPORT } from '@/lib/sample-report';
 
 const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
 
-const sampleSignals = [
-  { label: 'Evaluation gate', value: sampleGate.value, detail: `${sampleGate.detail} · readiness tracked separately` },
+const sampleSignals: Array<{ label: string; value: string; detail: string; nowrap?: boolean }> = [
+  { label: 'Evaluation gate', value: sampleGate.value, detail: `${sampleGate.detail} · readiness tracked separately`, nowrap: true },
   { label: 'Category', value: formatTaxonomyLabel(SAMPLE_REPORT.category), detail: 'Canonical report category' },
   { label: 'Threat family', value: formatTaxonomyLabel(SAMPLE_REPORT.threat_type), detail: 'Canonical report classification' },
   { label: 'Sources', value: `${SAMPLE_REPORT.web_sources.length} cited`, detail: 'Open and inspect each source' },
@@ -45,7 +45,7 @@ export default function SampleReport() {
           </p>
           <Link
             href="/generate"
-            className="group inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+            className="tactile-press group inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
           >
             Generate a report
             <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
@@ -63,7 +63,7 @@ export default function SampleReport() {
           <p className="text-sm font-medium text-blue-700">Threat intelligence report</p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <h1 className="text-3xl font-semibold tracking-tight text-zinc-950">{SAMPLE_REPORT.tool_name}</h1>
-            <span className={`rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
+            <span className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
               {sampleGate.badge}
             </span>
           </div>
@@ -82,9 +82,9 @@ export default function SampleReport() {
 
         <dl className="fade-up fade-up-1 mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 sm:grid-cols-4">
           {sampleSignals.map((signal) => (
-            <div key={signal.label} className="bg-white px-5 py-4">
+            <div key={signal.label} className="min-w-0 bg-white px-4 py-4 sm:px-5">
               <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className="mt-1 text-lg font-semibold text-zinc-950">{signal.value}</dd>
+              <dd className={`mt-1 text-base font-semibold text-zinc-950 sm:text-lg ${signal.nowrap ? 'whitespace-nowrap' : ''}`}>{signal.value}</dd>
               <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
             </div>
           ))}
