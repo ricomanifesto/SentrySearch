@@ -1,16 +1,197 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const layoutPath = resolve(here, '../src/app/layout.tsx');
 const robotsPath = resolve(here, '../src/app/robots.ts');
 const sitemapPath = resolve(here, '../src/app/sitemap.ts');
-const [layout, robots, sitemap] = await Promise.all([
+const socialPreviewPath = resolve(here, '../public/social-preview.png');
+const [layout, robots, sitemap, socialPreviewBuffer] = await Promise.all([
   readFile(layoutPath, 'utf8'),
   readFile(robotsPath, 'utf8'),
   readFile(sitemapPath, 'utf8'),
+  readFile(socialPreviewPath),
 ]);
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) {
+    return a;
+  }
+  if (pb <= pc) {
+    return b;
+  }
+  return c;
+}
+
+function decodePng(buffer) {
+  if (buffer.length < 33 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('invalid PNG signature');
+  }
+
+  let offset = 8;
+  let ihdr = null;
+  const idatChunks = [];
+  let sawIend = false;
+
+  while (offset + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    const chunkEnd = dataEnd + 4;
+
+    if (chunkEnd > buffer.length) {
+      throw new Error(`truncated PNG chunk: ${type}`);
+    }
+
+    const chunkData = buffer.subarray(dataStart, dataEnd);
+    if (type === 'IHDR') {
+      if (ihdr !== null || length !== 13) {
+        throw new Error('malformed IHDR chunk');
+      }
+      ihdr = {
+        width: chunkData.readUInt32BE(0),
+        height: chunkData.readUInt32BE(4),
+        bitDepth: chunkData[8],
+        colorType: chunkData[9],
+        compressionMethod: chunkData[10],
+        filterMethod: chunkData[11],
+        interlaceMethod: chunkData[12],
+      };
+    } else if (type === 'IDAT') {
+      idatChunks.push(chunkData);
+    } else if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+
+    offset = chunkEnd;
+  }
+
+  if (!ihdr || !sawIend || idatChunks.length === 0) {
+    throw new Error('missing required PNG chunks (IHDR, IDAT, IEND)');
+  }
+
+  const channels = ihdr.colorType === 2 ? 3 : ihdr.colorType === 6 ? 4 : null;
+  if (
+    ihdr.bitDepth !== 8 ||
+    channels === null ||
+    ihdr.compressionMethod !== 0 ||
+    ihdr.filterMethod !== 0 ||
+    ihdr.interlaceMethod !== 0
+  ) {
+    return { ...ihdr, channels, pixels: null };
+  }
+
+  const inflated = inflateSync(Buffer.concat(idatChunks));
+  const stride = ihdr.width * channels;
+  const expectedLength = ihdr.height * (1 + stride);
+  if (inflated.length !== expectedLength) {
+    throw new Error(`unexpected inflated PNG byte length: ${inflated.length} !== ${expectedLength}`);
+  }
+
+  const pixels = new Uint8Array(ihdr.height * stride);
+  for (let y = 0; y < ihdr.height; y += 1) {
+    const rawRowStart = y * (1 + stride);
+    const filterType = inflated[rawRowStart];
+    const rowStart = y * stride;
+    const prevRowStart = (y - 1) * stride;
+
+    for (let i = 0; i < stride; i += 1) {
+      const rawByte = inflated[rawRowStart + 1 + i];
+      const left = i >= channels ? pixels[rowStart + i - channels] : 0;
+      const up = y > 0 ? pixels[prevRowStart + i] : 0;
+      const upLeft = y > 0 && i >= channels ? pixels[prevRowStart + i - channels] : 0;
+
+      let value;
+      if (filterType === 0) {
+        value = rawByte;
+      } else if (filterType === 1) {
+        value = (rawByte + left) & 0xff;
+      } else if (filterType === 2) {
+        value = (rawByte + up) & 0xff;
+      } else if (filterType === 3) {
+        value = (rawByte + ((left + up) >> 1)) & 0xff;
+      } else if (filterType === 4) {
+        value = (rawByte + paethPredictor(left, up, upLeft)) & 0xff;
+      } else {
+        throw new Error(`unsupported PNG scanline filter type: ${filterType}`);
+      }
+
+      pixels[rowStart + i] = value;
+    }
+  }
+
+  return { ...ihdr, channels, pixels };
+}
+
+function getPixel(png, x, y) {
+  const index = (y * png.width + x) * png.channels;
+  return {
+    r: png.pixels[index],
+    g: png.pixels[index + 1],
+    b: png.pixels[index + 2],
+  };
+}
+
+function averageRegion(png, x0, x1, y0, y1) {
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let count = 0;
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const pixel = getPixel(png, x, y);
+      sumR += pixel.r;
+      sumG += pixel.g;
+      sumB += pixel.b;
+      count += 1;
+    }
+  }
+  return {
+    r: sumR / count,
+    g: sumG / count,
+    b: sumB / count,
+  };
+}
+
+function meanHorizontalLuminanceVariance(png, x0, x1, y0, y1) {
+  let totalVariance = 0;
+  let rowCount = 0;
+  const width = x1 - x0 + 1;
+
+  for (let y = y0; y <= y1; y += 1) {
+    let sum = 0;
+    let sumSq = 0;
+    for (let x = x0; x <= x1; x += 1) {
+      const pixel = getPixel(png, x, y);
+      const lum = 0.2126 * pixel.r + 0.7152 * pixel.g + 0.0722 * pixel.b;
+      sum += lum;
+      sumSq += lum * lum;
+    }
+    const mean = sum / width;
+    totalVariance += Math.max(0, sumSq / width - mean * mean);
+    rowCount += 1;
+  }
+
+  return totalVariance / rowCount;
+}
+
+let parsedSocialPreview = null;
+let socialPreviewDecodeError = null;
+try {
+  parsedSocialPreview = decodePng(socialPreviewBuffer);
+} catch (error) {
+  socialPreviewDecodeError = error instanceof Error ? error.message : String(error);
+}
 
 const expectations = [
   {
@@ -83,9 +264,79 @@ const expectations = [
     source: sitemap,
     pattern: /url:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sample['"]/,
   },
+  {
+    name: 'ships a valid 1280x640 8-bit non-interlaced RGB/RGBA social preview PNG within size bounds',
+    check: () =>
+      socialPreviewDecodeError === null &&
+      parsedSocialPreview !== null &&
+      parsedSocialPreview.pixels !== null &&
+      parsedSocialPreview.width === 1280 &&
+      parsedSocialPreview.height === 640 &&
+      parsedSocialPreview.bitDepth === 8 &&
+      (parsedSocialPreview.colorType === 2 || parsedSocialPreview.colorType === 6) &&
+      parsedSocialPreview.interlaceMethod === 0 &&
+      socialPreviewBuffer.length >= 20_000 &&
+      socialPreviewBuffer.length <= 900_000,
+  },
+  {
+    name: 'renders a light neutral editorial background in the social preview',
+    check: () => {
+      if (!parsedSocialPreview?.pixels) {
+        return false;
+      }
+      const editorialPixel = getPixel(parsedSocialPreview, 64, 40);
+      return editorialPixel.r > 240 && editorialPixel.g > 240 && editorialPixel.b > 240;
+    },
+  },
+  {
+    name: 'renders the upper specimen plate region in the deep slate-cobalt range',
+    check: () => {
+      if (!parsedSocialPreview?.pixels) {
+        return false;
+      }
+      const upper = averageRegion(parsedSocialPreview, 900, 1120, 95, 125);
+      return upper.b > upper.r + 20 && upper.r < 95;
+    },
+  },
+  {
+    name: 'renders the lower specimen plate region in the warm ochre-sand range',
+    check: () => {
+      if (!parsedSocialPreview?.pixels) {
+        return false;
+      }
+      const lower = averageRegion(parsedSocialPreview, 900, 1120, 530, 555);
+      return lower.r > lower.b + 45 && lower.r > 140;
+    },
+  },
+  {
+    name: 'includes mezzotint grain variance across the midtone specimen plate band',
+    check: () => {
+      if (!parsedSocialPreview?.pixels) {
+        return false;
+      }
+      const leftBandVariance = meanHorizontalLuminanceVariance(
+        parsedSocialPreview,
+        832,
+        860,
+        240,
+        400,
+      );
+      const rightBandVariance = meanHorizontalLuminanceVariance(
+        parsedSocialPreview,
+        1156,
+        1188,
+        240,
+        400,
+      );
+      return leftBandVariance > 15 && rightBandVariance > 15;
+    },
+  },
 ];
 
-const failures = expectations.filter(({ source, pattern, absentPattern }) => {
+const failures = expectations.filter(({ source, pattern, absentPattern, check }) => {
+  if (typeof check === 'function') {
+    return !check();
+  }
   if (pattern && !pattern.test(source)) {
     return true;
   }
@@ -96,6 +347,9 @@ if (failures.length > 0) {
   console.error('Metadata surface contract check failed:');
   for (const failure of failures) {
     console.error(`- ${failure.name}`);
+  }
+  if (socialPreviewDecodeError) {
+    console.error(`  (PNG decode error: ${socialPreviewDecodeError})`);
   }
   process.exit(1);
 }
