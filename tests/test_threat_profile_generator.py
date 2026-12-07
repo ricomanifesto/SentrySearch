@@ -914,7 +914,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert requests[1]["strict_response_schema"] is False
     assert "reasoning" not in requests[0]
     if invalid_evidence != "schema_shape":
-        assert requests[1]["reasoning"] == {"max_tokens": 0}
+        assert requests[1]["reasoning"] == {"effort": "minimal"}
+        assert "temperature" not in requests[1]
     expected_correction_message = (
         "Repairing the structured report contract..."
         if invalid_evidence == "schema_shape"
@@ -941,9 +942,17 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert aggregate_response.usage.total_tokens == 67
 
 
+@pytest.mark.parametrize(
+    "synthesis_model",
+    [None, "google/gemini-3.5-flash-lite", "google/gemini-2.5-flash", "example/author"],
+)
 def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
-    monkeypatch, threat_profile_data
+    monkeypatch, threat_profile_data, synthesis_model
 ):
+    if synthesis_model is None:
+        monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", synthesis_model)
     source_url = "https://research.vendor-security.com/report"
     profile = generated_embedded_profile(threat_profile_data)
     profile["webSearchSources"]["primarySources"][0].update(
@@ -988,6 +997,16 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
     assert result["threatIntelligence"]["riskAssessment"]["riskFactors"] == ["Remote access"]
     assert len(requests) == 2
     correction_request = requests[1]
+    assert correction_request["model"] == (synthesis_model or "google/gemini-3.5-flash-lite")
+    assert correction_request["provider"] == requests[0]["provider"]
+    assert requests[0]["temperature"] == 0.3
+    assert "reasoning" not in requests[0]
+    if synthesis_model in (None, "google/gemini-3.5-flash-lite"):
+        assert correction_request["reasoning"] == {"effort": "minimal"}
+        assert "temperature" not in correction_request
+    else:
+        assert correction_request["reasoning"] == {"max_tokens": 0}
+        assert correction_request["temperature"] == 0
     assert correction_request["response_format"] == {"type": "json_object"}
     assert correction_request["messages"][0]["role"] == "system"
     assert "literal data" in correction_request["messages"][0]["content"]

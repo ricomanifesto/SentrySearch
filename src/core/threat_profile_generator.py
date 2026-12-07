@@ -967,8 +967,8 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 # correction attempt below.
                 retry_policy=SYNTHESIS_RETRY_POLICY,
                 **synthesis_request_options(),
-                # The full profile is returned as a single JSON object. Gemini 2.5
-                # Flash supports a bounded 65,536-token output, which leaves room
+                # The full profile is returned as a single JSON object. Gemini 3.5
+                # Flash-Lite supports a bounded 65,536-token output, which leaves room
                 # for reasoning plus evidence-dense JSON without unbounded retries.
                 max_tokens=MAX_COMPLETION_TOKENS,
                 temperature=0.3,
@@ -1072,15 +1072,19 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                         else "Removing inadmissible operational evidence..."
                     ),
                 )
+                correction_options = synthesis_request_options()
+                if correction_options["model"] == "google/gemini-3.5-flash-lite":
+                    # Keep extraction on the lowest supported reasoning setting.
+                    # Flash-Lite rejects a zero thinking budget and ignores
+                    # deprecated sampling parameters.
+                    correction_options["reasoning"] = {"effort": "minimal"}
+                else:
+                    correction_options["temperature"] = 0
+                    correction_options["reasoning"] = {"max_tokens": 0}
                 correction_response = self._request_model(
                     retry_policy=SYNTHESIS_RETRY_POLICY,
-                    **synthesis_request_options(),
+                    **correction_options,
                     max_tokens=8_192,
-                    temperature=0,
-                    # This is constrained evidence extraction, not open-ended
-                    # analysis. Gemini otherwise consumes the correction budget
-                    # on thinking tokens before emitting the four required items.
-                    reasoning={"max_tokens": 0},
                     # Let the domain parser repair JSON syntax before applying
                     # the same strict Pydantic and evidence checks. Gemini can
                     # return repairable JSON text even when the provider-side
