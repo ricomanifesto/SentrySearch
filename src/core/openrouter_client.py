@@ -32,6 +32,7 @@ from src.domain.reports import GenerationErrorCode
 EMPTY_RESPONSE_RETRIES = 3
 EMPTY_RESPONSE_RETRY_DELAY = 1.5
 MAX_COMPLETION_TOKENS = 65_536
+HIGH_REASONING_COMPLETION_TOKENS = 16_384
 
 DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 DEFAULT_GENERATION_PROVIDER = "google-ai-studio"
@@ -138,9 +139,16 @@ def _generation_request_options(
 
 
 def research_request_options(model_name: str | None = None) -> dict[str, Any]:
-    """Return routing for evidence-research calls."""
+    """Return research routing and bounded room for reasoning plus evidence."""
 
-    return _generation_request_options(ModelRoutePurpose.RESEARCH, model_name)
+    options = _generation_request_options(ModelRoutePurpose.RESEARCH, model_name)
+    if options["model"] == DEFAULT_MODEL:
+        options["reasoning"] = {"effort": "high"}
+        options["max_tokens"] = HIGH_REASONING_COMPLETION_TOKENS
+    else:
+        options["reasoning"] = {"max_tokens": 1024}
+        options["max_tokens"] = 4096
+    return options
 
 
 def resolve_synthesis_model_name(model_name: str | None = None) -> str:
@@ -149,7 +157,9 @@ def resolve_synthesis_model_name(model_name: str | None = None) -> str:
     return (model_name or os.getenv(SYNTHESIS_MODEL_ENV_VAR, DEFAULT_SYNTHESIS_MODEL)).strip()
 
 
-def synthesis_request_options(model_name: str | None = None) -> dict[str, Any]:
+def synthesis_request_options(
+    model_name: str | None = None, *, max_tokens: int | None = None
+) -> dict[str, Any]:
     """Return deterministic routing for report-authoring and enhancement calls."""
 
     resolved_model = resolve_synthesis_model_name(model_name)
@@ -162,6 +172,11 @@ def synthesis_request_options(model_name: str | None = None) -> dict[str, Any]:
             "only": [DEFAULT_SYNTHESIS_PROVIDER],
             "allow_fallbacks": False,
         }
+        options["reasoning"] = {"effort": "high"}
+        if max_tokens is not None:
+            max_tokens = max(max_tokens, HIGH_REASONING_COMPLETION_TOKENS)
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
     return options
 
 

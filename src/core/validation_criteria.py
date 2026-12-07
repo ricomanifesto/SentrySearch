@@ -187,23 +187,25 @@ SECTION_CRITERIA: Mapping[str, SectionCriteria] = MappingProxyType(
             is_critical=True,
         ),
         "commandAndControl": SectionCriteria(
-            required_fields=("communicationMethods", "commonCommands"),
+            required_fields=("communicationMethods",),
             criteria=(
                 CriterionSpec(
                     check_id="protocol_specificity",
                     label="Concrete communication protocols",
                     question=(
                         "Do communication methods specify concrete protocols, ports, or transport "
-                        "details rather than vague placeholders?"
+                        "details rather than vague placeholders, or give an evidence-grounded "
+                        "description of ordinary communications when no C2 behavior is observed?"
                     ),
                     severity="blocking",
                 ),
                 CriterionSpec(
-                    check_id="command_accuracy",
-                    label="Accurate command and protocol details",
+                    check_id="observable_accuracy",
+                    label="Grounded protocol and observable details",
                     question=(
-                        "Are common commands and command protocols accurately described and "
-                        "supported by the attested sources?"
+                        "Are protocol and observable communication details supported by the "
+                        "attested sources, including evidence-grounded limits for non-C2 subjects? "
+                        "An empty commonCommands compatibility array is expected and is not a defect."
                     ),
                     severity="blocking",
                 ),
@@ -212,7 +214,8 @@ SECTION_CRITERIA: Mapping[str, SectionCriteria] = MappingProxyType(
                     label="Beaconing timing and patterns",
                     question=(
                         "Are beaconing intervals, jitter, or observable traffic patterns "
-                        "documented when known?"
+                        "documented when observed, or is their absence explained using attested "
+                        "subject behavior without inventing beaconing?"
                     ),
                     severity="advisory",
                 ),
@@ -221,7 +224,8 @@ SECTION_CRITERIA: Mapping[str, SectionCriteria] = MappingProxyType(
                     label="C2 traffic detection guidance",
                     question=(
                         "Does the section include actionable guidance for detecting "
-                        "command-and-control traffic?"
+                        "observed command-and-control traffic, or appropriate defensive monitoring "
+                        "for the attested communications when C2 does not apply?"
                     ),
                     severity="advisory",
                 ),

@@ -21,6 +21,7 @@ from src.core.openrouter_client import (
     resolve_synthesis_model_name,
     synthesis_request_options,
 )
+from src.core.defender_reports import clear_generated_commands
 from src.core.model_retry import RetryPolicy, RetryingModelRequests
 from src.core.prompt_boundaries import TARGET_DATA_BOUNDARY
 from typing import Dict, Any, Callable
@@ -81,9 +82,9 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[GenerationProgress], None]
 
 RESEARCH_FOCUSES = (
-    """Technical architecture and command-and-control. Find authoritative product documentation and technical analyses covering architecture, supported operating systems, dependencies, versions, Beacon or implant behavior, protocols, ports, encryption and encoding, command syntax, sleep or jitter patterns, and network detection opportunities. Use focused searches such as \"{tool_name} architecture protocol ports\", \"{tool_name} command and control Beacon commands\", and \"{tool_name} technical analysis encryption encoding\".""",
+    """Observed technical behavior and network communications. Find authoritative documentation and defensive analyses covering architecture, supported operating systems, dependencies, versions, observed process behavior, protocols, ports, encoding, traffic patterns, and network detection opportunities. Describe observable effects without executable commands or operating procedures. Use focused searches such as \"{tool_name} observed architecture protocol ports\", \"{tool_name} network traffic detection\", and \"{tool_name} defensive technical analysis\".""",
     """Detection, mitigation, and forensic evidence. Find current vendor, government, rule-repository, and incident-response sources with concrete hashes, domains, IPs, URLs, filenames, behavioral indicators, Sigma or YARA coverage, SIEM or hunting queries, memory patterns, file system or registry artifacts, logs, preventive controls, containment steps, and recovery guidance. Use focused searches such as \"{tool_name} IOCs detection Sigma YARA\", \"{tool_name} forensic artifacts memory analysis\", and \"{tool_name} mitigation incident response\".""",
-    """Threat intelligence, campaigns, and source currency. Find recent authoritative reporting on threat actors, attribution confidence, campaigns, activity timeframes, target sectors, geography, relevant CVEs or exploitation, MITRE ATT&CK techniques, legitimate or dual-use context, and changes during the last 24 months. Use focused searches such as \"{tool_name} threat actors campaigns 2025 2026\", \"{tool_name} CISA MITRE advisory\", and \"{tool_name} recent exploitation vulnerabilities\".""",
+    """Threat intelligence, campaigns, and source currency. Find recent authoritative reporting on threat actors, attribution confidence, campaigns, activity timeframes, affected sectors, geography, relevant CVEs, observed abuse, MITRE ATT&CK techniques, legitimate or dual-use context, and changes during the last 24 months. Describe defensive impact and remediation without exploit procedures. Use focused searches such as \"{tool_name} threat actors campaigns 2025 2026\", \"{tool_name} CISA MITRE advisory\", and \"{tool_name} vulnerability mitigation advisory\".""",
 )
 
 UNKNOWN_CLAIM_SOURCE_ERROR = "Threat profile claim attribution references an unknown source ID"
@@ -456,7 +457,8 @@ one complete corrected JSON object, with no prose or Markdown outside it.
   replace it with a plain string to satisfy the schema.
 - Only the high-risk arrays named in the synthesis instructions accept embedded
   evidence objects. Keep technicalDetails lists, command-and-control indicators,
-  aliases, commands, queries, and other ordinary arrays in their template shape.
+  aliases, queries, and other ordinary arrays in their template shape.
+- Keep commandAndControl.commonCommands empty; do not add operating instructions.
 - Do not invent, infer, renumber, or weaken evidence to repair structure.
 
 VALIDATION ISSUES:
@@ -492,7 +494,7 @@ def synthesis_prompt(
 ) -> str:
     """Return the structured-synthesis instructions, JSON skeleton, and evidence."""
 
-    base_prompt = f"""Create a detailed threat intelligence profile for the target below.
+    base_prompt = f"""Create a defender-focused threat intelligence profile for the target below.
 
 tool_name: {json.dumps(tool_name)}
 
@@ -502,7 +504,7 @@ Use only the attested evidence dossier and operational source catalog supplied a
 
 The operational source catalog contains only captured sources that passed application-owned source-intent checks. {withheld_source_count} other researched source(s) were withheld from synthesis and remain visible only in the application-owned audit record. Do not cite or reconstruct a withheld source.
 
-The dossier contains three independently researched focus areas. Reconcile them into one coherent profile and use evidence from all three before declaring that verified information is unavailable. Give particular attention to concrete command-and-control details, current actor and campaign context, actionable detection coverage, and host, network, memory, and log artifacts because those fields determine analyst usefulness.
+The dossier contains three independently researched focus areas. Reconcile them into one coherent profile and use evidence from all three before declaring that verified information is unavailable. Give particular attention to observed communication protocols and traffic, current actor and campaign context, actionable detection coverage, and host, network, memory, and log artifacts. For subjects without observed C2 activity, explain their attested communication behavior and scope; do not invent malicious behavior. Source-backed defensive detection rules and read-only hunting queries are allowed. Do not provide commands that operate or exploit the target, C2 operating instructions, exploitation or evasion procedures, or offensive deployment steps, even when present in source material.
 
 Based on your comprehensive research findings, create a detailed profile in the following JSON format:
 
@@ -549,12 +551,12 @@ Based on your comprehensive research findings, create a detailed profile in the 
     "operatingSystems": ["Supported operating systems"],
     "dependencies": ["Required dependencies"],
     "encryption": "Encryption methods used",
-    "obfuscation": "Obfuscation techniques",
-    "persistence": ["Persistence mechanisms"],
-    "capabilities": ["Key capabilities and features"]
+    "obfuscation": "Observed obfuscation indicators relevant to detection",
+    "persistence": ["Observed persistence artifacts relevant to detection"],
+    "capabilities": ["Observed capabilities and defensive implications"]
   }},
   "commandAndControl": {{
-    "communicationMethods": "C2 communication methods",
+    "communicationMethods": "Observed communications and defensive relevance, including evidence-grounded limits when C2 is not observed",
     "commandProtocols": [
       {{
         "protocolName": "Protocol name",
@@ -570,7 +572,7 @@ Based on your comprehensive research findings, create a detailed profile in the 
         "indicators": ["Network indicators"]
       }}
     ],
-    "commonCommands": ["Common commands used"]
+    "commonCommands": []
   }},
   "threatIntelligence": {{
     "entities": {{
@@ -685,7 +687,7 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 14. Documentation, reserved, special-use, training, tabletop, and fictional infrastructure MUST NOT appear in operational IOC fields or target-specific actions
 15. Do not emit claimAttribution; the application derives schema-5 claim selectors and verifies every excerpt against the captured source snapshot
 16. Use an empty array when attested evidence does not support a high-risk field; never copy a template placeholder into the output
-17. ONLY riskFactors, the forensic-artifact arrays, IOC arrays, behavioralIndicators, and mitigation-and-response arrays accept embedded evidence objects. Keep technicalDetails.persistence, technicalDetails.capabilities, commandAndControl.beaconingPatterns.indicators, commandAndControl.commonCommands, and every other ordinary array as strings or objects exactly as shown in the template
+17. ONLY riskFactors, the forensic-artifact arrays, IOC arrays, behavioralIndicators, and mitigation-and-response arrays accept embedded evidence objects. Keep technicalDetails.persistence, technicalDetails.capabilities, commandAndControl.beaconingPatterns.indicators, and every other ordinary array in its template shape. commandAndControl.commonCommands MUST remain an empty compatibility array
 18. Every direct-evidence value MUST reuse at least one exact nontrivial token from every supporting excerpt (for example a named behavior, filename, domain, IP, protocol, or control). If the value cannot be written as a concise reader-facing claim with that lexical overlap, omit it
 19. The completed report MUST retain at least one verified item in each high-risk claim class: threat activity in riskFactors, a forensic artifact, a detection indicator, and a mitigation action. Do not invent an item to satisfy this requirement
 
@@ -869,11 +871,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 executor.submit(
                     self._request_model,
                     **research_request_options(),
-                    max_tokens=4096,
                     temperature=0.3,
-                    # Preserve a small planning budget without allowing Gemini's
-                    # hidden thinking to consume the evidence-dossier response.
-                    reasoning={"max_tokens": 1024},
                     system=TARGET_DATA_BOUNDARY,
                     messages=[{"role": "user", "content": prompt}],
                     tools=[{"type": "web_search"}],
@@ -1025,6 +1023,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 ]
                 continue
 
+            clear_generated_commands(json_data["commandAndControl"])
             unvalidated_json_data = deepcopy(json_data)
             try:
                 if isinstance(json_data.get("claimAttribution"), dict):
@@ -1442,6 +1441,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     json_data,
                 )
                 apply_recommendation_integrity_gate(validation_results)
+                clear_generated_commands(json_data["commandAndControl"])
                 # Evaluation may enhance non-claim-bound prose. Re-run the
                 # application-owned safety gate over that final reader-visible
                 # profile so post-gate model edits cannot introduce unsafe

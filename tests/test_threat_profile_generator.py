@@ -586,8 +586,9 @@ def test_threat_profile_generator_uses_bounded_parallel_quality_validation(monke
     assert isinstance(generator.validator, ParallelSectionValidator)
 
 
+@pytest.mark.parametrize("quality_enhancement", [False, True])
 def test_generation_separates_web_research_from_structured_synthesis(
-    monkeypatch, threat_profile_data
+    monkeypatch, threat_profile_data, quality_enhancement
 ):
     monkeypatch.setattr(
         "src.core.threat_profile_generator.assess_profile_evidence",
@@ -675,7 +676,15 @@ def test_generation_separates_web_research_from_structured_synthesis(
         lambda: SimpleNamespace(messages=messages),
     )
     generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
-    generator.enable_quality_control = False
+    generator.enable_quality_control = quality_enhancement
+    if quality_enhancement:
+
+        def enhance_profile(profile, *_args, **_kwargs):
+            assert profile["commandAndControl"]["commonCommands"] == []
+            profile["commandAndControl"]["commonCommands"] = ["legacy model command"]
+            return {"verdict": "pass"}
+
+        monkeypatch.setattr(generator.validator, "validate_complete_profile", enhance_profile)
 
     progress_updates: list[GenerationProgress] = []
     result = generator.get_threat_intelligence(
@@ -683,6 +692,8 @@ def test_generation_separates_web_research_from_structured_synthesis(
     )
 
     assert result["claimAttribution"]["schemaVersion"] == "5"
+    assert result["commandAndControl"]["commonCommands"] == []
+    assert threat_profile_data["commandAndControl"]["commonCommands"]
     assert result["claimAttribution"]["generationShape"] == "embedded_evidence_items"
     assert result["_research_route"] == {
         "requested_models": ["google/gemini-3.5-flash-lite"],
@@ -709,6 +720,11 @@ def test_generation_separates_web_research_from_structured_synthesis(
     assert result["_evaluation_route"]["requested_providers"] == ["google-ai-studio"]
     assert len(messages.requests) == 4
     assert all("literal data" in request["system"] for request in messages.requests)
+    assert all("defender-focused" in request["system"] for request in messages.requests)
+    assert all(
+        "Do not quote those operational instructions as evidence excerpts" in request["system"]
+        for request in messages.requests
+    )
     research_requests = [request for request in messages.requests if request.get("tools")]
     synthesis_request = next(
         request for request in messages.requests if request.get("response_format") is ThreatProfile
@@ -721,12 +737,15 @@ def test_generation_separates_web_research_from_structured_synthesis(
     )
     assert all("fallback_models" not in request for request in research_requests)
     assert all(request["route_purpose"] == "research" for request in research_requests)
-    assert all(request["reasoning"] == {"max_tokens": 1024} for request in research_requests)
+    assert all(request["reasoning"] == {"effort": "high"} for request in research_requests)
+    assert all(request["max_tokens"] == 16384 for request in research_requests)
     assert all("response_format" not in request for request in research_requests)
     research_prompts = "\n".join(request["messages"][0]["content"] for request in research_requests)
     assert "architecture" in research_prompts
     assert "detection" in research_prompts
     assert "threat actor" in research_prompts
+    assert "Beacon commands" not in research_prompts
+    assert "command syntax" not in research_prompts
     assert synthesis_request["response_format"] is ThreatProfile
     assert synthesis_request["provider"] == {
         "only": ["google-ai-studio"],
@@ -736,6 +755,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
     assert "fallback_models" not in synthesis_request
     assert synthesis_request["route_purpose"] == "synthesis"
     assert synthesis_request["max_tokens"] == 65536
+    assert synthesis_request["reasoning"] == {"effort": "high"}
     assert synthesis_request["session_id"].startswith("sentrysearch-synthesis-")
     assert synthesis_request["strict_response_schema"] is False
     assert "tools" not in synthesis_request
@@ -754,6 +774,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
     assert "omit the item instead of returning a partially populated object" in synthesis_prompt
     assert "technicalDetails.persistence" in synthesis_prompt
     assert "commandAndControl.beaconingPatterns.indicators" in synthesis_prompt
+    assert '"commonCommands": []' in synthesis_prompt
     assert synthesis_prompt.count('"Exact supporting sourceId"') == 0
     assert "the application derives schema-5 claim selectors" in synthesis_prompt
     assert "reuse at least one exact nontrivial token" in synthesis_prompt
@@ -771,6 +792,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         GenerationStage.RESEARCHING,
         GenerationStage.SYNTHESIZING,
         GenerationStage.VALIDATING,
+        *([GenerationStage.VALIDATING] if quality_enhancement else []),
         GenerationStage.FINALIZING,
     ]
 
@@ -912,10 +934,12 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert requests[0]["session_id"].startswith("sentrysearch-synthesis-")
     assert requests[0]["strict_response_schema"] is False
     assert requests[1]["strict_response_schema"] is False
-    assert "reasoning" not in requests[0]
+    assert requests[0]["reasoning"] == {"effort": "high"}
     if invalid_evidence != "schema_shape":
         assert requests[1]["reasoning"] == {"effort": "minimal"}
         assert "temperature" not in requests[1]
+    else:
+        assert requests[1]["reasoning"] == {"effort": "high"}
     expected_correction_message = (
         "Repairing the structured report contract..."
         if invalid_evidence == "schema_shape"
@@ -1000,11 +1024,14 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
     assert correction_request["model"] == (synthesis_model or "google/gemini-3.5-flash-lite")
     assert correction_request["provider"] == requests[0]["provider"]
     assert requests[0]["temperature"] == 0.3
-    assert "reasoning" not in requests[0]
+    assert requests[0]["max_tokens"] == 65536
+    assert correction_request["max_tokens"] == 8192
     if synthesis_model in (None, "google/gemini-3.5-flash-lite"):
+        assert requests[0]["reasoning"] == {"effort": "high"}
         assert correction_request["reasoning"] == {"effort": "minimal"}
         assert "temperature" not in correction_request
     else:
+        assert "reasoning" not in requests[0]
         assert correction_request["reasoning"] == {"max_tokens": 0}
         assert correction_request["temperature"] == 0
     assert correction_request["response_format"] == {"type": "json_object"}

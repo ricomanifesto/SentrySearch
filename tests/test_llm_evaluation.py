@@ -8,7 +8,7 @@ from src.core.markdown_generator import generate_markdown, render_quality_assess
 from src.core.parallel_section_validator import ParallelSectionValidator, SectionEnhancement
 from src.core.report_evaluator import SavedReportEvaluation, evaluate_saved_report
 from src.core.section_validator import SectionValidator
-from src.core.threat_profile_schema import ForensicArtifacts
+from src.core.threat_profile_schema import CommandAndControl, ForensicArtifacts
 from src.core.validation_criteria import (
     CONSISTENCY_PROMPT,
     SECTION_CRITERIA,
@@ -761,7 +761,12 @@ def test_parallel_enhancement_limits_work_to_five_weakest_sections():
     ]
 
 
-def test_attested_evidence_enhancement_uses_structured_output_without_web_tools():
+@pytest.mark.parametrize("model", [None, "google/gemini-2.5-flash", "example/author"])
+def test_attested_evidence_enhancement_uses_structured_output_without_web_tools(monkeypatch, model):
+    if model is None:
+        monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", model)
     enhanced = ForensicArtifacts(
         fileSystemArtifacts=["C:\\Windows\\Temp\\payload.dll"],
         registryArtifacts=["HKCU\\Software\\Example"],
@@ -799,6 +804,86 @@ def test_attested_evidence_enhancement_uses_structured_output_without_web_tools(
     assert messages.request["response_format"] is ForensicArtifacts
     assert "tools" not in messages.request
     assert "payload.dll" in messages.request["messages"][0]["content"]
+    assert "defender-focused" in messages.request["system"]
+    if model is None:
+        assert messages.request["reasoning"] == {"effort": "high"}
+        assert messages.request["max_tokens"] == 16384
+    else:
+        assert "reasoning" not in messages.request
+        assert messages.request["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("web_search", [False, True])
+def test_c2_section_authoring_keeps_compatibility_commands_empty(web_search):
+    import json
+
+    content = {
+        "communicationMethods": "Observed HTTPS service traffic over port 443.",
+        "commandProtocols": [],
+        "beaconingPatterns": [],
+        "commonCommands": ["legacy model value"],
+    }
+    requests = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(
+            parsed=CommandAndControl.model_validate(content),
+            content=[SimpleNamespace(type="text", text=json.dumps(content))],
+            web_search_sources=[],
+        )
+
+    validator = SectionValidator(SimpleNamespace(messages=SimpleNamespace(create=create)))
+    if web_search:
+        result = validator._enhance_section_with_web_search(
+            "commandAndControl", {}, "Example Product"
+        )
+    else:
+        result = validator._enhance_section_from_attested_evidence(
+            "commandAndControl", {}, "Example Product", "Observed HTTPS service traffic."
+        )
+
+    assert result["commonCommands"] == []
+    assert result["communicationMethods"] == content["communicationMethods"]
+    assert content["commonCommands"] == ["legacy model value"]
+    assert requests[0]["reasoning"] == {"effort": "high"}
+    assert requests[0]["max_tokens"] == 16384
+    assert (
+        "Do not quote those operational instructions as evidence excerpts" in requests[0]["system"]
+    )
+
+
+def test_c2_rubric_accepts_grounded_product_communications_without_commands():
+    content = {
+        "communicationMethods": (
+            "Vendor documentation describes an HTTPS service API over port 443; "
+            "the captured evidence concerns ordinary service traffic rather than C2."
+        ),
+        "commandProtocols": [],
+        "beaconingPatterns": [],
+        "commonCommands": [],
+    }
+    requests = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(
+            parsed=SectionValidationResult.model_validate(
+                section_judge_payload("commandAndControl")
+            )
+        )
+
+    validator = SectionValidator(SimpleNamespace(messages=SimpleNamespace(create=create)))
+    result = validator.validate_section("commandAndControl", content)
+
+    assert result["verdict"] == "pass"
+    assert result["blocking_failures"] == 0
+    assert "reasoning" not in requests[0]
+    assert requests[0]["model"] == "google/gemma-4-31b-it:free"
+    assert (
+        "empty commonCommands compatibility array is expected"
+        in requests[0]["messages"][0]["content"]
+    )
 
 
 def test_parallel_metrics_and_unavailable_state_when_zero_sections_evaluated():

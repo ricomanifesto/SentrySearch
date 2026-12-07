@@ -92,6 +92,12 @@ def test_authoring_models_can_be_overridden_independently(monkeypatch):
     assert resolve_model_name() == "example/researcher"
     assert resolve_synthesis_model_name() == "example/author"
     assert resolve_evaluation_model_name() == "example/evaluator"
+    assert research_request_options() == {
+        "model": "example/researcher",
+        "route_purpose": "research",
+        "reasoning": {"max_tokens": 1024},
+        "max_tokens": 4096,
+    }
     assert synthesis_request_options() == {
         "model": "example/author",
         "route_purpose": "synthesis",
@@ -109,6 +115,8 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
     assert research_request_options() == {
         "model": "google/gemini-3.5-flash-lite",
         "route_purpose": "research",
+        "reasoning": {"effort": "high"},
+        "max_tokens": 16384,
         "provider": {
             "only": ["google-ai-studio"],
             "allow_fallbacks": False,
@@ -117,11 +125,31 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
     assert synthesis_request_options() == {
         "model": "google/gemini-3.5-flash-lite",
         "route_purpose": "synthesis",
+        "reasoning": {"effort": "high"},
         "provider": {
             "only": ["google-ai-studio"],
             "allow_fallbacks": False,
         },
     }
+
+
+@pytest.mark.parametrize("model", ["google/gemini-2.5-flash", "example/author"])
+def test_authoring_headroom_preserves_nondefault_model_settings(model):
+    research = research_request_options(model)
+    synthesis = synthesis_request_options(model, max_tokens=4000)
+
+    assert research["reasoning"] == {"max_tokens": 1024}
+    assert research["max_tokens"] == 4096
+    assert synthesis["max_tokens"] == 4000
+    assert "reasoning" not in synthesis
+    assert "provider" not in research
+    assert "provider" not in synthesis
+
+
+def test_default_synthesis_headroom_preserves_full_profile_limit():
+    assert synthesis_request_options(max_tokens=4000)["max_tokens"] == 16384
+    assert synthesis_request_options(max_tokens=4096)["max_tokens"] == 16384
+    assert synthesis_request_options(max_tokens=65536)["max_tokens"] == 65536
 
 
 def test_default_evaluation_model_is_pinned_to_google_ai_studio(monkeypatch):
@@ -410,7 +438,7 @@ def test_model_client_uses_json_mode_and_preserves_prompt_cache_breakpoint():
     )
 
     result = client.messages.create(
-        model="google/gemini-3.5-flash-lite",
+        **synthesis_request_options(),
         messages=[
             {
                 "role": "user",
@@ -430,6 +458,7 @@ def test_model_client_uses_json_mode_and_preserves_prompt_cache_breakpoint():
     )
 
     request_body = json.loads(requests[0].content)
+    assert request_body["reasoning"] == {"effort": "high"}
     assert result.parsed is None
     assert result.content[-1].text == '{"value":"structured"}'
     assert request_body["response_format"] == {"type": "json_object"}
