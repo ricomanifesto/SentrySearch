@@ -107,7 +107,7 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
     monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
 
     assert research_request_options() == {
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3.5-flash-lite",
         "route_purpose": "research",
         "provider": {
             "only": ["google-ai-studio"],
@@ -115,7 +115,7 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
         },
     }
     assert synthesis_request_options() == {
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3.5-flash-lite",
         "route_purpose": "synthesis",
         "provider": {
             "only": ["google-ai-studio"],
@@ -405,12 +405,12 @@ def test_model_client_sends_strict_schema_and_parses_chat_completion():
 def test_model_client_uses_json_mode_and_preserves_prompt_cache_breakpoint():
     requests = []
     client = model_client(
-        [(200, chat_response('{"value":"structured"}', model="google/gemini-2.5-flash"), {})],
+        [(200, chat_response('{"value":"structured"}', model="google/gemini-3.5-flash-lite"), {})],
         requests,
     )
 
     result = client.messages.create(
-        model="google/gemini-2.5-flash",
+        model="google/gemini-3.5-flash-lite",
         messages=[
             {
                 "role": "user",

@@ -52,11 +52,12 @@ def test_performance_tracker_measures_contract_tools_usage_and_cost(tmp_path):
     assert summary["avg_web_search_calls"] == 2
 
 
-def test_performance_tracker_prices_gemini_prompt_cache_usage(tmp_path):
+@pytest.mark.parametrize("model", ["google/gemini-3.5-flash-lite", "google/gemini-2.5-flash"])
+def test_performance_tracker_prices_gemini_prompt_cache_usage(tmp_path, model):
     tracker = PerformanceTracker(str(tmp_path / "metrics.jsonl"))
     tracker.start_request(
         "Example Threat",
-        model="google/gemini-2.5-flash",
+        model=model,
         cache_enabled=True,
     )
     response = SimpleNamespace(

@@ -633,7 +633,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
                         }
                     ],
                     response_id="research-response",
-                    model="google/gemini-2.5-flash",
+                    model="google/gemini-3.5-flash-lite",
                     provider="TestProvider",
                     usage=SimpleNamespace(
                         input_tokens=10,
@@ -654,7 +654,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
                     web_search_sources=[],
                     tool_events=[],
                     response_id="synthesis-response",
-                    model="google/gemini-2.5-flash",
+                    model="google/gemini-3.5-flash-lite",
                     provider="TestProvider",
                     usage=SimpleNamespace(
                         input_tokens=30,
@@ -685,7 +685,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
     assert result["claimAttribution"]["schemaVersion"] == "5"
     assert result["claimAttribution"]["generationShape"] == "embedded_evidence_items"
     assert result["_research_route"] == {
-        "requested_models": ["google/gemini-2.5-flash"],
+        "requested_models": ["google/gemini-3.5-flash-lite"],
         "requested_providers": ["google-ai-studio"],
         "selected_models": [],
         "actual_models": [],
@@ -695,7 +695,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "attempts": [],
     }
     assert result["_synthesis_route"] == {
-        "requested_models": ["google/gemini-2.5-flash"],
+        "requested_models": ["google/gemini-3.5-flash-lite"],
         "requested_providers": ["google-ai-studio"],
         "selected_models": [],
         "actual_models": [],
@@ -732,7 +732,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "only": ["google-ai-studio"],
         "allow_fallbacks": False,
     }
-    assert synthesis_request["model"] == "google/gemini-2.5-flash"
+    assert synthesis_request["model"] == "google/gemini-3.5-flash-lite"
     assert "fallback_models" not in synthesis_request
     assert synthesis_request["route_purpose"] == "synthesis"
     assert synthesis_request["max_tokens"] == 65536
@@ -861,7 +861,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-2.5-flash",
+            model="google/gemini-3.5-flash-lite",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -906,8 +906,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert requests[1]["provider"] == requests[0]["provider"]
     assert "fallback_models" not in requests[0]
     assert "fallback_models" not in requests[1]
-    assert requests[0]["model"] == "google/gemini-2.5-flash"
-    assert requests[1]["model"] == "google/gemini-2.5-flash"
+    assert requests[0]["model"] == "google/gemini-3.5-flash-lite"
+    assert requests[1]["model"] == "google/gemini-3.5-flash-lite"
     assert requests[0]["session_id"] == requests[1]["session_id"]
     assert requests[0]["session_id"].startswith("sentrysearch-synthesis-")
     assert requests[0]["strict_response_schema"] is False
@@ -1063,7 +1063,7 @@ def test_generation_discards_legacy_claim_when_embedded_class_coverage_remains(
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-2.5-flash",
+            model="google/gemini-3.5-flash-lite",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
