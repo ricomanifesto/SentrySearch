@@ -5,11 +5,13 @@ import { inflateSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const layoutPath = resolve(here, '../src/app/layout.tsx');
+const samplePagePath = resolve(here, '../src/app/sample/page.tsx');
 const robotsPath = resolve(here, '../src/app/robots.ts');
 const sitemapPath = resolve(here, '../src/app/sitemap.ts');
 const socialPreviewPath = resolve(here, '../public/social-preview.png');
-const [layout, robots, sitemap, socialPreviewBuffer] = await Promise.all([
+const [layout, samplePage, robots, sitemap, socialPreviewBuffer] = await Promise.all([
   readFile(layoutPath, 'utf8'),
+  readFile(samplePagePath, 'utf8'),
   readFile(robotsPath, 'utf8'),
   readFile(sitemapPath, 'utf8'),
   readFile(socialPreviewPath),
@@ -221,8 +223,28 @@ const expectations = [
   },
   {
     name: 'removes the incorrect unhyphenated hostname',
-    source: `${layout}\n${robots}\n${sitemap}`,
+    source: `${layout}\n${samplePage}\n${robots}\n${sitemap}`,
     absentPattern: /https:\/\/sentrysearch\.vercel\.app/,
+  },
+  {
+    name: 'publishes page-local sample title and description distinct from the homepage',
+    source: samplePage,
+    pattern: /const SAMPLE_METADATA_TITLE =\s*['"]Cobalt Strike Sample Threat Intelligence Report \| SentrySearch['"];[\s\S]*const SAMPLE_METADATA_DESCRIPTION =\s*['"]Abridged public sample threat intelligence report for Cobalt Strike \(ATT&CK S0154\) with inline source citations, detection guidance, and mitigations\.['"];[\s\S]*export const metadata:\s*Metadata\s*=\s*\{[\s\S]*title:\s*SAMPLE_METADATA_TITLE,[\s\S]*description:\s*SAMPLE_METADATA_DESCRIPTION,/,
+  },
+  {
+    name: 'sets an absolute self-canonical URL and text/markdown alternate on /sample',
+    source: samplePage,
+    pattern: /alternates:\s*\{[\s\S]*canonical:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sample['"][\s\S]*types:\s*\{[\s\S]*['"]text\/markdown['"]:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sample\.md['"][\s\S]*\}[\s\S]*\}/,
+  },
+  {
+    name: 'sets matching Open Graph metadata on /sample while preserving social preview assets',
+    source: samplePage,
+    pattern: /openGraph:\s*\{[\s\S]*type:\s*['"]website['"][\s\S]*locale:\s*['"]en_US['"][\s\S]*url:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sample['"][\s\S]*title:\s*SAMPLE_METADATA_TITLE[\s\S]*description:\s*SAMPLE_METADATA_DESCRIPTION[\s\S]*siteName:\s*['"]SentrySearch['"][\s\S]*images:\s*\[[\s\S]*url:\s*['"]\/social-preview\.png['"][\s\S]*width:\s*1280[\s\S]*height:\s*640[\s\S]*alt:\s*['"]SentrySearch['"][\s\S]*\][\s\S]*\}/,
+  },
+  {
+    name: 'aligns Twitter card title and description on /sample while preserving card asset',
+    source: samplePage,
+    pattern: /twitter:\s*\{[\s\S]*card:\s*['"]summary_large_image['"][\s\S]*title:\s*SAMPLE_METADATA_TITLE[\s\S]*description:\s*SAMPLE_METADATA_DESCRIPTION[\s\S]*images:\s*\[\s*['"]\/social-preview\.png['"]\s*\][\s\S]*\}/,
   },
   {
     name: 'publishes WebApplication structured data',

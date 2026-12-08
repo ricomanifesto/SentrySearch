@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeftIcon, ArrowRightIcon, ArrowUpRightIcon } from '@heroicons/react/24/outline';
 
@@ -7,6 +8,44 @@ import { SourceEvidence } from '@/components/report/SourceEvidence';
 import { NEWSLETTER_URL } from '@/lib/public-context';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
+
+const SAMPLE_METADATA_TITLE =
+  'Cobalt Strike Sample Threat Intelligence Report | SentrySearch';
+const SAMPLE_METADATA_DESCRIPTION =
+  'Abridged public sample threat intelligence report for Cobalt Strike (ATT&CK S0154) with inline source citations, detection guidance, and mitigations.';
+
+export const metadata: Metadata = {
+  title: SAMPLE_METADATA_TITLE,
+  description: SAMPLE_METADATA_DESCRIPTION,
+  alternates: {
+    canonical: 'https://sentrysearch.ricomanifesto.com/sample',
+    types: {
+      'text/markdown': 'https://sentrysearch.ricomanifesto.com/sample.md',
+    },
+  },
+  openGraph: {
+    type: 'website',
+    locale: 'en_US',
+    url: 'https://sentrysearch.ricomanifesto.com/sample',
+    title: SAMPLE_METADATA_TITLE,
+    description: SAMPLE_METADATA_DESCRIPTION,
+    siteName: 'SentrySearch',
+    images: [
+      {
+        url: '/social-preview.png',
+        width: 1280,
+        height: 640,
+        alt: 'SentrySearch',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: SAMPLE_METADATA_TITLE,
+    description: SAMPLE_METADATA_DESCRIPTION,
+    images: ['/social-preview.png'],
+  },
+};
 
 const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
 
