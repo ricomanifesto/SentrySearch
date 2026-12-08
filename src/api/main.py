@@ -1765,7 +1765,7 @@ async def retry_report_evaluation(
 def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
     """Translate validated HTTP seed request fields into workspace_context input shape."""
 
-    return {
+    payload: Dict[str, Any] = {
         "producer": item.source_app,
         "source_url": item.url,
         "title": item.title,
@@ -1774,6 +1774,9 @@ def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
         "cve_ids": item.cves,
         "published_at": item.published_at,
     }
+    if item.referenced_urls:
+        payload["referenced_urls"] = item.referenced_urls
+    return payload
 
 
 def load_prior_workspace_context(tool_name: str, user_id: str) -> PriorWorkspaceContext:

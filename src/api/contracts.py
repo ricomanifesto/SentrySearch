@@ -49,6 +49,7 @@ class SiblingSeedItemRequest(BaseModel):
     reporting_fragment: str | None = Field(default=None, max_length=64)
     cves: list[str] = Field(default_factory=list, max_length=50)
     published_at: str | None = Field(default=None, max_length=64)
+    referenced_urls: list[str] = Field(default_factory=list, max_length=20)
 
 
 class ReportCreate(BaseModel):
@@ -236,3 +237,94 @@ class PaginationParams(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
     sort_by: ReportSortKey = "created_at"
     sort_order: SortDirection = "desc"
+
+
+ConnectionBasisLiteral = Literal[
+    "same_cve",
+    "cites_prior_source",
+    "shared_indicator",
+    "inferred_30d_thread",
+]
+
+
+class SiblingSeedSummaryResponse(BaseModel):
+    producer: Literal["sentrydigest", "sentryinsight", "grcinsight"]
+    source_url: str
+    match_key: str
+    title: str | None = None
+    summary: str | None = None
+    reporting_fragment: str | None = None
+    cve_ids: list[str] = Field(default_factory=list)
+    published_at: str | None = None
+    referenced_urls: list[str] = Field(default_factory=list)
+
+
+class SiblingSeedConnectionEdgeResponse(BaseModel):
+    newer_source_url: str
+    newer_match_key: str
+    newer_producer: Literal["sentrydigest", "sentryinsight", "grcinsight"]
+    earlier_source_url: str
+    earlier_match_key: str
+    earlier_producer: Literal["sentrydigest", "sentryinsight", "grcinsight"]
+    basis: ConnectionBasisLiteral
+    epistemic_label: str
+    days_apart: int = Field(ge=0)
+    shared_terms: list[str] = Field(min_length=1)
+    corroborating_terms: list[str] = Field(default_factory=list)
+
+
+class SiblingSeedThreadResponse(BaseModel):
+    thread_id: str
+    days_span: int = Field(ge=0)
+    earliest_published_at: str | None = None
+    latest_published_at: str | None = None
+    producers: list[Literal["sentrydigest", "sentryinsight", "grcinsight"]]
+    bases: list[ConnectionBasisLiteral]
+    shared_terms: list[str]
+    seeds: list[SiblingSeedSummaryResponse] = Field(min_length=1)
+    edges: list[SiblingSeedConnectionEdgeResponse]
+    epistemic_disclosure: str
+    orientation_only: Literal[True] = True
+    admissible_as_direct_evidence: Literal[False] = False
+    requires_live_snapshot_capture: Literal[True] = True
+
+
+class SiblingSeedThreadReportResponse(BaseModel):
+    window_days: int = Field(default=30, ge=1)
+    epistemic_disclosure: str
+    orientation_only: Literal[True] = True
+    admissible_as_direct_evidence: Literal[False] = False
+    requires_live_snapshot_capture: Literal[True] = True
+    threads: list[SiblingSeedThreadResponse] = Field(default_factory=list)
+    unclustered_seeds: list[SiblingSeedSummaryResponse] = Field(default_factory=list)
+
+
+class FreshnessAdvisoryMatchResponse(BaseModel):
+    seed: SiblingSeedSummaryResponse
+    basis: ConnectionBasisLiteral
+    matched_bases: list[ConnectionBasisLiteral] = Field(min_length=1)
+    epistemic_label: str
+    days_after_report: int = Field(ge=0)
+    shared_terms: list[str] = Field(min_length=1)
+    corroborating_terms: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class DossierFreshnessAdvisoryResponse(BaseModel):
+    report_id: str
+    tool_name: str
+    report_vintage_at: str
+    status: Literal["current", "review_recommended"]
+    review_recommended: bool
+    window_days: int = Field(default=30, ge=1)
+    summary: str
+    epistemic_disclosure: str
+    read_only: Literal[True] = True
+    mutates_saved_report: Literal[False] = False
+    orientation_only: Literal[True] = True
+    admissible_as_direct_evidence: Literal[False] = False
+    requires_live_snapshot_capture: Literal[True] = True
+    preserved_report_status: str | None = None
+    preserved_evaluation_verdict: str | None = None
+    preserved_analyst_disposition: str | None = None
+    matches: list[FreshnessAdvisoryMatchResponse] = Field(default_factory=list)
