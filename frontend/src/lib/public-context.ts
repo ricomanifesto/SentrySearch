@@ -68,7 +68,7 @@ export function buildLlmsTxt(): string {
     '## Workspace Isolation',
     '',
     '- Authenticated workspace routes (`/dashboard`, `/reports`, `/generate`, `/search`, `/analytics`, `/export`, `/settings`) are private per signed-in workspace and disallowed for public crawlers.',
-    '- Cross-app sibling briefing handoff supports `/generate?target=<name>&seed_source=<sentrydigest|sentryinsight|grcinsight>&seed_url=<https-url>` (with optional `seed_title`) inside an authenticated workspace. Attached sibling seeds are strictly orientation-only and require live snapshot capture and operational admissibility verification before any claim may cite them.',
+    '- Cross-app sibling briefing handoff supports `/generate?target=<name>&seed_source=<sentrydigest|sentryinsight|grcinsight>&seed_url=<https-url>` (with optional `seed_title` and `seed_signal_tier=<going_wild|confirmed_exploited|weaponization_watch|observed_in_reporting>` orientation parameters) inside an authenticated workspace. Attached sibling seeds and exploitation signal cues are strictly orientation-only and require live snapshot capture and operational admissibility verification before any claim may cite them.',
     '- Only `/`, `/sample`, `/sample.md`, `/llms.txt`, `/robots.txt`, and `/sitemap.xml` are exposed without authentication.',
     '',
     '## Sibling Portfolio Surfaces',

@@ -1776,6 +1776,8 @@ def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
     }
     if item.referenced_urls:
         payload["referenced_urls"] = item.referenced_urls
+    if item.exploitation_signal is not None:
+        payload["exploitation_signal"] = item.exploitation_signal.model_dump()
     return payload
 
 

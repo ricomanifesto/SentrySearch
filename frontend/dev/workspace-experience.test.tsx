@@ -41,6 +41,7 @@ import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import { api, ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
 import ReportsPage from '../src/app/reports/page';
 import AnalyticsPage from '../src/app/analytics/page';
+import GeneratePage from '../src/app/generate/page';
 import { keepPreviousData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
@@ -1393,4 +1394,35 @@ test('landing hero sample card, /sample gate badges, and motion CSS preserve res
   assert.equal((progressHtml.match(/data-stage-complete="true"/g) ?? []).length, 4);
   assert.equal((progressHtml.match(/data-current-stage="true"/g) ?? []).length, 1);
   assert.match(progressHtml, /data-current-stage="true"[^>]*>[\s\S]*Saving review record[\s\S]*In progress/);
+});
+
+test('/generate renders active-exploitation orientation pills and non-evidential caption for wild seed handoffs', () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  const params = new URLSearchParams(
+    'target=CVE-2026-142748&seed_source=sentrydigest&seed_url=https://sentrydigest.ricomanifesto.com/2026-12-09.html&seed_title=NemesIIS+IIS+RCE&seed_signal_tier=going_wild&seed_kev=1&seed_pre_auth=1&seed_epss=0.955&seed_mdr_count=3&seed_mitigation=1',
+  );
+  const workspace = GeneratePage().props.children;
+  let html: string;
+  try {
+    html = renderToStaticMarkup(
+      <AppRouterContext.Provider value={{ back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {}, bfcacheId: 'test' }}>
+        <PathnameContext.Provider value="/generate">
+          <SearchParamsContext.Provider value={params}>
+            <QueryClientProvider client={client}>{workspace}</QueryClientProvider>
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>,
+    );
+  } finally {
+    client.clear();
+  }
+
+  assert.match(html, /Attached orientation seed from SentryDigest/);
+  assert.match(html, /Going wild/);
+  assert.match(html, /CISA KEV/);
+  assert.match(html, /Pre-auth network/);
+  assert.match(html, /EPSS 95\.5%/);
+  assert.match(html, /3 MDR reports/);
+  assert.match(html, /WAF \/ emergency mitigation cue/);
+  assert.match(html, /Orientation signal only: claims still require captured operational sources\./);
 });

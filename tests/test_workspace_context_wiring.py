@@ -12,7 +12,12 @@ import httpx
 import pytest
 
 from src.api import main as api_main
-from src.api.contracts import ReportCreate, SiblingSeedItemRequest
+from src.api.contracts import (
+    ReportCreate,
+    SiblingSeedExploitationSignalModel,
+    SiblingSeedItemRequest,
+    SiblingSeedSummaryResponse,
+)
 from src.auth.supabase_auth import AuthenticatedUser
 from src.core.report_content_policy import (
     load_checked_report,
@@ -734,3 +739,175 @@ def test_legacy_generator_mock_without_context_kwargs_continues_working(monkeypa
     api_main.generate_report_artifact("rep-legacy-mock", "Cobalt Strike", "owner-1")
     assert called == ["Cobalt Strike"]
     reports.finalize_report.assert_called_once()
+
+
+def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(
+    monkeypatch, threat_profile_data
+):
+    signal_model = SiblingSeedExploitationSignalModel(
+        tier="going_wild",
+        cisa_kev_listed=True,
+        enisa_euvd_exploited=True,
+        epss_percentile=0.955,
+        pre_auth_network=True,
+        frontline_mdr_count=2,
+        waf_or_emergency_mitigation_cue=True,
+    )
+    summary = SiblingSeedSummaryResponse(
+        producer="sentrydigest",
+        source_url="https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+        match_key="msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+        cve_ids=["CVE-2026-142748"],
+        exploitation_signal=signal_model,
+    )
+    assert summary.exploitation_signal is not None
+    assert summary.exploitation_signal.tier == "going_wild"
+
+    # Reject unknown fields, bool epss_percentile, and out-of-range counts fail-closed.
+    from pydantic import ValidationError
+
+    for invalid_payload in (
+        {"tier": "going_wild", "extra_field": 1},
+        {"tier": "going_wild", "epss_percentile": True},
+        {"tier": "going_wild", "epss_percentile": 1.2},
+        {"tier": "going_wild", "frontline_mdr_count": True},
+        {"tier": "going_wild", "frontline_mdr_count": -1},
+        {"tier": "going_wild", "frontline_mdr_count": 51},
+        {"tier": "not_a_tier"},
+    ):
+        with pytest.raises(ValidationError):
+            SiblingSeedExploitationSignalModel.model_validate(invalid_payload)
+
+    # End-to-end API -> pending store -> DurableGenerationWorker -> research prompt hunting focus.
+    monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "runtime")
+    monkeypatch.setenv("SENTRYRUNTIME_LOCAL_URL", "http://127.0.0.1:8080")
+    user = AuthenticatedUser(user_id="owner-1", email="owner@example.com", metadata={})
+    api_main.app.dependency_overrides[api_main.verify_jwt_token] = lambda: user
+
+    pending_store: dict[str, dict] = {}
+    reports = Mock()
+
+    def create_pending_report(
+        report_id,
+        tool_name,
+        user_id=None,
+        *,
+        runtime_dispatch=False,
+        initial_threat_data=None,
+    ):
+        pending_store[report_id] = {
+            "id": report_id,
+            "tool_name": tool_name,
+            "user_id": user_id,
+            "status": "generating",
+            "generation_stage": "queued",
+            "threat_data": initial_threat_data,
+        }
+        return report_id
+
+    reports.create_pending_report.side_effect = create_pending_report
+    reports.list_reports.return_value = []
+    reports.get_report.side_effect = lambda rid, include_content=False, owner_user_id=None: (
+        deepcopy(pending_store.get(rid))
+    )
+    reports.begin_runtime_attempt.return_value = True
+    reports.update_generation_stage.return_value = True
+    reports.categorize_tool.return_value = ("malware", "c2_framework")
+
+    def finalize_report(report_id, report_data, user_id=None, generation_lease=None):
+        pending_store[report_id].update(
+            {
+                "status": "completed",
+                "generation_stage": "completed",
+                "threat_data": report_data["threat_data"],
+                "web_sources": report_data["web_sources"],
+            }
+        )
+        return report_id
+
+    reports.finalize_report.side_effect = finalize_report
+    monkeypatch.setattr(api_main, "report_service", reports)
+
+    try:
+        bad_response = _api_request(
+            "POST",
+            "/api/reports",
+            json={
+                "tool_name": "NemesIIS",
+                "seed_context": [
+                    {
+                        "source_app": "sentrydigest",
+                        "url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+                        "exploitation_signal": {
+                            "tier": "going_wild",
+                            "epss_percentile": 2.5,
+                        },
+                    }
+                ],
+            },
+        )
+        assert bad_response.status_code == 422
+
+        ok_response = _api_request(
+            "POST",
+            "/api/reports",
+            json={
+                "tool_name": "Cobalt Strike",
+                "seed_context": [
+                    {
+                        "source_app": "sentrydigest",
+                        "url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+                        "title": "NemesIIS IIS/ASP.NET RCE",
+                        "cves": ["CVE-2026-142748"],
+                        "exploitation_signal": {
+                            "tier": "going_wild",
+                            "cisa_kev_listed": True,
+                            "pre_auth_network": True,
+                            "epss_percentile": 0.955,
+                            "waf_or_emergency_mitigation_cue": True,
+                        },
+                    }
+                ],
+            },
+        )
+    finally:
+        api_main.app.dependency_overrides.clear()
+
+    assert ok_response.status_code == 200
+    report_id = ok_response.json()["report_id"]
+    stored_seed = pending_store[report_id]["threat_data"]["_seed_context"][0]
+    assert stored_seed["exploitation_signal"]["tier"] == "going_wild"
+    assert stored_seed["exploitation_signal"]["cisa_kev_listed"] is True
+
+    generator, recorded_prompts = _make_generator_with_capture(monkeypatch, threat_profile_data)
+    monkeypatch.setattr(api_main, "ThreatProfileGenerator", lambda: generator)
+
+    runtime_run = RuntimeRun(
+        run_id="00000000-0000-4000-8000-000000000002",
+        state="running",
+        attempt=1,
+        lease_owner="worker-1",
+        lease_version=1,
+        input_ref={"report_id": report_id},
+    )
+    runtime = Mock()
+    runtime.claim.return_value = runtime_run
+    runtime.complete.return_value = runtime_run
+
+    worker = DurableGenerationWorker(
+        runtime=runtime,
+        reports=reports,
+        generate=api_main.generate_report_artifact,
+        worker_id="worker-1",
+        lease_seconds=60,
+    )
+    assert worker.run_once() is True
+    runtime.complete.assert_called_once()
+
+    assert len(recorded_prompts["research"]) == 3
+    for prompt in recorded_prompts["research"]:
+        assert "[orientation signal: going_wild" in prompt
+        assert "CISA KEV" in prompt
+        assert "pre-auth network" in prompt
+        assert "orientation only, not direct evidence" in prompt
+        assert "\u2014" not in prompt

@@ -2742,6 +2742,10 @@ def _serialize_seed(seed: SiblingSeed) -> dict[str, Any]:
         record["published_at"] = seed.published_at
     if seed.referenced_urls:
         record["referenced_urls"] = list(seed.referenced_urls)
+    if seed.exploitation_signal is not None:
+        from src.core.workspace_context import serialize_seed_exploitation_signal
+
+        record["exploitation_signal"] = serialize_seed_exploitation_signal(seed.exploitation_signal)
     return record
 
 

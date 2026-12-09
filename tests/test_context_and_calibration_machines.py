@@ -72,6 +72,7 @@ def test_seed_rejection_reason_and_pipeline_stage_enums() -> None:
         "invalid_reporting_fragment",
         "invalid_cve_id",
         "invalid_published_at",
+        "invalid_exploitation_signal",
         "duplicate_source",
     }
     assert {member.value for member in reason_cls} == expected_reasons
@@ -148,6 +149,11 @@ def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
             },
             {
                 "producer": "sentrydigest",
+                "source_url": "https://www.cisa.gov/advisory/signal",
+                "exploitation_signal": {"tier": "not-a-valid-tier"},
+            },
+            {
+                "producer": "sentrydigest",
                 "source_url": "https://www.cisa.gov/advisory/dup",
             },
             {
@@ -169,6 +175,7 @@ def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
         reason_cls.INVALID_REPORTING_FRAGMENT,
         reason_cls.INVALID_CVE_ID,
         reason_cls.INVALID_PUBLISHED_AT,
+        reason_cls.INVALID_EXPLOITATION_SIGNAL,
         reason_cls.DUPLICATE_SOURCE,
     ]
     assert all(isinstance(item.reason, reason_cls) for item in bundle.rejected)

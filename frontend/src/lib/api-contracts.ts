@@ -268,6 +268,22 @@ export interface ClaimAttributionEntry {
 
 export type SiblingSeedSourceApp = 'sentrydigest' | 'sentryinsight' | 'grcinsight';
 
+export type ExploitationSignalTier =
+  | 'going_wild'
+  | 'confirmed_exploited'
+  | 'weaponization_watch'
+  | 'observed_in_reporting';
+
+export interface SiblingSeedExploitationSignal {
+  tier: ExploitationSignalTier;
+  cisa_kev_listed?: boolean;
+  enisa_euvd_exploited?: boolean;
+  epss_percentile?: number | null;
+  pre_auth_network?: boolean;
+  frontline_mdr_count?: number;
+  waf_or_emergency_mitigation_cue?: boolean;
+}
+
 export interface SiblingSeedItem {
   source_app: SiblingSeedSourceApp;
   url: string;
@@ -276,6 +292,7 @@ export interface SiblingSeedItem {
   reporting_fragment?: string | null;
   cves?: string[];
   published_at?: string | null;
+  exploitation_signal?: SiblingSeedExploitationSignal;
 }
 
 export interface ReportCreateRequest {

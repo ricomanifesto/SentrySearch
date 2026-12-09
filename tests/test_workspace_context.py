@@ -7,11 +7,17 @@ from datetime import datetime, timezone
 import pytest
 
 from src.core.workspace_context import (
+    DEFAULT_MAX_SEEDS,
+    ExploitationSignalTier,
     PriorWorkspaceContext,
+    SeedExploitationSignal,
+    SeedRejectionReason,
     SiblingProducer,
     SiblingSeedBundle,
     build_prior_workspace_context,
     render_prior_workspace_prompt_block,
+    render_sibling_seed_prompt_block,
+    serialize_sibling_seed_bundle,
     validate_sibling_seed_context,
 )
 
@@ -401,6 +407,246 @@ def test_validate_sibling_seeds_deduplicates_deterministically_and_caps_max_seed
 
     with pytest.raises(ValueError):
         validate_sibling_seed_context(seeds_a, max_seeds=-1)
+
+
+def test_exploitation_signal_tier_matches_contract_and_validates_fail_closed():
+    assert [tier.value for tier in ExploitationSignalTier] == [
+        "going_wild",
+        "confirmed_exploited",
+        "weaponization_watch",
+        "observed_in_reporting",
+    ]
+    assert SeedRejectionReason.INVALID_EXPLOITATION_SIGNAL == "invalid_exploitation_signal"
+
+    bundle = validate_sibling_seed_context(
+        [
+            {
+                "producer": "sentrydigest",
+                "source_url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+                "title": "NemesIIS IIS/ASP.NET pre-auth RCE actively exploited",
+                "cve_ids": ["CVE-2026-142748"],
+                "exploitation_signal": {
+                    "tier": "going_wild",
+                    "cisa_kev_listed": True,
+                    "enisa_euvd_exploited": True,
+                    "epss_percentile": 0.955,
+                    "pre_auth_network": True,
+                    "frontline_mdr_count": 4,
+                    "waf_or_emergency_mitigation_cue": True,
+                },
+            },
+            {
+                "producer": "sentryinsight",
+                "source_url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                "exploitation_signal": None,
+            },
+        ]
+    )
+
+    assert bundle.rejected == ()
+    assert len(bundle.seeds) == 2
+    assert bundle.seeds[0].exploitation_signal == SeedExploitationSignal(
+        tier=ExploitationSignalTier.GOING_WILD,
+        cisa_kev_listed=True,
+        enisa_euvd_exploited=True,
+        epss_percentile=0.955,
+        pre_auth_network=True,
+        frontline_mdr_count=4,
+        waf_or_emergency_mitigation_cue=True,
+    )
+    assert bundle.seeds[1].exploitation_signal is None
+
+    # Round-trip serialization preserves exploitation_signal cleanly.
+    serialized = serialize_sibling_seed_bundle(bundle)
+    rehydrated = validate_sibling_seed_context(serialized)
+    assert rehydrated.seeds == bundle.seeds
+    assert rehydrated.admissible_as_direct_evidence is False
+    assert rehydrated.requires_live_snapshot_capture is True
+
+
+@pytest.mark.parametrize(
+    "bad_signal",
+    [
+        "going_wild",
+        123,
+        [],
+        {},
+        {"tier": "unknown_tier"},
+        {"tier": ""},
+        {"tier": None},
+        {"tier": 42},
+        {"tier": "going_wild", "epss_percentile": True},
+        {"tier": "going_wild", "epss_percentile": False},
+        {"tier": "going_wild", "epss_percentile": float("nan")},
+        {"tier": "going_wild", "epss_percentile": float("inf")},
+        {"tier": "going_wild", "epss_percentile": float("-inf")},
+        {"tier": "going_wild", "epss_percentile": -0.01},
+        {"tier": "going_wild", "epss_percentile": 1.01},
+        {"tier": "going_wild", "epss_percentile": "0.95"},
+        {"tier": "going_wild", "frontline_mdr_count": True},
+        {"tier": "going_wild", "frontline_mdr_count": -1},
+        {"tier": "going_wild", "frontline_mdr_count": 51},
+        {"tier": "going_wild", "frontline_mdr_count": 1.5},
+        {"tier": "going_wild", "cisa_kev_listed": "true"},
+        {"tier": "going_wild", "enisa_euvd_exploited": 1},
+        {"tier": "going_wild", "pre_auth_network": "yes"},
+        {"tier": "going_wild", "waf_or_emergency_mitigation_cue": 0},
+        {"tier": "going_wild", "unexpected_field": True},
+    ],
+)
+def test_validate_sibling_seeds_rejects_malformed_exploitation_signal_fail_closed(bad_signal):
+    bundle = validate_sibling_seed_context(
+        [
+            {
+                "producer": "sentrydigest",
+                "source_url": "https://www.cisa.gov/advisories/aa26-100a",
+                "exploitation_signal": bad_signal,
+            }
+        ]
+    )
+
+    assert bundle.seeds == ()
+    assert len(bundle.rejected) == 1
+    assert bundle.rejected[0].reason == SeedRejectionReason.INVALID_EXPLOITATION_SIGNAL
+
+
+def test_validate_sibling_seeds_prioritizes_wild_exploitation_tiers_ahead_of_max_seeds():
+    routine_seeds = [
+        {
+            "producer": "sentrydigest",
+            "source_url": f"https://vendor-sec.org/routine/{idx:02d}",
+            "published_at": f"2026-12-09T{10 + idx:02d}:00:00Z",
+        }
+        for idx in range(DEFAULT_MAX_SEEDS)
+    ]
+    prioritized_seeds = [
+        {
+            "producer": "grcinsight",
+            "source_url": "https://vendor-sec.org/tier/observed",
+            "published_at": "2026-12-01T00:00:00Z",
+            "exploitation_signal": {"tier": "observed_in_reporting"},
+        },
+        {
+            "producer": "sentryinsight",
+            "source_url": "https://vendor-sec.org/tier/watch",
+            "published_at": "2026-11-30T00:00:00Z",
+            "exploitation_signal": {"tier": "weaponization_watch"},
+        },
+        {
+            "producer": "sentryinsight",
+            "source_url": "https://vendor-sec.org/tier/confirmed",
+            "published_at": "2026-11-29T00:00:00Z",
+            "exploitation_signal": {"tier": "confirmed_exploited", "cisa_kev_listed": True},
+        },
+        {
+            "producer": "sentrydigest",
+            "source_url": "https://vendor-sec.org/tier/going-wild",
+            "published_at": "2026-11-28T00:00:00Z",
+            "exploitation_signal": {
+                "tier": "going_wild",
+                "cisa_kev_listed": True,
+                "pre_auth_network": True,
+            },
+        },
+    ]
+
+    bundle = validate_sibling_seed_context(routine_seeds + prioritized_seeds)
+
+    assert len(bundle.seeds) == DEFAULT_MAX_SEEDS
+    assert bundle.truncated_count == len(prioritized_seeds)
+    assert [seed.source_url for seed in bundle.seeds[:4]] == [
+        "https://vendor-sec.org/tier/going-wild",
+        "https://vendor-sec.org/tier/confirmed",
+        "https://vendor-sec.org/tier/watch",
+        "https://vendor-sec.org/tier/observed",
+    ]
+    assert all(seed.exploitation_signal is None for seed in bundle.seeds[4:])
+
+    # Deduplicating two copies of the same URL retains the higher-priority exploitation signal.
+    dedup_bundle = validate_sibling_seed_context(
+        [
+            {
+                "producer": "sentrydigest",
+                "source_url": "https://vendor-sec.org/advisory/nemesiis",
+                "published_at": "2026-12-09T10:00:00Z",
+            },
+            {
+                "producer": "sentryinsight",
+                "source_url": "https://vendor-sec.org/advisory/nemesiis?utm_source=feed",
+                "published_at": "2026-12-09T09:00:00Z",
+                "exploitation_signal": {
+                    "tier": "going_wild",
+                    "cisa_kev_listed": True,
+                },
+            },
+        ]
+    )
+    assert len(dedup_bundle.seeds) == 1
+    assert dedup_bundle.seeds[0].exploitation_signal is not None
+    assert dedup_bundle.seeds[0].exploitation_signal.tier == ExploitationSignalTier.GOING_WILD
+
+    # Direct dataclass construction also fails closed on invalid bounds/types.
+    with pytest.raises(ValueError):
+        SeedExploitationSignal(tier=ExploitationSignalTier.GOING_WILD, epss_percentile=1.5)
+    with pytest.raises(ValueError):
+        SeedExploitationSignal(tier=ExploitationSignalTier.GOING_WILD, frontline_mdr_count=51)
+
+
+def test_render_sibling_seed_prompt_block_emits_hunting_focus_for_high_priority_signals():
+    bundle = validate_sibling_seed_context(
+        [
+            {
+                "producer": "sentrydigest",
+                "source_url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
+                "title": "NemesIIS IIS/ASP.NET RCE",
+                "cve_ids": ["CVE-2026-142748"],
+                "exploitation_signal": {
+                    "tier": "going_wild",
+                    "cisa_kev_listed": True,
+                    "enisa_euvd_exploited": True,
+                    "pre_auth_network": True,
+                    "epss_percentile": 0.955,
+                    "frontline_mdr_count": 3,
+                    "waf_or_emergency_mitigation_cue": True,
+                },
+            },
+            {
+                "producer": "sentryinsight",
+                "source_url": "https://vendor-sec.org/watch/poc-2026",
+                "exploitation_signal": {
+                    "tier": "weaponization_watch",
+                    "frontline_mdr_count": 1,
+                },
+            },
+        ]
+    )
+
+    rendered = render_sibling_seed_prompt_block(bundle)
+    assert "going_wild" in rendered
+    assert "CISA KEV" in rendered
+    assert "ENISA EUVD exploited" in rendered
+    assert "pre-auth network" in rendered
+    assert "EPSS 95.5%" in rendered
+    assert "3 frontline MDR reports" in rendered
+    assert "1 frontline MDR report" in rendered
+    assert "weaponization_watch" in rendered
+    assert "WAF" in rendered
+    assert "detection rules" in rendered
+    assert "orientation only, not direct evidence" in rendered
+    assert "\u2014" not in rendered
+
+    routine_only = validate_sibling_seed_context(
+        [
+            {
+                "producer": "grcinsight",
+                "source_url": "https://vendor-sec.org/observed/1",
+                "exploitation_signal": {"tier": "observed_in_reporting"},
+            }
+        ]
+    )
+    rendered_routine = render_sibling_seed_prompt_block(routine_only)
+    assert "[orientation signal:" not in rendered_routine
+    assert "\u2014" not in rendered_routine
 
 
 # ---------------------------------------------------------------------------

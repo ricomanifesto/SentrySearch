@@ -7,7 +7,9 @@
  */
 
 import type {
+  ExploitationSignalTier,
   ReportCreateRequest,
+  SiblingSeedExploitationSignal,
   SiblingSeedItem,
   SiblingSeedSourceApp,
 } from './api-contracts';
@@ -23,12 +25,144 @@ const ALLOWED_SEED_SOURCES: ReadonlySet<SiblingSeedSourceApp> = new Set([
   'sentryinsight',
   'grcinsight',
 ]);
+const ALLOWED_EXPLOITATION_SIGNAL_TIERS: ReadonlySet<ExploitationSignalTier> = new Set([
+  'going_wild',
+  'confirmed_exploited',
+  'weaponization_watch',
+  'observed_in_reporting',
+]);
 const CONTROL_OR_WHITESPACE_RE = /[\x00-\x1f\x7f\s]/;
 const REPORTING_FRAGMENT_RE = /^reporting-[0-9a-f]{12}$/;
 const CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/;
+const DECIMAL_NUMBER_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+const NON_NEGATIVE_INT_RE = /^\d+$/;
 const MAX_SEED_TITLE_CHARS = 240;
 const MAX_SEED_SUMMARY_CHARS = 500;
 const MAX_SEED_CVES = 20;
+const MAX_FRONTLINE_MDR_COUNT = 50;
+
+const EXPLOITATION_TIER_LABELS: Record<ExploitationSignalTier, string> = {
+  going_wild: 'Going wild',
+  confirmed_exploited: 'Confirmed exploited',
+  weaponization_watch: 'Weaponized / PoC',
+  observed_in_reporting: 'Observed in reporting',
+};
+
+function parseSeedBooleanFlag(value: string | null): boolean {
+  const normalized = value?.trim().toLowerCase() ?? '';
+  return normalized === '1' || normalized === 'true';
+}
+
+function parseSeedEpssPercentile(value: string | null): number | null {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed || !DECIMAL_NUMBER_RE.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseSeedFrontlineMdrCount(value: string | null): number | null {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed || !NON_NEGATIVE_INT_RE.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_FRONTLINE_MDR_COUNT) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseSeedExploitationSignal(
+  params: SearchParamsLike,
+): SiblingSeedExploitationSignal | null {
+  const rawTier = (
+    params.get('seed_signal_tier') ?? params.get('seed_tier') ?? ''
+  ).trim().toLowerCase();
+  if (!ALLOWED_EXPLOITATION_SIGNAL_TIERS.has(rawTier as ExploitationSignalTier)) {
+    return null;
+  }
+
+  const signal: SiblingSeedExploitationSignal = {
+    tier: rawTier as ExploitationSignalTier,
+  };
+  if (parseSeedBooleanFlag(params.get('seed_kev'))) {
+    signal.cisa_kev_listed = true;
+  }
+  if (parseSeedBooleanFlag(params.get('seed_euvd'))) {
+    signal.enisa_euvd_exploited = true;
+  }
+  const epss = parseSeedEpssPercentile(params.get('seed_epss'));
+  if (epss !== null) {
+    signal.epss_percentile = epss;
+  }
+  if (parseSeedBooleanFlag(params.get('seed_pre_auth'))) {
+    signal.pre_auth_network = true;
+  }
+  const mdrCount = parseSeedFrontlineMdrCount(params.get('seed_mdr_count'));
+  if (mdrCount !== null) {
+    signal.frontline_mdr_count = mdrCount;
+  }
+  if (parseSeedBooleanFlag(params.get('seed_mitigation'))) {
+    signal.waf_or_emergency_mitigation_cue = true;
+  }
+  return signal;
+}
+
+export type ExploitationSignalPresentation = {
+  tier: ExploitationSignalTier;
+  tierLabel: string;
+  cues: string[];
+};
+
+export function getExploitationSignalPresentation(
+  signal: SiblingSeedExploitationSignal | null | undefined,
+): ExploitationSignalPresentation | null {
+  if (!signal || !ALLOWED_EXPLOITATION_SIGNAL_TIERS.has(signal.tier)) {
+    return null;
+  }
+
+  const cues: string[] = [];
+  if (signal.cisa_kev_listed) {
+    cues.push('CISA KEV');
+  }
+  if (signal.enisa_euvd_exploited) {
+    cues.push('ENISA EUVD exploited');
+  }
+  if (signal.pre_auth_network) {
+    cues.push('Pre-auth network');
+  }
+  if (
+    typeof signal.epss_percentile === 'number'
+    && Number.isFinite(signal.epss_percentile)
+    && signal.epss_percentile >= 0
+    && signal.epss_percentile <= 1
+  ) {
+    cues.push(`EPSS ${(signal.epss_percentile * 100).toFixed(1)}%`);
+  }
+  if (
+    typeof signal.frontline_mdr_count === 'number'
+    && Number.isInteger(signal.frontline_mdr_count)
+    && signal.frontline_mdr_count > 0
+    && signal.frontline_mdr_count <= MAX_FRONTLINE_MDR_COUNT
+  ) {
+    const unit = signal.frontline_mdr_count === 1 ? 'report' : 'reports';
+    cues.push(`${signal.frontline_mdr_count} MDR ${unit}`);
+  }
+  if (signal.waf_or_emergency_mitigation_cue) {
+    cues.push('WAF / emergency mitigation cue');
+  }
+
+  return {
+    tier: signal.tier,
+    tierLabel: EXPLOITATION_TIER_LABELS[signal.tier],
+    cues,
+  };
+}
 
 function normalizeOptionalSeedText(value: string | null, maxLength: number): string | null {
   if (!value) return null;
@@ -117,6 +251,11 @@ export function parseSeedQueryParams(
   const rawPublishedAt = params.get('seed_published_at')?.trim() ?? '';
   if (rawPublishedAt && !Number.isNaN(Date.parse(rawPublishedAt))) {
     seed.published_at = rawPublishedAt;
+  }
+
+  const exploitationSignal = parseSeedExploitationSignal(params);
+  if (exploitationSignal) {
+    seed.exploitation_signal = exploitationSignal;
   }
 
   return seed;

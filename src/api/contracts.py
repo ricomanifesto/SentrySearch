@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from src.domain.evidence import (
     EvidenceAdmissibility as EvidenceAdmissibility,
     EvidenceIndicatorObservation as EvidenceIndicatorObservation,
@@ -31,6 +32,38 @@ ReportSortKey = Literal[
 SortDirection = Literal["asc", "desc"]
 
 
+ExploitationSignalTierLiteral = Literal[
+    "going_wild",
+    "confirmed_exploited",
+    "weaponization_watch",
+    "observed_in_reporting",
+]
+
+
+class SiblingSeedExploitationSignalModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tier: ExploitationSignalTierLiteral
+    cisa_kev_listed: StrictBool = False
+    enisa_euvd_exploited: StrictBool = False
+    epss_percentile: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    pre_auth_network: StrictBool = False
+    frontline_mdr_count: StrictInt = Field(default=0, ge=0, le=50)
+    waf_or_emergency_mitigation_cue: StrictBool = False
+
+    @field_validator("epss_percentile", mode="before")
+    @classmethod
+    def validate_epss_percentile(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("epss_percentile must be a finite number between 0.0 and 1.0")
+        numeric = float(value)
+        if not math.isfinite(numeric) or numeric < 0.0 or numeric > 1.0:
+            raise ValueError("epss_percentile must be a finite number between 0.0 and 1.0")
+        return numeric
+
+
 class SiblingSeedItemRequest(BaseModel):
     source_app: str = Field(
         ...,
@@ -50,6 +83,7 @@ class SiblingSeedItemRequest(BaseModel):
     cves: list[str] = Field(default_factory=list, max_length=50)
     published_at: str | None = Field(default=None, max_length=64)
     referenced_urls: list[str] = Field(default_factory=list, max_length=20)
+    exploitation_signal: SiblingSeedExploitationSignalModel | None = None
 
 
 class ReportCreate(BaseModel):
@@ -257,6 +291,7 @@ class SiblingSeedSummaryResponse(BaseModel):
     cve_ids: list[str] = Field(default_factory=list)
     published_at: str | None = None
     referenced_urls: list[str] = Field(default_factory=list)
+    exploitation_signal: SiblingSeedExploitationSignalModel | None = None
 
 
 class SiblingSeedConnectionEdgeResponse(BaseModel):

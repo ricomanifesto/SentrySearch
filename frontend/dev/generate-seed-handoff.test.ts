@@ -5,6 +5,7 @@ import {
   buildGenerateCreateRequest,
   createGenerateSubmissionState,
   generateSubmissionReducer,
+  getExploitationSignalPresentation,
   parseSeedQueryParams,
 } from '../src/lib/generate-submission-machine';
 import { buildLlmsTxt } from '../src/lib/public-context';
@@ -106,6 +107,106 @@ test('buildLlmsTxt documents cross-app /generate seed handoff orientation truthf
     'Expected llms.txt to document cross-app /generate seed handoff URL format',
   );
   assert.match(text, /orientation/i);
+  assert.ok(
+    text.includes('seed_signal_tier'),
+    'Expected llms.txt to document optional seed_signal_tier orientation parameter',
+  );
+  for (const tier of [
+    'going_wild',
+    'confirmed_exploited',
+    'weaponization_watch',
+    'observed_in_reporting',
+  ]) {
+    assert.ok(text.includes(tier), `Expected llms.txt to document tier ${tier}`);
+  }
   assert.ok(!text.includes('\u2014'), 'llms.txt must not contain em-dashes');
   assert.ok(!text.includes('vercel.app'), 'llms.txt must not contain vercel.app');
+});
+
+test('parseSeedQueryParams extracts validated exploitation_signal metadata from URL handoff params', () => {
+  const params = new URLSearchParams(
+    'target=CVE-2026-142748&seed_source=sentrydigest&seed_url=https://sentrydigest.ricomanifesto.com/2026-12-09.html&seed_title=NemesIIS+IIS+RCE&seed_signal_tier=going_wild&seed_kev=1&seed_euvd=true&seed_epss=0.955&seed_pre_auth=1&seed_mdr_count=3&seed_mitigation=true',
+  );
+
+  const seed = parseSeedQueryParams(params);
+  assert.ok(seed !== null);
+  assert.deepEqual(seed.exploitation_signal, {
+    tier: 'going_wild',
+    cisa_kev_listed: true,
+    enisa_euvd_exploited: true,
+    epss_percentile: 0.955,
+    pre_auth_network: true,
+    frontline_mdr_count: 3,
+    waf_or_emergency_mitigation_cue: true,
+  });
+
+  // Also supports seed_tier alias and includes exploitation_signal in create request payload.
+  const aliasSeed = parseSeedQueryParams(
+    new URLSearchParams(
+      'seed_source=sentryinsight&seed_url=https://sentryinsight.ricomanifesto.com/reports/2026-12-09.html&seed_tier=confirmed_exploited&seed_kev=true',
+    ),
+  );
+  assert.ok(aliasSeed !== null);
+  assert.deepEqual(aliasSeed.exploitation_signal, {
+    tier: 'confirmed_exploited',
+    cisa_kev_listed: true,
+  });
+
+  const state = createGenerateSubmissionState('CVE-2026-142748', 'comprehensive', seed);
+  const request = buildGenerateCreateRequest(state);
+  assert.deepEqual(request.seed_context?.[0]?.exploitation_signal, seed.exploitation_signal);
+});
+
+test('parseSeedQueryParams ignores invalid signal tier and out-of-range telemetry params without breaking base seed', () => {
+  const unknownTier = parseSeedQueryParams(
+    new URLSearchParams(
+      'seed_source=sentrydigest&seed_url=https://sentrydigest.ricomanifesto.com/2026-12-09.html&seed_signal_tier=critical_zero_day&seed_kev=1',
+    ),
+  );
+  assert.ok(unknownTier !== null);
+  assert.equal(unknownTier.source_app, 'sentrydigest');
+  assert.equal(unknownTier.exploitation_signal, undefined);
+
+  const malformedTelemetry = parseSeedQueryParams(
+    new URLSearchParams(
+      'seed_source=grcinsight&seed_url=https://grcinsight.ricomanifesto.com/reports/1&seed_signal_tier=weaponization_watch&seed_epss=1.5&seed_mdr_count=99&seed_kev=yes&seed_pre_auth=false',
+    ),
+  );
+  assert.ok(malformedTelemetry !== null);
+  assert.deepEqual(malformedTelemetry.exploitation_signal, {
+    tier: 'weaponization_watch',
+  });
+
+  const negativeTelemetry = parseSeedQueryParams(
+    new URLSearchParams(
+      'seed_source=grcinsight&seed_url=https://grcinsight.ricomanifesto.com/reports/1&seed_signal_tier=observed_in_reporting&seed_epss=-0.1&seed_mdr_count=-2',
+    ),
+  );
+  assert.ok(negativeTelemetry !== null);
+  assert.deepEqual(negativeTelemetry.exploitation_signal, {
+    tier: 'observed_in_reporting',
+  });
+
+  // Presentation formats all four tiers and singular/plural MDR counts cleanly.
+  assert.deepEqual(
+    getExploitationSignalPresentation({
+      tier: 'weaponization_watch',
+      enisa_euvd_exploited: true,
+      frontline_mdr_count: 1,
+    }),
+    {
+      tier: 'weaponization_watch',
+      tierLabel: 'Weaponized / PoC',
+      cues: ['ENISA EUVD exploited', '1 MDR report'],
+    },
+  );
+  assert.equal(
+    getExploitationSignalPresentation({ tier: 'confirmed_exploited' })?.tierLabel,
+    'Confirmed exploited',
+  );
+  assert.equal(
+    getExploitationSignalPresentation({ tier: 'observed_in_reporting' })?.tierLabel,
+    'Observed in reporting',
+  );
+  assert.equal(getExploitationSignalPresentation(null), null);
 });
