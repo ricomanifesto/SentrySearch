@@ -6,10 +6,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { ReportNarrative } from '../src/components/report/ReportNarrative';
+import { ReviewStatusBanner } from '../src/components/report/ReviewStatusBanner';
 import { SourceEvidence } from '../src/components/report/SourceEvidence';
 import { GenerationProgress } from '../src/components/report/GenerationProgress';
 import { RouteProvenance } from '../src/components/report/RouteProvenance';
 import { getQualityLabel } from '../src/lib/report-query';
+import { getReviewAttentionSummary } from '../src/lib/review-attention';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
 type ProseNode = { type: string; tagName?: string; value?: string; children?: ProseNode[] };
@@ -445,4 +447,81 @@ test('sample narrative deduplicates the leading report title heading while keepi
     <ReportNarrative markdown={'## Intro\n\nBody.\n\n# Appendix Heading\n\nDetails.'} />,
   );
   assert.match(nonLeadingHtml, /<h2[^>]*>Appendix Heading<\/h2>/);
+});
+
+test('ReviewStatusBanner renders deterministic gate remediation guidance for failed checks and blockers', () => {
+  const attention = getReviewAttentionSummary(
+    {
+      evaluation_schema_version: 2,
+      verdict: 'fail',
+      blocking_failures: 1,
+      advisory_failures: 0,
+      section_validations: {
+        detectionAndMitigation: {
+          section: 'detectionAndMitigation',
+          was_evaluated: true,
+          verdict: 'fail',
+          checks: [
+            {
+              check_id: 'ioc_validity',
+              label: 'Well-formed and admissible IOCs',
+              severity: 'blocking',
+              source: 'deterministic',
+              passed: false,
+              finding: 'Documentation-only IP address detected.',
+            },
+          ],
+        },
+      },
+      summary: {
+        evaluated_sections: 7,
+        passed_sections: 6,
+        failed_sections: 1,
+        blocking_failures: 1,
+        advisory_failures: 0,
+      },
+    },
+    1,
+    'unreviewed',
+    'blocked',
+    {
+      schema_version: '1',
+      status: 'blocked',
+      source_observations: [
+        {
+          source_id: 'S1',
+          title: 'Tabletop training scenario',
+          url: 'https://malwareandmonsters.com/scenario-cards/demo',
+          domain: 'malwareandmonsters.com',
+          purpose: 'excluded_non_operational',
+          disposition: 'excluded',
+          reason: 'Training material is not operational evidence.',
+          rule_id: 'source.training-scenario',
+        },
+      ],
+      indicator_observations: [],
+      blocking_findings: ['Operational claim cites S1, which is excluded_non_operational.'],
+      summary: { excludedSources: 1 },
+    },
+    false,
+  );
+
+  assert.ok(attention);
+  assert.ok((attention.remediationGuidance?.length ?? 0) >= 2);
+
+  const html = renderToStaticMarkup(
+    <ReviewStatusBanner
+      status="needs_attention"
+      analystDisposition="unreviewed"
+      acceptanceEligible={false}
+      attention={attention}
+    />,
+  );
+
+  assert.match(html, /data-contract="Report\.ReviewStatus\.v1"/);
+  assert.match(html, /Evidence blockers/);
+  assert.match(html, /Failed evaluation checks/);
+  assert.match(html, /Gate remediation guidance/);
+  assert.match(html, /Discard training, tabletop, or fictional scenario sources/);
+  assert.match(html, /Strip documentation-only, private, or malformed indicators/);
 });

@@ -1,0 +1,332 @@
+"""Tests for deterministic detection-logic FP trap synthesis and offline CLI evaluator."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from src.core.detection_traps import (
+    CorpusSample,
+    DetectionPredicate,
+    DetectionRule,
+    ObservableProvenance,
+    evaluate_rule_suite,
+    generate_fp_traps,
+    get_benign_parent_baseline,
+    render_evaluation_markdown,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CLI_SCRIPT = REPO_ROOT / "scripts" / "evaluate_rules.py"
+
+
+def _naive_rce_rule() -> DetectionRule:
+    return DetectionRule(
+        rule_id="naive-rce-substring",
+        title="Naive case-insensitive RCE: substring",
+        predicate=DetectionPredicate(
+            op="contains",
+            field="command_line",
+            value="RCE:",
+            case_sensitive=False,
+        ),
+        required_parent_images=(),
+        provenance=ObservableProvenance.QUOTED_VERBATIM,
+    )
+
+
+def _hardened_rce_rule() -> DetectionRule:
+    return DetectionRule(
+        rule_id="hardened-w3wp-rce-prefix",
+        title="Hardened w3wp.exe exact RCE: prefix",
+        predicate=DetectionPredicate(
+            op="regex",
+            field="command_line",
+            value=r"(?:^|\s)RCE:",
+            case_sensitive=True,
+        ),
+        required_parent_images=("w3wp.exe",),
+        provenance=ObservableProvenance.QUOTED_VERBATIM,
+    )
+
+
+def _malicious_w3wp_sample(
+    sample_id: str = "mal-w3wp-rce",
+    provenance: ObservableProvenance = ObservableProvenance.QUOTED_VERBATIM,
+) -> CorpusSample:
+    return CorpusSample(
+        sample_id=sample_id,
+        label="Malicious w3wp.exe spawning cmd.exe with RCE: payload marker",
+        expected_malicious=True,
+        event={
+            "parent_image": r"C:\Windows\System32\inetsrv\w3wp.exe",
+            "image": r"C:\Windows\System32\cmd.exe",
+            "command_line": "cmd.exe /c echo RCE:pwned && whoami",
+        },
+        provenance=provenance,
+    )
+
+
+def test_naive_rce_rule_fails_force_resource_source_and_parent_traps_while_hardened_passes():
+    naive = _naive_rce_rule()
+    hardened = _hardened_rce_rule()
+    malicious = _malicious_w3wp_sample()
+
+    traps = generate_fp_traps(naive, parent_context="iis_w3wp")
+    trap_commands = [sample.event["command_line"] for sample in traps]
+    assert any("-Force:True" in cmd for cmd in trap_commands)
+    assert any("/p:Resource:AppManifest" in cmd for cmd in trap_commands)
+    assert any("/p:Source:Production" in cmd for cmd in trap_commands)
+
+    naive_report = evaluate_rule_suite(
+        [naive],
+        corpus=[malicious],
+        parent_context="iis_w3wp",
+        include_generated_traps=True,
+    )
+    naive_res = naive_report.results[0]
+    assert naive_res.true_positives == 1
+    assert naive_res.false_negatives == 0
+    assert naive_res.false_positives >= 4
+    assert naive_res.trap_survival_rate < 1.0
+    hit_reasons = {hit.trap_reason for hit in naive_res.false_positive_hits}
+    assert "substring_collision:rce_vs_force" in hit_reasons
+    assert "substring_collision:rce_vs_resource" in hit_reasons
+    assert "substring_collision:rce_vs_source" in hit_reasons
+    assert "benign_parent_baseline:non_iis_parent_powershell" in hit_reasons
+    assert any("word-boundary" in rec for rec in naive_res.hardening_recommendations)
+    assert any("required_parent_images" in rec for rec in naive_res.hardening_recommendations)
+
+    # Evaluate hardened rule against malicious sample + exact same -Force:/Resource:/Source: traps + baselines.
+    hardened_report = evaluate_rule_suite(
+        [hardened],
+        corpus=[malicious, *traps],
+        parent_context="iis_w3wp",
+        include_generated_traps=True,
+    )
+    hardened_res = hardened_report.results[0]
+    assert hardened_res.true_positives == 1
+    assert hardened_res.false_negatives == 0
+    assert hardened_res.false_positives == 0
+    assert hardened_res.precision == 1.0
+    assert hardened_res.recall == 1.0
+    assert hardened_res.trap_survival_rate == 1.0
+
+
+@pytest.mark.parametrize(
+    ("token", "expected_collision_fragment", "expected_reason_prefix"),
+    [
+        ("-enc", "-encoder libx264", "substring_collision:enc_vs_encoder"),
+        ("iwr", "firmware-iwr-controller", "substring_collision:iwr_vs_firmware"),
+        ("cmd", "sqlcmd.exe", "substring_collision:cmd_vs_sqlcmd"),
+        ("whoami", "--whoami-context", "substring_collision:whoami_vs_flag"),
+    ],
+)
+def test_known_security_substring_traps_catch_naive_rules(
+    token: str,
+    expected_collision_fragment: str,
+    expected_reason_prefix: str,
+):
+    rule = DetectionRule(
+        rule_id=f"naive-{token.strip('-')}",
+        title=f"Naive {token} rule",
+        predicate=DetectionPredicate(
+            op="contains",
+            field="command_line",
+            value=token,
+            case_sensitive=False,
+        ),
+        required_parent_images=("w3wp.exe",),
+    )
+
+    traps = generate_fp_traps(rule, parent_context="iis_w3wp")
+    assert any(expected_collision_fragment in t.event["command_line"] for t in traps)
+
+    report = evaluate_rule_suite([rule], parent_context="iis_w3wp", include_generated_traps=True)
+    result = report.results[0]
+    assert result.false_positives >= 1
+    assert any(hit.trap_reason == expected_reason_prefix for hit in result.false_positive_hits)
+
+
+def test_morphological_traps_catch_arbitrary_short_tokens():
+    rule = DetectionRule(
+        rule_id="naive-short-token",
+        title="Naive arbitrary token rule",
+        predicate=DetectionPredicate(
+            op="contains",
+            field="command_line",
+            value="eval",
+            case_sensitive=False,
+        ),
+        required_parent_images=("w3wp.exe",),
+    )
+
+    traps = generate_fp_traps(rule, parent_context="iis_w3wp")
+    assert len(traps) >= 3
+    report = evaluate_rule_suite([rule], parent_context="iis_w3wp", include_generated_traps=True)
+    result = report.results[0]
+    assert result.false_positives >= 3
+    assert any(
+        (hit.trap_reason or "").startswith("morphological_affix:")
+        for hit in result.false_positive_hits
+    )
+    assert any(
+        (hit.trap_reason or "").startswith("morphological_case_collision:")
+        for hit in result.false_positive_hits
+    )
+
+
+def test_provenance_breakdown_and_warnings_flag_inferred_only_detection():
+    inferred_rule = DetectionRule(
+        rule_id="inferred-rule-1",
+        title="Rule built from inferred observable",
+        predicate=DetectionPredicate(
+            op="regex",
+            field="command_line",
+            value=r"(?:^|\s)RCE:",
+            case_sensitive=True,
+        ),
+        required_parent_images=("w3wp.exe",),
+        provenance=ObservableProvenance.INFERRED,
+    )
+    corpus = [
+        _malicious_w3wp_sample(
+            sample_id="mal-inferred-1",
+            provenance=ObservableProvenance.INFERRED,
+        ),
+        _malicious_w3wp_sample(
+            sample_id="mal-described-1",
+            provenance=ObservableProvenance.DESCRIBED_NOT_QUOTED,
+        ),
+    ]
+
+    report = evaluate_rule_suite(
+        [inferred_rule],
+        corpus=corpus,
+        parent_context="iis_w3wp",
+        include_generated_traps=True,
+    )
+    res = report.results[0]
+    assert res.true_positives == 2
+    assert res.tp_by_provenance == {"inferred": 1, "described_not_quoted": 1}
+    assert len(res.provenance_warnings) == 2
+    assert any("inferred" in warning for warning in res.provenance_warnings)
+    assert any("zero quoted_verbatim" in warning for warning in res.provenance_warnings)
+    assert any("quoted_verbatim" in rec for rec in res.hardening_recommendations)
+
+    markdown = render_evaluation_markdown(report)
+    assert "# Offline Detection Rule Evaluation" in markdown
+    assert "`inferred-rule-1`" in markdown
+    assert "Provenance warnings" in markdown
+
+
+def test_benign_parent_baselines_and_predicate_validation():
+    for context in ("iis_w3wp", "windows_service", "linux_server"):
+        baseline = get_benign_parent_baseline(context)
+        assert len(baseline) >= 4
+        assert all(sample.expected_malicious is False for sample in baseline)
+
+    with pytest.raises(ValueError, match="Invalid regex"):
+        DetectionPredicate(op="regex", field="command_line", value="[unclosed")
+
+    with pytest.raises(ValueError, match="Unsupported predicate operator"):
+        DetectionPredicate(op="unknown_op", field="command_line", value="abc")
+
+    # Combinators all_of / any_of / not_of
+    combo = DetectionPredicate(
+        op="all_of",
+        children=(
+            DetectionPredicate(op="contains", field="command_line", value="powershell"),
+            DetectionPredicate(
+                op="not_of",
+                children=(
+                    DetectionPredicate(op="contains", field="command_line", value="inventory.ps1"),
+                ),
+            ),
+        ),
+    )
+    assert combo.matches({"command_line": "powershell.exe -c whoami"}) is True
+    assert combo.matches({"command_line": "powershell.exe -File inventory.ps1"}) is False
+
+
+def test_offline_cli_json_markdown_fail_on_fp_and_malformed_schema(tmp_path: Path):
+    corpus_path = tmp_path / "corpus.json"
+    corpus_path.write_text(
+        json.dumps({"samples": [_malicious_w3wp_sample().to_dict()]}),
+        encoding="utf-8",
+    )
+
+    naive_path = tmp_path / "naive_rules.json"
+    naive_path.write_text(
+        json.dumps({"rules": [_naive_rce_rule().to_dict()]}),
+        encoding="utf-8",
+    )
+
+    hardened_path = tmp_path / "hardened_rules.json"
+    hardened_path.write_text(
+        json.dumps([_hardened_rce_rule().to_dict()]),
+        encoding="utf-8",
+    )
+
+    malformed_path = tmp_path / "malformed.json"
+    malformed_path.write_text("{not-valid-json", encoding="utf-8")
+
+    # 1. Naive rule with --format json and --fail-on-fp returns exit code 1.
+    naive_proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLI_SCRIPT),
+            "--rules",
+            str(naive_path),
+            "--corpus",
+            str(corpus_path),
+            "--format",
+            "json",
+            "--fail-on-fp",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert naive_proc.returncode == 1
+    naive_json = json.loads(naive_proc.stdout)
+    assert naive_json["total_false_positives"] >= 4
+    assert naive_json["results"][0]["rule_id"] == "naive-rce-substring"
+
+    # 2. Hardened rule with --format markdown and --fail-on-fp returns exit code 0.
+    hardened_proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLI_SCRIPT),
+            "--rules",
+            str(hardened_path),
+            "--corpus",
+            str(corpus_path),
+            "--parent-context",
+            "iis_w3wp",
+            "--format",
+            "markdown",
+            "--fail-on-fp",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hardened_proc.returncode == 0
+    assert "# Offline Detection Rule Evaluation" in hardened_proc.stdout
+    assert "`hardened-w3wp-rce-prefix`" in hardened_proc.stdout
+    assert "100.00%" in hardened_proc.stdout
+
+    # 3. Malformed JSON returns exit code 2 with concise stderr error.
+    bad_proc = subprocess.run(
+        [sys.executable, str(CLI_SCRIPT), "--rules", str(malformed_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode == 2
+    assert "Error:" in bad_proc.stderr

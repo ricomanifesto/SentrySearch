@@ -88,6 +88,14 @@ export function ReviewStatusBanner({
               </ul>
             </div>
           ) : null}
+          {attention.remediationGuidance && attention.remediationGuidance.length > 0 ? (
+            <div className="mt-3">
+              <p className="text-sm font-medium text-zinc-900">Gate remediation guidance</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+                {attention.remediationGuidance.map((step) => <li key={step}>{step}</li>)}
+              </ul>
+            </div>
+          ) : null}
           {attention.conflicts.length > 0 ? (
             <div className="mt-3">
               <p className="text-sm font-medium text-zinc-900">Conflicts to resolve</p>

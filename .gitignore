@@ -125,8 +125,9 @@ frontend/.env.local
 # Cloudflare
 .wrangler/
 
-# Scripts directory (private)
-scripts/
+# Scripts directory (private, except public offline rule evaluator)
+/scripts/*
+!/scripts/evaluate_rules.py
 
 # Durable goal/working state (private, never committed)
 .goal/

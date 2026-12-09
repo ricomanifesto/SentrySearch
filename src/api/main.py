@@ -51,6 +51,7 @@ from src.core.generation_failures import (
     ReportGenerationExecutionError,
     build_generation_failure,
 )
+from src.core.source_leads import build_source_leads_package
 from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
     SourceLedgerError,
@@ -80,6 +81,7 @@ from src.api.contracts import (
     SearchFilters,
     SiblingSeedItemRequest,
     SortDirection,
+    SourceLeadsResponse,
 )
 from src.domain.model_routes import generation_fallback_state
 from src.execution.config import ExecutionMode, execution_mode_from_environment
@@ -1513,6 +1515,38 @@ async def get_reports_batch(
         raise internal_server_error("Failed to get reports", e)
 
 
+def _build_source_leads_response(
+    report: Dict[str, Any],
+    *,
+    public_content: Dict[str, Any],
+) -> SourceLeadsResponse:
+    """Assemble a claims-free source-leads response from a policy-checked report."""
+
+    sources = get_report_sources(report)
+    fields = _report_response_fields_from_checked(report, sources=sources)
+    projected_audit = get_evidence_admissibility(public_content)
+    quality_assessment = public_content.get("quality_assessment")
+    safe_report: Dict[str, Any] = {
+        "id": fields["id"],
+        "tool_name": fields["tool_name"],
+        "created_at": fields["created_at"],
+        "web_sources": [source.model_dump() for source in sources],
+        "threat_data": public_content.get("threat_data"),
+        "quality_assessment": quality_assessment if isinstance(quality_assessment, dict) else None,
+        "evidence_admissibility": projected_audit,
+        "evidence_admissibility_status": fields["evidence_admissibility_status"].value,
+    }
+    verdict = fields["evaluation_verdict"]
+    package = build_source_leads_package(
+        safe_report,
+        evaluation_status=fields["evaluation_status"].value,
+        evaluation_verdict=verdict.value if verdict is not None else None,
+        review_status=fields["review_status"].value,
+        eligible_for_handoff=bool(fields["eligible_for_handoff"]),
+    )
+    return SourceLeadsResponse.model_validate(package.to_dict())
+
+
 @app.get("/api/reports/{report_id}", response_model=ReportDetail)
 async def get_report(
     report_id: str,
@@ -1568,6 +1602,66 @@ async def get_report(
         raise
     except Exception as e:
         raise internal_server_error("Failed to get report", e)
+
+
+@app.get("/api/reports/{report_id}/source-leads", response_model=SourceLeadsResponse)
+async def get_report_source_leads(
+    report_id: str,
+    user: AuthenticatedUser = Depends(verify_jwt_token),
+):
+    """Export claims-free canonical discovery URLs and deterministic remediation hints."""
+    try:
+        access_scope = get_report_access_scope(user)
+        restrict_owner = get_report_user_id(user) is not None
+
+        def _fetch_and_prepare() -> (
+            tuple[Dict[str, Any], Dict[str, Any], SourceLeadsResponse | None]
+        ):
+            report = report_service.get_report(
+                report_id,
+                include_content=False,
+                owner_user_id=access_scope,
+            )
+            if not report:
+                raise HTTPException(status_code=404, detail="Report not found")
+            if restrict_owner and report.get("user_id") != user.id:
+                raise HTTPException(status_code=404, detail="Report not found")
+            public = public_report_content(report)
+            if _needs_retained_markdown(report):
+                return report, public, None
+            if get_report_status(report) is not ReportStatus.COMPLETED:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Source leads are only available for completed reports",
+                )
+            response = _build_source_leads_response(dict(report), public_content=public)
+            return report, public, response
+
+        report, public_content, leads_response = await run_in_threadpool(_fetch_and_prepare)
+        if leads_response is not None:
+            return leads_response
+
+        [snapshot] = await load_retained_contents([report])
+
+        def _finalize_with_retained() -> SourceLeadsResponse:
+            _validate_retained_markdown(snapshot, public_content)
+            if get_report_status(snapshot) is not ReportStatus.COMPLETED:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Source leads are only available for completed reports",
+                )
+            return _build_source_leads_response(snapshot, public_content=public_content)
+
+        return await run_in_threadpool(_finalize_with_retained)
+
+    except ContentPolicyExclusion as error:
+        raise HTTPException(
+            status_code=404, detail="Report unavailable under content policy"
+        ) from error
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise internal_server_error("Failed to build source leads package", e)
 
 
 @app.post(

@@ -23,6 +23,10 @@ import { getReportSectionLinks, splitReportContent, type ReportContentParts, typ
 import { getReviewAttentionSummary } from '@/lib/review-attention';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';
 import {
+  buildClientSourceLeadsPackage,
+  renderSourceLeadsMarkdown,
+} from '@/lib/source-leads';
+import {
   createDeleteDialogState,
   deleteDialogReducer,
   resolveReportDetailViewState,
@@ -619,6 +623,8 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   );
   const [openedAppendixReportId, setOpenedAppendixReportId] = React.useState<string | null>(null);
   const [openedThreatDataReportId, setOpenedThreatDataReportId] = React.useState<string | null>(null);
+  const [sourceLeadsPending, setSourceLeadsPending] = React.useState(false);
+  const [sourceLeadsError, setSourceLeadsError] = React.useState(false);
   const appendixOpen = openedAppendixReportId === reportId;
   const threatDataOpen = openedThreatDataReportId === reportId;
 
@@ -702,6 +708,35 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       filename,
       'text/markdown',
     );
+  };
+
+  const handleDownloadSourceLeads = async (format: 'json' | 'markdown') => {
+    if (!report || report.status !== 'completed' || report.web_sources.length === 0) return;
+    setSourceLeadsError(false);
+    setSourceLeadsPending(true);
+    try {
+      const leadsPackage = isFixtureRecord
+        ? buildClientSourceLeadsPackage(report)
+        : await api.getReportSourceLeads(report.id);
+      const slug = report.tool_name.replace(/[^a-zA-Z0-9]/g, '_');
+      if (format === 'json') {
+        downloadAsFile(
+          `${JSON.stringify(leadsPackage, null, 2)}\n`,
+          `${slug}_source_leads.json`,
+          'application/json',
+        );
+      } else {
+        downloadAsFile(
+          renderSourceLeadsMarkdown(leadsPackage),
+          `${slug}_source_leads.md`,
+          'text/markdown',
+        );
+      }
+    } catch {
+      setSourceLeadsError(true);
+    } finally {
+      setSourceLeadsPending(false);
+    }
   };
 
   const handleDelete = () => {
@@ -958,6 +993,47 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             ) : null}
           </div>
         </div>
+
+        {report.status === 'completed' && report.web_sources.length > 0 ? (
+          <section
+            data-contract="Report.SourceLeadsExport.v1"
+            className="mt-6 rounded-xl border border-zinc-200 bg-white p-4"
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-zinc-950">Claims-free source leads</p>
+                <p className="mt-1 text-sm leading-6 text-zinc-600">
+                  Export canonical discovery URLs and deterministic gate-remediation guidance without unverified narrative claims. Remains available even when full report handoff is disabled.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSourceLeads('json')}
+                  disabled={sourceLeadsPending}
+                  className={secondaryButtonClass}
+                >
+                  <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                  Source leads (JSON)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSourceLeads('markdown')}
+                  disabled={sourceLeadsPending}
+                  className={secondaryButtonClass}
+                >
+                  <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                  Source leads (Markdown)
+                </button>
+              </div>
+            </div>
+            {sourceLeadsError ? (
+              <p className="mt-3 text-sm text-red-700" role="alert">
+                Source leads could not be exported right now. Try again shortly.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
 
         <ReviewStatusBanner
           status={report.review_status}

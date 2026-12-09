@@ -5,6 +5,15 @@ import { ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
 import type { ExportConfig, ReportDetail } from '../src/lib/api-contracts';
 import { buildReportExport } from '../src/lib/report-export';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import {
+  buildClientSourceLeadsPackage,
+  FALLBACK_REMEDIATION_HINT,
+  getRemediationHintForCheck,
+  renderSourceLeadsMarkdown,
+  SOURCE_LEADS_EPISTEMIC_NOTICE,
+  SOURCE_LEADS_SCHEMA_NAME,
+  SOURCE_LEADS_SCHEMA_VERSION,
+} from '../src/lib/source-leads';
 
 const config: ExportConfig = {
   format: 'csv',
@@ -278,4 +287,128 @@ test('exportReports paginates search and fetches 150 matching details in 2 batch
   assert.equal(parsed.reports.length, 150);
   assert.equal(parsed.reports[0].id, 'search-1');
   assert.equal(parsed.reports[149].id, 'search-150');
+});
+
+test('buildClientSourceLeadsPackage and renderSourceLeadsMarkdown omit key_findings and narrative claims', () => {
+  const blockedReport: ReportDetail = {
+    ...SAMPLE_REPORT,
+    id: 'rep-blocked-leads',
+    tool_name: 'IIS RCE Example',
+    eligible_for_handoff: false,
+    evaluation_verdict: 'fail',
+    review_status: 'needs_attention',
+    evidence_admissibility_status: 'blocked',
+    markdown_content: '# Unsafe\n\nUNVERIFIED_NARRATIVE_BODY 198.51.100.87',
+    web_sources: [
+      {
+        source_id: 'S1',
+        title: 'Vendor Security Bulletin',
+        url: 'https://vendor.example.org/advisories/2026-01#overview',
+        domain: 'vendor.example.org',
+        access_date: '2026-08-20',
+        relevance_score: '0.95',
+        content_type: 'Advisory',
+        key_findings: 'SECRET_KEY_FINDINGS_MUST_NOT_LEAK',
+        evidence_purpose: 'operational',
+      },
+      {
+        source_id: 'S2',
+        title: 'Duplicate fragment URL',
+        url: 'https://vendor.example.org/advisories/2026-01#mitigation',
+        domain: 'vendor.example.org',
+        access_date: '2026-08-20',
+        relevance_score: '0.90',
+        content_type: 'Advisory',
+        key_findings: 'DUPLICATE_FINDING',
+      },
+      {
+        source_id: 'S3',
+        title: 'Unsafe script URI',
+        url: 'javascript:alert(1)',
+        domain: 'invalid',
+        access_date: '2026-08-20',
+        relevance_score: '0.1',
+        content_type: 'Invalid',
+        key_findings: 'SHOULD_DROP',
+      },
+    ],
+    quality_assessment: {
+      evaluation_schema_version: 2,
+      verdict: 'fail',
+      section_validations: {
+        detectionAndMitigation: {
+          section: 'detectionAndMitigation',
+          was_evaluated: true,
+          verdict: 'fail',
+          checks: [
+            {
+              check_id: 'ioc_validity',
+              label: 'Well-formed IOCs',
+              severity: 'blocking',
+              source: 'deterministic',
+              passed: false,
+              finding: 'RAW_EVALUATOR_PROSE_MUST_NOT_LEAK',
+            },
+            {
+              check_id: 'custom_unmapped_check',
+              label: 'Custom Check',
+              severity: 'advisory',
+              source: 'judge',
+              passed: false,
+              finding: 'MORE_UNVERIFIED_PROSE',
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const pkg = buildClientSourceLeadsPackage(blockedReport);
+  assert.equal(pkg.schema, SOURCE_LEADS_SCHEMA_NAME);
+  assert.equal(pkg.schema_version, SOURCE_LEADS_SCHEMA_VERSION);
+  assert.equal(pkg.eligible_for_handoff, false);
+  assert.equal(pkg.epistemic_notice, SOURCE_LEADS_EPISTEMIC_NOTICE);
+  assert.equal(pkg.sources.length, 1);
+  assert.equal(pkg.sources[0].url, 'https://vendor.example.org/advisories/2026-01');
+  assert.equal(pkg.sources[0].evidence_role, 'operational');
+  assert.equal('key_findings' in (pkg.sources[0] as unknown as Record<string, unknown>), false);
+  assert.equal(getRemediationHintForCheck('custom_unmapped_check'), FALLBACK_REMEDIATION_HINT);
+  assert.ok(pkg.failed_checks.some((item) => item.check_id === 'ioc_validity' && item.severity === 'blocking'));
+
+  const serializedJson = JSON.stringify(pkg);
+  const markdown = renderSourceLeadsMarkdown(pkg);
+  assert.match(markdown, /# Source Leads: IIS RCE Example/);
+  assert.match(markdown, /## Gate Remediation Guidance/);
+  assert.match(markdown, /https:\/\/vendor\.example\.org\/advisories\/2026-01/);
+  for (const forbidden of [
+    'SECRET_KEY_FINDINGS_MUST_NOT_LEAK',
+    'UNVERIFIED_NARRATIVE_BODY',
+    'RAW_EVALUATOR_PROSE_MUST_NOT_LEAK',
+    '198.51.100.87',
+    'javascript:',
+  ]) {
+    assert.equal(serializedJson.includes(forbidden), false, `JSON leaked ${forbidden}`);
+    assert.equal(markdown.includes(forbidden), false, `Markdown leaked ${forbidden}`);
+  }
+});
+
+test('getReportSourceLeads calls the dedicated claims-free backend endpoint', async () => {
+  const requests: Array<{ method?: string; url?: string }> = [];
+  const client = new SentrySearchAPI({
+    adapter: async (req) => {
+      requests.push({ method: req.method, url: req.url });
+      return {
+        data: buildClientSourceLeadsPackage({ ...SAMPLE_REPORT, id: 'rep-leads-99' }),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: req,
+      };
+    },
+  });
+
+  const leads = await client.getReportSourceLeads('rep-leads-99');
+  assert.deepEqual(requests, [{ method: 'get', url: '/api/reports/rep-leads-99/source-leads' }]);
+  assert.equal(leads.schema, SOURCE_LEADS_SCHEMA_NAME);
+  assert.equal(leads.report_id, 'rep-leads-99');
 });

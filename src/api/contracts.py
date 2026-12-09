@@ -232,6 +232,42 @@ class ReportDetail(ReportResponse):
     disposition_history: list[AnalystDispositionEvent] = Field(default_factory=list)
 
 
+class SourceLeadEntryResponse(BaseModel):
+    url: str
+    title: str
+    domain: str
+    access_date: str | None = None
+    evidence_role: str | None = None
+
+
+class FailedCheckRemediationResponse(BaseModel):
+    check_id: str
+    section: str
+    severity: Literal["blocking", "advisory"]
+    remediation_hint: str
+
+
+class SourceLeadsResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_name: str = Field(
+        default="sentrysearch.source_leads",
+        alias="schema",
+        serialization_alias="schema",
+    )
+    schema_version: int = 1
+    report_id: str
+    target: str
+    created_at: str
+    evaluation_status: str
+    evaluation_verdict: str | None = None
+    review_status: str
+    eligible_for_handoff: bool
+    epistemic_notice: str
+    failed_checks: list[FailedCheckRemediationResponse] = Field(default_factory=list)
+    sources: list[SourceLeadEntryResponse] = Field(default_factory=list)
+
+
 class ReportBatchRequest(BaseModel):
     report_ids: list[str] = Field(..., min_length=1, max_length=100)
     include_content: bool = True

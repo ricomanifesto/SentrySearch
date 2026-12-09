@@ -20,6 +20,7 @@ import type {
   ReportCreateRequest,
   ReportDetail,
   ReportSort,
+  SourceLeadsResponse,
   StoredAnalystDisposition,
   SearchFilterOptions,
   SearchFilters,
@@ -233,6 +234,11 @@ export class SentrySearchAPI {
   async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
     const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
     return normalizeReportDetail(response.data as ReportDetail);
+  }
+
+  async getReportSourceLeads(reportId: string): Promise<SourceLeadsResponse> {
+    const response = await this.client.get<SourceLeadsResponse>(`/api/reports/${reportId}/source-leads`);
+    return response.data;
   }
 
   async getReportsBatch(reportIds: string[], includeContent: boolean = true): Promise<ReportDetail[]> {

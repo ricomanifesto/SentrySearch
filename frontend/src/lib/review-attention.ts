@@ -3,11 +3,13 @@ import type {
   EvidenceAdmissibility,
   EvidenceAdmissibilityStatus,
 } from './api-contracts';
+import { getRemediationHintForCheck } from './source-leads';
 
 export type ReviewAttentionSummary = {
   headline: string;
   evidenceFindings: string[];
   failedChecks: string[];
+  remediationGuidance?: string[];
   conflicts: string[];
   recommendations: string[];
   unverifiedRecommendations: string[];
@@ -15,15 +17,18 @@ export type ReviewAttentionSummary = {
 
 function failedCriterionChecks(assessment: Record<string, unknown>): {
   items: string[];
+  checkIds: string[];
   blockingCount: number;
   advisoryCount: number;
 } {
   const sections = assessment.section_validations;
   if (!sections || typeof sections !== 'object') {
-    return { items: [], blockingCount: 0, advisoryCount: 0 };
+    return { items: [], checkIds: [], blockingCount: 0, advisoryCount: 0 };
   }
   const blocking: string[] = [];
   const advisory: string[] = [];
+  const blockingIds: string[] = [];
+  const advisoryIds: string[] = [];
   for (const validation of Object.values(sections as Record<string, unknown>)) {
     if (!validation || typeof validation !== 'object') continue;
     const checks = (validation as Record<string, unknown>).checks;
@@ -33,29 +38,101 @@ function failedCriterionChecks(assessment: Record<string, unknown>): {
       const check = entry as Record<string, unknown>;
       if (check.passed !== false) continue;
       const severity = check.severity === 'blocking' ? 'blocking' : 'advisory';
+      const checkId = typeof check.check_id === 'string' && check.check_id.trim().length > 0
+        ? check.check_id.trim()
+        : '';
       const label = typeof check.label === 'string' && check.label.trim().length > 0
         ? check.label.trim()
-        : typeof check.check_id === 'string' && check.check_id.trim().length > 0
-          ? check.check_id.trim()
-          : 'Evaluation criterion';
+        : checkId || 'Evaluation criterion';
       const finding = typeof check.finding === 'string' ? check.finding.trim() : '';
       const prefix = severity === 'blocking' ? 'Blocking' : 'Advisory';
       const text = finding ? `${prefix} · ${label}: ${finding}` : `${prefix} · ${label}`;
       if (severity === 'blocking') {
         blocking.push(text);
+        blockingIds.push(checkId || label);
       } else {
         advisory.push(text);
+        advisoryIds.push(checkId || label);
       }
     }
   }
   const deduplicated = [...blocking, ...advisory]
     .filter((value, index, values) => values.indexOf(value) === index)
     .slice(0, 8);
+  const deduplicatedIds = [...blockingIds, ...advisoryIds]
+    .filter((value, index, values) => values.indexOf(value) === index);
   return {
     items: deduplicated,
+    checkIds: deduplicatedIds,
     blockingCount: blocking.length,
     advisoryCount: advisory.length,
   };
+}
+
+function buildDeterministicRemediationGuidance(
+  failedCheckIds: string[],
+  evidenceStatus: EvidenceAdmissibilityStatus,
+  evidenceAdmissibility?: EvidenceAdmissibility | null,
+  consistency?: Record<string, unknown> | null,
+  conflicts: string[] = [],
+): string[] {
+  const hints: string[] = [];
+  const addHint = (checkId: string) => {
+    const hint = getRemediationHintForCheck(checkId);
+    if (!hints.includes(hint)) {
+      hints.push(hint);
+    }
+  };
+
+  if (evidenceStatus === 'blocked') {
+    let addedRule = false;
+    const observations = [
+      ...(evidenceAdmissibility?.source_observations ?? []),
+      ...(evidenceAdmissibility?.indicator_observations ?? []),
+    ];
+    for (const obs of observations) {
+      if ((obs.disposition === 'excluded' || obs.disposition === 'rejected') && obs.rule_id) {
+        addHint(obs.rule_id);
+        addedRule = true;
+      }
+    }
+    if (!addedRule) {
+      addHint('evidence.admissibility_blocked');
+    }
+  } else if (evidenceStatus === 'unassessed') {
+    addHint('evidence.admissibility_unassessed');
+  }
+
+  for (const checkId of failedCheckIds) {
+    addHint(checkId);
+  }
+
+  if (consistency) {
+    let addedConsistency = false;
+    if (consistency.timeline_consistent === false) {
+      addHint('consistency.timeline');
+      addedConsistency = true;
+    }
+    if (consistency.technical_claims_consistent === false) {
+      addHint('consistency.technical_claims');
+      addedConsistency = true;
+    }
+    if (consistency.terminology_consistent === false) {
+      addHint('consistency.terminology');
+      addedConsistency = true;
+    }
+    if (consistency.evidence_boundaries_respected === false) {
+      addHint('consistency.evidence_boundaries');
+      addedConsistency = true;
+    }
+    if (!addedConsistency && (consistency.passed === false || conflicts.length > 0)) {
+      addHint('consistency.cross_section_conflict');
+    }
+  } else if (conflicts.length > 0) {
+    addHint('consistency.cross_section_conflict');
+  }
+
+  return hints.slice(0, 8);
 }
 
 function stringList(value: unknown): string[] {
@@ -126,6 +203,11 @@ export function getReviewAttentionSummary(
           : 'Operational reuse is blocked because evidence admissibility was not assessed.',
         evidenceFindings,
         failedChecks: [],
+        remediationGuidance: buildDeterministicRemediationGuidance(
+          [],
+          evidenceStatus,
+          evidenceAdmissibility,
+        ),
         conflicts: [],
         recommendations: [],
         unverifiedRecommendations: [],
@@ -133,7 +215,7 @@ export function getReviewAttentionSummary(
     }
     return sourceCount > 0
       ? null
-      : { headline: 'No structured source evidence is attached.', evidenceFindings: [], failedChecks: [], conflicts: [], recommendations: [], unverifiedRecommendations: [] };
+      : { headline: 'No structured source evidence is attached.', evidenceFindings: [], failedChecks: [], remediationGuidance: [], conflicts: [], recommendations: [], unverifiedRecommendations: [] };
   }
   const summary = assessment.summary && typeof assessment.summary === 'object'
     ? assessment.summary as Record<string, unknown>
@@ -144,6 +226,7 @@ export function getReviewAttentionSummary(
   const conflicts = stringList(consistency.inconsistencies);
   const {
     items: failedChecks,
+    checkIds: failedCheckIds,
     blockingCount: countedBlocking,
     advisoryCount: countedAdvisory,
   } = failedCriterionChecks(assessment);
@@ -180,12 +263,20 @@ export function getReviewAttentionSummary(
   if (reasons.length === 0) {
     return null;
   }
+  const remediationGuidance = buildDeterministicRemediationGuidance(
+    failedCheckIds,
+    evidenceStatus,
+    evidenceAdmissibility,
+    consistency,
+    conflicts,
+  );
   return {
     headline: conflicts.length > 0
       ? resolveConflictHeadline(reasons, analystDisposition, acceptanceEligible)
       : `Analyst review is required: ${sentenceList(reasons)}.`,
     evidenceFindings,
     failedChecks,
+    remediationGuidance,
     conflicts,
     recommendations,
     unverifiedRecommendations,

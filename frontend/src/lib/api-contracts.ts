@@ -148,6 +148,36 @@ export interface ReportDetail extends Report {
   disposition_history: AnalystDispositionEvent[];
 }
 
+export interface SourceLeadEntry {
+  url: string;
+  title: string;
+  domain: string;
+  access_date?: string | null;
+  evidence_role?: string | null;
+}
+
+export interface FailedCheckRemediation {
+  check_id: string;
+  section: string;
+  severity: 'blocking' | 'advisory';
+  remediation_hint: string;
+}
+
+export interface SourceLeadsResponse {
+  schema: string;
+  schema_version: number;
+  report_id: string;
+  target: string;
+  created_at: string;
+  evaluation_status: string;
+  evaluation_verdict: string | null;
+  review_status: string;
+  eligible_for_handoff: boolean;
+  epistemic_notice: string;
+  failed_checks: FailedCheckRemediation[];
+  sources: SourceLeadEntry[];
+}
+
 export interface ReportBatchRequest {
   report_ids: string[];
   include_content?: boolean;
