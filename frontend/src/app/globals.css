@@ -157,6 +157,64 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+.landing-hero {
+  --sky: #e3eff5;
+  --landscape: url('/lookout-day.webp');
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  isolation: isolate;
+}
+
+.dark .landing-hero {
+  --sky: #040c19;
+  --landscape: url('/lookout-night.webp');
+}
+
+/* The first row holds the intro alone on phones and both columns on desktop. */
+.landing-hero::before,
+.landing-hero::after {
+  content: '';
+  grid-area: 1 / 1;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.landing-hero::before {
+  background-color: var(--sky);
+}
+
+.landing-hero::after {
+  /* Keep the lookout at the right edge and blend the paper into taller skies. */
+  align-self: end;
+  height: min(100%, max(20rem, 100vw * 4 / 11));
+  background: var(--landscape) right bottom / max(100%, 55rem) auto no-repeat;
+  mask-image: linear-gradient(transparent, black 24%);
+}
+
+@media (width < 64rem) {
+  .landing-layout {
+    display: contents;
+  }
+
+  .landing-intro {
+    grid-area: 1 / 1;
+    width: min(100%, 39rem);
+    margin-inline: auto;
+    padding: 3rem 1.5rem max(10rem, 21vw);
+  }
+}
+
+@media (width >= 64rem) {
+  .landing-layout {
+    /* Leave more room below the card when the lookout sits directly under it. */
+    --lookout-clearance: clamp(10rem, 36rem - 30vw, 14rem);
+
+    grid-area: 1 / 1;
+    padding-block: 5rem max(var(--lookout-clearance), 11vw);
+  }
+}
+
 @keyframes fade-up {
   from {
     opacity: 0;

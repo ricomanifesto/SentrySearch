@@ -1,13 +1,14 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const landingPath = resolve(here, '../src/app/page.tsx');
 const publicContextPath = resolve(here, '../src/lib/public-context.ts');
-const [landing, publicContext] = await Promise.all([
+const [landing, publicContext, styles] = await Promise.all([
   readFile(landingPath, 'utf8'),
   readFile(publicContextPath, 'utf8'),
+  readFile(resolve(here, '../src/app/globals.css'), 'utf8'),
 ]);
 
 const expectations = [
@@ -67,6 +68,21 @@ const expectations = [
     absentPattern: /bg-gradient/,
   },
   {
+    name: 'keeps the decorative landscape on the landing hero',
+    source: landing,
+    pattern: /<section className="landing-hero"/,
+  },
+  {
+    name: 'shows the daylight landscape by default',
+    source: styles,
+    pattern: /^\.landing-hero\s*\{[^}]*url\(['"]?\/lookout-day\.webp['"]?\)/m,
+  },
+  {
+    name: 'switches the landscape with the existing dark theme',
+    source: styles,
+    pattern: /\.dark \.landing-hero\s*\{[^}]*url\(['"]?\/lookout-night\.webp['"]?\)/,
+  },
+  {
     name: 'does not advertise a fabricated generation-time SLA',
     source: landing,
     absentPattern: /2-5 min|30-60s/,
@@ -94,6 +110,14 @@ const failures = expectations.filter(({ source, pattern, absentPattern }) => {
 
   return false;
 });
+
+for (const theme of ['day', 'night']) {
+  const asset = resolve(here, `../public/lookout-${theme}.webp`);
+  const file = await stat(asset).catch(() => null);
+  if (!file?.isFile() || !file.size) {
+    failures.push({ name: `ships the local ${theme} landscape` });
+  }
+}
 
 if (failures.length > 0) {
   console.error('Landing surface contract check failed:');

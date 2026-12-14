@@ -43,9 +43,9 @@ export default function Landing() {
 
   return (
     <main data-surface="landing" className="overflow-x-hidden bg-[var(--surface-0)]">
-      <section className="mx-auto max-w-5xl px-6 pb-24 pt-24 lg:px-8">
-        <div className="grid items-center gap-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
-          <div className="fade-up">
+      <section className="landing-hero">
+        <div className="landing-layout lg:mx-auto lg:grid lg:w-full lg:max-w-5xl lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:items-center lg:gap-14 lg:px-8">
+          <div className="landing-intro fade-up">
             <p className="text-sm font-medium text-blue-700">Source-backed threat intelligence</p>
             <h1 className="mt-4 text-balance text-4xl font-semibold leading-[1.08] tracking-tight text-zinc-950 sm:text-5xl">
               Threat reports you can actually defend
@@ -70,7 +70,7 @@ export default function Landing() {
                 Sign in
               </Link>
             </div>
-            <p className="mt-4 text-base text-zinc-500">
+            <p className="mt-4 text-balance text-base text-zinc-600">
               Or{' '}
               <Link
                 href="/sample"
@@ -84,7 +84,7 @@ export default function Landing() {
 
           <Link
             href="/sample"
-            className="fade-up fade-up-2 group block rounded-xl border border-zinc-200 bg-white transition-colors duration-150 hover:border-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2"
+            className="fade-up fade-up-2 group mx-6 my-12 block rounded-xl border border-zinc-200 bg-white transition-colors duration-150 hover:border-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2 sm:mx-auto sm:w-full sm:max-w-xl lg:m-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-200 px-5 py-4">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
