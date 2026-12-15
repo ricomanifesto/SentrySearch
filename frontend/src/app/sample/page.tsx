@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowLeftIcon, ArrowRightIcon, ArrowUpRightIcon } from '@heroicons/react/24/outline';
+import { ArrowLeftIcon, ArrowRightIcon, ArrowUpRightIcon, ChevronDownIcon } from '@heroicons/react/24/outline';
 
 import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
 import { ReportNarrative } from '@/components/report/ReportNarrative';
@@ -58,30 +58,27 @@ const sampleSignals: Array<{ label: string; value: string; detail: string; nowra
 
 const sampleInspectionPoints = [
   {
-    step: '01',
     title: 'Claim-to-source binding',
-    body: 'Inline [S1]–[S3] citations jump directly to captured product docs, MITRE ATT&CK S0154, and CISA AA23-187A in the Sources rail.',
+    body: 'Select a citation such as [S3] to see the advisory behind the claim.',
   },
   {
-    step: '02',
     title: 'Detection & triage starter',
-    body: 'Includes process-creation Sigma logic and network callback hunting steps alongside dual-use context so defenders investigate behavior rather than a bare indicator.',
+    body: 'The sample includes an experimental Sigma rule. Check which events your systems log before you try it.',
   },
   {
-    step: '03',
     title: 'Separate gate & human review',
-    body: `Automated binary checks (${SAMPLE_REPORT.checks_passed}/${SAMPLE_REPORT.checks_total} passed) verify structural completeness, while analyst acceptance and handoff remain explicit human decisions.`,
+    body: `This report passed ${SAMPLE_REPORT.checks_passed} of ${SAMPLE_REPORT.checks_total} automated checks. An analyst still decides whether to accept it for reuse.`,
   },
 ];
 
 export default function SampleReport() {
   return (
-    <main data-surface="sample-report" className="overflow-x-hidden bg-[var(--surface-0)]">
+    <div data-surface="sample-report" className="overflow-x-hidden bg-[var(--surface-0)]">
       <div className="border-b border-zinc-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center lg:px-8">
           <p className="text-base text-zinc-600">
-            <span className="font-medium text-zinc-950">Abridged sample record.</span> It uses
-            the same report renderer as the analyst workspace, with no account needed.
+            <span className="font-medium text-zinc-950">Abridged sample record.</span> Read the
+            report and check its sources, no account needed.
           </p>
           <Link
             href="/generate"
@@ -108,15 +105,13 @@ export default function SampleReport() {
             </span>
           </div>
           <p className="mt-4 max-w-2xl text-lg leading-8 text-zinc-600">
-            Turn scattered advisories into one reviewable profile combining adversary behavior,
-            ATT&amp;CK context, inline [S1]–[S3] source links, an experimental Sigma detection
-            starter, and prioritized mitigations without chasing separate tabs.
+            The vendor describes what Beacon can do. CISA documented how attackers used it.
+            Follow the citations to see which source supports each finding.
           </p>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-500">
-            This sample is intentionally shorter than a generated report and omits the full
-            research methodology, raw extraction record, and evaluator appendix. Inline claims
-            are bound to the captured sources in the side rail, while live snapshot-admissibility
-            verification runs on newly generated workspace reports rather than this static example.
+            This sample omits the full research methodology, raw extraction record, and
+            evaluator appendix. The sources were captured in August 2026 and haven’t gone
+            through the checks SentrySearch applies to new reports.
           </p>
         </header>
 
@@ -134,28 +129,28 @@ export default function SampleReport() {
           aria-labelledby="sample-inspection-heading"
           className="fade-up fade-up-2 mt-8"
         >
-          <h2
-            id="sample-inspection-heading"
-            className="text-sm font-semibold text-zinc-950"
-          >
-            What to inspect in this sample
-          </h2>
-          <ol className="mt-3 grid gap-4 md:grid-cols-3">
-            {sampleInspectionPoints.map((point) => (
-              <li
-                key={point.title}
-                className="rounded-xl border border-zinc-200 bg-white p-5"
+          <details className="group rounded-xl border border-zinc-200 bg-white">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-xl px-5 py-4 text-left transition-colors hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 group-open:rounded-b-none [&::-webkit-details-marker]:hidden">
+              <h2
+                id="sample-inspection-heading"
+                className="text-base font-semibold text-zinc-950"
               >
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono text-sm font-medium tabular-nums text-blue-700">
-                    {point.step}
-                  </span>
+                What to inspect in this sample
+              </h2>
+              <ChevronDownIcon
+                className="h-5 w-5 shrink-0 text-zinc-500 transition-transform duration-150 group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="divide-y divide-zinc-100 border-t border-zinc-200 px-5">
+              {sampleInspectionPoints.map((point) => (
+                <div key={point.title} className="py-4">
                   <h3 className="text-base font-semibold text-zinc-950">{point.title}</h3>
+                  <p className="mt-1 text-sm leading-6 text-zinc-600">{point.body}</p>
                 </div>
-                <p className="mt-2 text-sm leading-6 text-zinc-600">{point.body}</p>
-              </li>
-            ))}
-          </ol>
+              ))}
+            </div>
+          </details>
         </section>
 
         <div className="fade-up fade-up-3 mt-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
@@ -211,6 +206,6 @@ export default function SampleReport() {
           </aside>
         </div>
       </article>
-    </main>
+    </div>
   );
 }

@@ -11,6 +11,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 
 import Landing from '../src/app/page';
 import SampleReport from '../src/app/sample/page';
+import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
 import {
   AuthContext,
@@ -325,8 +326,8 @@ test('README documents single-user account isolation instead of multi-tenant wor
   assert.doesNotMatch(readme, /to its workspace/);
 });
 
-test('public landing footer renders wrapping sibling portfolio and Security & GRC Notes links safely', () => {
-  const html = renderToStaticMarkup(
+function renderLanding() {
+  return renderToStaticMarkup(
     <AppRouterContext.Provider
       value={{
         back() {},
@@ -343,6 +344,22 @@ test('public landing footer renders wrapping sibling portfolio and Security & GR
       </AuthContext.Provider>
     </AppRouterContext.Provider>,
   );
+}
+
+function findAnchorTagsByHref(html: string, href: string): string[] {
+  const escapedHref = href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return Array.from(
+    html.matchAll(new RegExp(`<a\\b[^>]*href="${escapedHref}"[^>]*>[\\s\\S]*?<\\/a>`, 'g')),
+    (match) => match[0],
+  );
+}
+
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+test('public landing footer renders wrapping sibling portfolio and Security & GRC Notes links safely', () => {
+  const html = renderLanding();
 
   assert.match(html, /data-surface="landing"/);
   assert.match(html, /overflow-x-hidden/);
@@ -382,4 +399,66 @@ test('public /sample threat profile renders accessible Security & GRC Notes disc
     html,
     /<a[^>]*href="https:\/\/newsletter\.ricomanifesto\.com\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>[\s\S]*Read &amp; subscribe[\s\S]*to Security &amp; GRC Notes[\s\S]*<\/a>/,
   );
+});
+
+test('public landing drops the numbered steps grid and binds S1/S3 source links to /sample targets', () => {
+  const landingHtml = renderLanding();
+  const sampleHtml = renderToStaticMarkup(<SampleReport />);
+
+  assert.doesNotMatch(landingHtml, /<ol\b/);
+  assert.doesNotMatch(landingHtml, /\bStep\s*0?[123]\b/i);
+  assert.doesNotMatch(landingHtml, />\s*0[123]\s*</);
+  assert.doesNotMatch(landingHtml, /<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/);
+
+  assert.ok(findAnchorTagsByHref(landingHtml, '/sample').length >= 1, 'Expected /sample link on landing');
+  assert.ok(findAnchorTagsByHref(landingHtml, '/auth/signin').length >= 1, 'Expected /auth/signin link on landing');
+  assert.equal(findAnchorTagsByHref(landingHtml, '/auth/signup').length, 1, 'Expected one /auth/signup entry link on landing');
+
+  const sourceBindings = [
+    { id: 'S1', domain: 'cobaltstrike.com', otherDomain: 'cisa.gov' },
+    { id: 'S3', domain: 'cisa.gov', otherDomain: 'cobaltstrike.com' },
+  ] as const;
+
+  for (const { id, domain, otherDomain } of sourceBindings) {
+    const record = SAMPLE_REPORT.web_sources.find((source) => source.source_id === id);
+    assert.equal(record?.domain, domain, `Expected ${id} in SAMPLE_REPORT to be ${domain}`);
+
+    const previewLinks = findAnchorTagsByHref(landingHtml, `/sample#source-${id}`);
+    assert.equal(previewLinks.length, 1, `Expected one distinct /sample#source-${id} link in landing preview`);
+    const linkText = stripTags(previewLinks[0]);
+    assert.ok(linkText.includes(domain), `Expected /sample#source-${id} link to label ${domain}`);
+    assert.ok(!linkText.includes(otherDomain), `Expected /sample#source-${id} link not to mix ${otherDomain}`);
+
+    const target = sampleHtml.match(new RegExp(`<li\\b[^>]*id="source-${id}"[^>]*>[\\s\\S]*?<\\/li>`));
+    assert.ok(target, `Expected /sample to render id="source-${id}" target`);
+    assert.ok(stripTags(target[0]).includes(domain), `Expected #source-${id} target to render ${domain}`);
+  }
+});
+
+test('public /sample collapses inspection guidance into one native details/summary while keeping report numbering intact', () => {
+  const sampleHtml = renderToStaticMarkup(<SampleReport />);
+
+  const detailsBlocks = Array.from(sampleHtml.matchAll(/<details\b[^>]*>[\s\S]*?<\/details>/g), (match) => match[0]);
+  assert.equal(detailsBlocks.length, 1, 'Expected /sample inspection guidance in one native <details> element');
+
+  const [inspectionDetails] = detailsBlocks;
+  assert.doesNotMatch(inspectionDetails, /^<details\b[^>]*\bopen(?:\s*=|\s|>)/, 'Expected sample inspection <details> to start collapsed');
+
+  const summaryMatch = inspectionDetails.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/);
+  assert.ok(summaryMatch, 'Expected native <summary> inside sample inspection <details>');
+  assert.match(stripTags(summaryMatch[1]), /What to inspect in this sample/);
+
+  const detailsBody = inspectionDetails.replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/, '');
+  for (const topic of ['Claim-to-source binding', 'Detection & triage starter', 'Separate gate & human review']) {
+    assert.match(detailsBody, new RegExp(`<h3\\b[^>]*>${topic.replaceAll('&', '&amp;')}<\\/h3>`));
+  }
+
+  assert.ok(sampleHtml.includes('id="report-section-executive-summary"'), 'Expected sample report narrative to remain rendered');
+  const preNarrativeHtml = sampleHtml.split('id="report-section-executive-summary"')[0];
+  assert.doesNotMatch(preNarrativeHtml, /<ol\b/);
+  assert.doesNotMatch(preNarrativeHtml, />\s*0[123]\s*</);
+  assert.doesNotMatch(inspectionDetails, /<ol\b/);
+  assert.doesNotMatch(inspectionDetails, />\s*0[123]\s*</);
+
+  assert.match(sampleHtml, /<ol\b[^>]*>[\s\S]*?Investigate process injection[\s\S]*?<\/ol>/);
 });

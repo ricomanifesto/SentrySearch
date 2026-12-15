@@ -261,7 +261,13 @@ export const SAMPLE_REPORT: ReportDetail = {
 
 export const SAMPLE_REPORT_CARD = {
   findings: [
-    'Commercial adversary-simulation software whose Beacon payload is also used in real intrusions.',
-    'Detection: correlate memory-resident execution, beaconing, credential access, and lateral movement.',
+    {
+      sourceId: 'S1',
+      text: 'The vendor describes Beacon as part of Cobalt Strike, a tool for security testing.',
+    },
+    {
+      sourceId: 'S3',
+      text: 'CISA documented attackers using Beacon in Truebot intrusions.',
+    },
   ],
-};
+} as const;
