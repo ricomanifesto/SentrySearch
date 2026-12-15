@@ -4,11 +4,13 @@ import { useEffect } from 'react';
 import {
   focusSourceTarget,
   parseSourceHash,
+  scheduleInitialSourceRecheck,
+  type SourceFocusOutcome,
   type SourceTargetElement,
 } from '@/lib/source-jump';
 
-function runSourceFocus(hash: string, mode: 'initial' | 'navigate') {
-  focusSourceTarget(hash, {
+function runSourceFocus(hash: string, mode: 'initial' | 'navigate'): SourceFocusOutcome {
+  return focusSourceTarget(hash, {
     getElementById: (id) => document.getElementById(id) as SourceTargetElement | null,
     getActiveSources: () => Array.from(document.querySelectorAll('[data-active-source="true"]')),
     activeElement: document.activeElement,
@@ -25,11 +27,34 @@ function runSourceFocus(hash: string, mode: 'initial' | 'navigate') {
  */
 export function SourceJumpFocus() {
   useEffect(() => {
-    if (parseSourceHash(window.location.hash)) {
-      runSourceFocus(window.location.hash, 'initial');
+    let cancelInitialRecheck: (() => void) | null = null;
+    const initialHash = window.location.hash;
+
+    if (parseSourceHash(initialHash)) {
+      const outcome = runSourceFocus(initialHash, 'initial');
+      if (outcome === 'focused') {
+        cancelInitialRecheck = scheduleInitialSourceRecheck(initialHash, {
+          getHash: () => window.location.hash,
+          getElementById: (id) => document.getElementById(id) as SourceTargetElement | null,
+          getActiveElement: () => document.activeElement,
+          getViewportHeight: () => window.innerHeight,
+          readyState: document.readyState,
+          fontsReady: document.fonts?.ready ?? null,
+          addWindowListener: (type, fn, opts) => window.addEventListener(type, fn, opts),
+          removeWindowListener: (type, fn, opts) => window.removeEventListener(type, fn, opts),
+          addDocumentListener: (type, fn, opts) => document.addEventListener(type, fn, opts),
+          removeDocumentListener: (type, fn, opts) => document.removeEventListener(type, fn, opts),
+          requestFrame: (cb) => window.requestAnimationFrame(cb),
+          cancelFrame: (id) => window.cancelAnimationFrame(id),
+          setTimer: (cb, ms) => window.setTimeout(cb, ms),
+          clearTimer: (id) => window.clearTimeout(id),
+        });
+      }
     }
 
     const handleHashChange = () => {
+      cancelInitialRecheck?.();
+      cancelInitialRecheck = null;
       runSourceFocus(window.location.hash, 'navigate');
     };
 
@@ -44,6 +69,8 @@ export function SourceJumpFocus() {
       const hrefHash = target.getAttribute('href') ?? '';
       if (hrefHash && hrefHash === window.location.hash && parseSourceHash(hrefHash)) {
         event.preventDefault();
+        cancelInitialRecheck?.();
+        cancelInitialRecheck = null;
         runSourceFocus(hrefHash, 'navigate');
       }
     };
@@ -51,6 +78,7 @@ export function SourceJumpFocus() {
     window.addEventListener('hashchange', handleHashChange);
     document.addEventListener('click', handleSameHashClick);
     return () => {
+      cancelInitialRecheck?.();
       window.removeEventListener('hashchange', handleHashChange);
       document.removeEventListener('click', handleSameHashClick);
     };

@@ -26,6 +26,43 @@ export type SourceFocusEnvironment = {
 
 export type SourceFocusOutcome = 'focused' | 'highlighted-only' | 'cleared' | 'missing';
 
+export type SourceRecheckEnvironment = {
+  currentHash: string;
+  getElementById: (id: string) => SourceTargetElement | null;
+  activeElement: ActiveFocusLike;
+  viewportHeight: number;
+  margin?: number;
+};
+
+export type SourceRecheckOutcome = 'scrolled' | 'visible' | 'skipped';
+
+type ListenerRegistrar = (
+  type: string,
+  listener: EventListener,
+  options?: AddEventListenerOptions | boolean,
+) => void;
+
+export type SourceRecheckSchedulerHost<TTimer = ReturnType<typeof setTimeout> | number> = {
+  getHash: () => string;
+  getElementById: (id: string) => SourceTargetElement | null;
+  getActiveElement: () => ActiveFocusLike;
+  getViewportHeight: () => number;
+  readyState: string;
+  fontsReady?: Promise<unknown> | null;
+  addWindowListener: ListenerRegistrar;
+  removeWindowListener: ListenerRegistrar;
+  addDocumentListener: ListenerRegistrar;
+  removeDocumentListener: ListenerRegistrar;
+  requestFrame: (cb: () => void) => number;
+  cancelFrame: (id: number) => void;
+  setTimer: (cb: () => void, ms: number) => TTimer;
+  clearTimer: (id: TTimer) => void;
+  margin?: number;
+};
+
+const SETTLE_FALLBACK_DELAYS_MS = [120, 350] as const;
+const USER_INTERACTION_EVENTS = ['keydown', 'wheel', 'touchstart', 'pointerdown'] as const;
+
 export function parseSourceHash(hash: string): string | null {
   const match = SOURCE_HASH_PATTERN.exec(hash);
   return match ? match[1] : null;
@@ -40,6 +77,23 @@ export function canSafelyFocusOnInitialArrival(
     return true;
   }
   return typeof activeElement.id === 'string' && activeElement.id.startsWith('source-S');
+}
+
+export function scrollSourceIntoViewIfClipped(
+  target: Pick<SourceTargetElement, 'getBoundingClientRect' | 'scrollIntoView'>,
+  viewportHeight: number,
+  margin = 16,
+): boolean {
+  const rect = target.getBoundingClientRect();
+  if (rect.top < margin) {
+    target.scrollIntoView({ block: 'start', behavior: 'auto' });
+    return true;
+  }
+  if (rect.bottom > viewportHeight - margin) {
+    target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    return true;
+  }
+  return false;
 }
 
 export function focusSourceTarget(
@@ -69,14 +123,128 @@ export function focusSourceTarget(
     return 'highlighted-only';
   }
 
-  const margin = env.margin ?? 16;
-  const rect = target.getBoundingClientRect();
-  if (rect.top < margin) {
-    target.scrollIntoView({ block: 'start', behavior: 'auto' });
-  } else if (rect.bottom > env.viewportHeight - margin) {
-    target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
-  }
-
+  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin);
   target.focus({ preventScroll: true });
   return 'focused';
+}
+
+export function recheckInitialSourceVisibility(
+  initialHash: string,
+  env: SourceRecheckEnvironment,
+): SourceRecheckOutcome {
+  const targetId = parseSourceHash(initialHash);
+  if (!targetId || env.currentHash !== initialHash) {
+    return 'skipped';
+  }
+
+  const target = env.getElementById(targetId);
+  if (!target || env.activeElement !== target) {
+    return 'skipped';
+  }
+
+  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin)
+    ? 'scrolled'
+    : 'visible';
+}
+
+/**
+ * Bounded post-load visibility recheck for initial #source-S* arrivals.
+ * Recovers late font/layout/scroll-restoration shifts without refocusing or
+ * stealing focus, and permanently stops on user interaction, focus change,
+ * hashchange, unmount, or completion of the short settlement window.
+ */
+export function scheduleInitialSourceRecheck<TTimer = ReturnType<typeof setTimeout> | number>(
+  initialHash: string,
+  host: SourceRecheckSchedulerHost<TTimer>,
+): () => void {
+  if (!parseSourceHash(initialHash)) {
+    return () => undefined;
+  }
+
+  let stopped = false;
+  const pendingFrames = new Set<number>();
+  const pendingTimers = new Set<TTimer>();
+
+  const stop = () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    for (const id of pendingFrames) {
+      host.cancelFrame(id);
+    }
+    pendingFrames.clear();
+    for (const id of pendingTimers) {
+      host.clearTimer(id);
+    }
+    pendingTimers.clear();
+
+    for (const type of USER_INTERACTION_EVENTS) {
+      host.removeWindowListener(type, handleStop, { capture: true });
+    }
+    host.removeWindowListener('hashchange', handleStop);
+    host.removeWindowListener('load', handleSettleEvent);
+    host.removeWindowListener('pageshow', handleSettleEvent);
+    host.removeDocumentListener('focusout', handleStop, { capture: true });
+  };
+
+  const handleStop: EventListener = () => {
+    stop();
+  };
+
+  const scheduleFrameRecheck = (stopAfter = false) => {
+    if (stopped) {
+      return;
+    }
+    const frameId = host.requestFrame(() => {
+      pendingFrames.delete(frameId);
+      if (stopped) {
+        return;
+      }
+      const outcome = recheckInitialSourceVisibility(initialHash, {
+        currentHash: host.getHash(),
+        getElementById: host.getElementById,
+        activeElement: host.getActiveElement(),
+        viewportHeight: host.getViewportHeight(),
+        margin: host.margin,
+      });
+      if (stopAfter || outcome === 'skipped') {
+        stop();
+      }
+    });
+    pendingFrames.add(frameId);
+  };
+
+  const handleSettleEvent: EventListener = () => {
+    scheduleFrameRecheck(false);
+  };
+
+  for (const type of USER_INTERACTION_EVENTS) {
+    host.addWindowListener(type, handleStop, { passive: true, capture: true });
+  }
+  host.addWindowListener('hashchange', handleStop);
+  host.addDocumentListener('focusout', handleStop, { capture: true });
+
+  if (host.readyState !== 'complete') {
+    host.addWindowListener('load', handleSettleEvent, { once: true });
+  }
+  host.addWindowListener('pageshow', handleSettleEvent);
+
+  if (host.fontsReady) {
+    void host.fontsReady.then(
+      () => scheduleFrameRecheck(false),
+      () => undefined,
+    );
+  }
+
+  SETTLE_FALLBACK_DELAYS_MS.forEach((delay, index) => {
+    const isFinal = index === SETTLE_FALLBACK_DELAYS_MS.length - 1;
+    const timerId = host.setTimer(() => {
+      pendingTimers.delete(timerId);
+      scheduleFrameRecheck(isFinal);
+    }, delay);
+    pendingTimers.add(timerId);
+  });
+
+  return stop;
 }

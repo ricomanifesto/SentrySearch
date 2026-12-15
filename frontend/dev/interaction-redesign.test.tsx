@@ -299,6 +299,248 @@ test('source-jump helper handles initial arrival without delayed focus stealing,
   assert.equal(s3.dataset['data-active-source'], undefined);
 });
 
+test('bounded initial source visibility recheck recovers late -104px/-232px shifts without refocusing and stops on interaction, focus leave, hashchange, or unmount', async (t) => {
+  const {
+    recheckInitialSourceVisibility,
+    scheduleInitialSourceRecheck,
+  } = await import('../src/lib/source-jump');
+
+  const sourceJumpFocusCode = readFileSync(
+    new URL('../src/components/report/SourceJumpFocus.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(sourceJumpFocusCode, /scheduleInitialSourceRecheck/);
+  assert.doesNotMatch(sourceJumpFocusCode, /setInterval|pushState|replaceState/);
+
+  type FakeTarget = {
+    id: string;
+    top: number;
+    bottom: number;
+    focused: number;
+    scrolled: Array<{ block?: string; behavior?: string }>;
+    focus: (opts?: { preventScroll?: boolean }) => void;
+    scrollIntoView: (opts?: { block?: 'start' | 'nearest'; behavior?: 'auto' }) => void;
+    getBoundingClientRect: () => { top: number; bottom: number };
+    setAttribute: (k: string, v: string) => void;
+    removeAttribute: (k: string) => void;
+  };
+
+  const makeTarget = (id: string, top: number, bottom: number): FakeTarget => {
+    const el: FakeTarget = {
+      id,
+      top,
+      bottom,
+      focused: 0,
+      scrolled: [],
+      focus() {
+        el.focused += 1;
+      },
+      scrollIntoView(opts = {}) {
+        el.scrolled.push(opts);
+        el.top = 24;
+        el.bottom = 140;
+      },
+      getBoundingClientRect() {
+        return { top: el.top, bottom: el.bottom };
+      },
+      setAttribute() {},
+      removeAttribute() {},
+    };
+    return el;
+  };
+
+  // Direct recheck guard cases
+  const s3 = makeTarget('source-S3', -104, 16);
+  assert.equal(
+    recheckInitialSourceVisibility('#source-S3', {
+      currentHash: '#source-S3',
+      getElementById: (id) => (id === 'source-S3' ? s3 : null),
+      activeElement: s3,
+      viewportHeight: 844,
+    }),
+    'scrolled',
+  );
+  assert.equal(s3.scrolled.length, 1);
+  assert.equal(s3.focused, 0, 'Recheck must NOT re-focus an already focused target');
+
+  // Already visible -> no scroll
+  assert.equal(
+    recheckInitialSourceVisibility('#source-S3', {
+      currentHash: '#source-S3',
+      getElementById: (id) => (id === 'source-S3' ? s3 : null),
+      activeElement: s3,
+      viewportHeight: 844,
+    }),
+    'visible',
+  );
+  assert.equal(s3.scrolled.length, 1);
+
+  // Focus left target -> skipped, no scroll or focus
+  const s3Reload = makeTarget('source-S3', -232, -112);
+  assert.equal(
+    recheckInitialSourceVisibility('#source-S3', {
+      currentHash: '#source-S3',
+      getElementById: (id) => (id === 'source-S3' ? s3Reload : null),
+      activeElement: { id: 'other-link' },
+      viewportHeight: 844,
+    }),
+    'skipped',
+  );
+  assert.equal(s3Reload.scrolled.length, 0);
+  assert.equal(s3Reload.focused, 0);
+
+  // Hash changed or unrelated hash -> skipped
+  assert.equal(
+    recheckInitialSourceVisibility('#source-S3', {
+      currentHash: '#source-S1',
+      getElementById: (id) => (id === 'source-S3' ? s3Reload : null),
+      activeElement: s3Reload,
+      viewportHeight: 844,
+    }),
+    'skipped',
+  );
+  assert.equal(
+    recheckInitialSourceVisibility('#report-section-executive-summary', {
+      currentHash: '#report-section-executive-summary',
+      getElementById: () => s3Reload,
+      activeElement: s3Reload,
+      viewportHeight: 844,
+    }),
+    'skipped',
+  );
+  assert.equal(s3Reload.scrolled.length, 0);
+
+  // Scheduler lifecycle tests with controlled events, RAF, and timers
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const makeHarness = (initialTop: number) => {
+    const target = makeTarget('source-S3', initialTop, initialTop + 120);
+    let currentHash = '#source-S3';
+    let activeElement: { id?: string } | null = target;
+    let resolveFonts!: () => void;
+    const fontsReady = new Promise<void>((resolve) => {
+      resolveFonts = resolve;
+    });
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const addListener = (type: string, fn: EventListener) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    };
+    const removeListener = (type: string, fn: EventListener) => {
+      listeners.get(type)?.delete(fn);
+    };
+    const emit = (type: string, event: Partial<Event> = {}) => {
+      for (const fn of Array.from(listeners.get(type) ?? [])) {
+        fn(event as Event);
+      }
+    };
+
+    let nextRafId = 1;
+    const rafQueue = new Map<number, () => void>();
+    const requestFrame = (cb: () => void) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    const cancelFrame = (id: number) => {
+      rafQueue.delete(id);
+    };
+    const flushFrames = () => {
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) cb();
+    };
+
+    const stop = scheduleInitialSourceRecheck('#source-S3', {
+      getHash: () => currentHash,
+      getElementById: (id) => (id === 'source-S3' ? target : null),
+      getActiveElement: () => activeElement,
+      getViewportHeight: () => 844,
+      readyState: 'interactive',
+      fontsReady,
+      addWindowListener: addListener,
+      removeWindowListener: removeListener,
+      addDocumentListener: addListener,
+      removeDocumentListener: removeListener,
+      requestFrame,
+      cancelFrame,
+      setTimer: (cb, ms) => setTimeout(cb, ms),
+      clearTimer: (id) => clearTimeout(id),
+    });
+
+    return {
+      target,
+      listeners,
+      rafQueue,
+      setHash: (h: string) => { currentHash = h; },
+      setActive: (el: { id?: string } | null) => { activeElement = el; },
+      resolveFonts,
+      emit,
+      flushFrames,
+      stop,
+    };
+  };
+
+  // 1. Recovers after fonts.ready -> RAF, pageshow -> RAF, and bounded fallback without refocusing, then auto-cleans up
+  const h1 = makeHarness(24);
+  // Simulate late font swap clipping target at -104px
+  h1.target.top = -104;
+  h1.target.bottom = 16;
+  h1.resolveFonts();
+  await Promise.resolve();
+  h1.flushFrames();
+  assert.equal(h1.target.scrolled.length, 1);
+  assert.equal(h1.target.top, 24);
+  assert.equal(h1.target.focused, 0);
+
+  // Simulate late reload scroll restoration pushing target to -232px before pageshow
+  h1.target.top = -232;
+  h1.target.bottom = -112;
+  h1.emit('pageshow');
+  h1.flushFrames();
+  assert.equal(h1.target.scrolled.length, 2);
+  assert.equal(h1.target.top, 24);
+  assert.equal(h1.target.focused, 0);
+
+  // Simulate late restoration before final bounded fallback timer (350ms)
+  h1.target.top = -104;
+  h1.target.bottom = 16;
+  t.mock.timers.tick(350);
+  h1.flushFrames();
+  assert.equal(h1.target.scrolled.length, 3);
+  assert.equal(h1.target.focused, 0);
+  // After final bounded fallback completes, all listeners are removed (no perpetual monitor)
+  const remainingListeners = Array.from(h1.listeners.values()).reduce((sum, set) => sum + set.size, 0);
+  assert.equal(remainingListeners, 0, 'Expected all listeners to clean up after bounded settlement window');
+
+  // 2. Stops permanently on each user interaction, focusout, hashchange, and unmount
+  for (const stopEvent of ['keydown', 'wheel', 'touchstart', 'pointerdown', 'focusout', 'hashchange'] as const) {
+    const h = makeHarness(-104);
+    h.emit(stopEvent);
+    h.resolveFonts();
+    await Promise.resolve();
+    h.emit('load');
+    h.emit('pageshow');
+    t.mock.timers.tick(500);
+    h.flushFrames();
+    assert.equal(h.target.scrolled.length, 0, `Expected ${stopEvent} to cancel all subsequent visibility rechecks`);
+    const left = Array.from(h.listeners.values()).reduce((sum, set) => sum + set.size, 0);
+    assert.equal(left, 0, `Expected ${stopEvent} to detach all listeners`);
+  }
+
+  // 3. Unmount cleanup cancels all pending RAFs, timers, and listeners
+  const hUnmount = makeHarness(-232);
+  hUnmount.emit('load');
+  hUnmount.stop();
+  hUnmount.resolveFonts();
+  await Promise.resolve();
+  t.mock.timers.tick(500);
+  hUnmount.flushFrames();
+  assert.equal(hUnmount.target.scrolled.length, 0);
+  assert.equal(hUnmount.rafQueue.size, 0);
+});
+
 test('reports shortcut helper scopes Cmd/Ctrl+K and Escape cleanly, guards defaultPrevented, editing, and IME', async () => {
   const { isReportSearchShortcut, isReportEscapeDismiss, isEditableElement } = await import('../src/lib/keyboard-shortcuts');
 
