@@ -5,6 +5,7 @@ import type {
 } from '@/lib/api-contracts';
 
 import { getSafeExternalUrl } from './report-links';
+import { SourceJumpFocus } from './SourceJumpFocus';
 
 type SourceEvidenceProps = {
   sources: ReportSource[];
@@ -35,6 +36,7 @@ export function SourceEvidence({
   const blockingFindings = evidenceAdmissibility?.blocking_findings ?? [];
   return (
     <section data-contract="Report.SourceEvidence.v1" aria-labelledby="source-evidence-heading">
+      <SourceJumpFocus />
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="source-evidence-heading" className="text-base font-semibold text-zinc-950">
           {heading}
@@ -103,17 +105,18 @@ export function SourceEvidence({
       ) : null}
 
       {sources.length > 0 ? (
-        <ol className="mt-3">
+        <ol className="mt-4 divide-y divide-[var(--border)] border-t border-[var(--border)]">
           {sources.map((source, index) => {
             const safeUrl = getSafeExternalUrl(source.url);
             return (
               <li
                 id={source.source_id ? `source-${source.source_id}` : undefined}
+                tabIndex={-1}
                 key={`${source.url}-${index}`}
-                className="group source-evidence-item -mx-3 scroll-mt-24 border-t border-zinc-100 px-3 py-3 transition-colors duration-150 first:border-t-0 target:rounded-lg target:border-t-transparent target:border-l-4 target:border-l-[var(--accent)] target:bg-[var(--bg-accent)] target:pl-2 target:ring-1 target:ring-blue-200"
+                className="group source-evidence-item scroll-mt-6 border-l-2 border-l-transparent py-3.5 pl-3 pr-2 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] target:rounded-r-md target:border-l-[var(--accent)] target:bg-[var(--bg-accent)] data-[active-source=true]:rounded-r-md data-[active-source=true]:border-l-[var(--accent)] data-[active-source=true]:bg-[var(--bg-accent)]"
               >
-                <div className="flex items-start gap-3">
-                  <span className="pt-0.5 font-mono text-sm text-zinc-400 group-target:font-semibold group-target:text-[var(--text-accent)]">
+                <div className="flex items-start gap-2.5">
+                  <span className="pt-0.5 font-mono text-sm font-medium text-zinc-500 group-target:font-semibold group-target:text-[var(--text-accent)] group-data-[active-source=true]:font-semibold group-data-[active-source=true]:text-[var(--text-accent)]">
                     {source.source_id ?? String(index + 1).padStart(2, '0')}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -122,16 +125,16 @@ export function SourceEvidence({
                         href={safeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="font-medium leading-6 text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-800"
+                        className="rounded-sm font-medium leading-6 text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
                       >
                         {source.title}
                       </a>
                     ) : (
                       <p className="font-medium leading-6 text-zinc-950">{source.title}</p>
                     )}
-                    <p className="mt-1 break-words font-mono text-sm text-zinc-500">{source.domain}</p>
-                    <p className="mt-2 text-base leading-7 text-zinc-600">{source.key_findings}</p>
-                    <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-zinc-500">
+                    <p className="mt-0.5 break-words font-mono text-sm text-zinc-500">{source.domain}</p>
+                    <p className="mt-1.5 text-sm leading-6 text-zinc-600">{source.key_findings}</p>
+                    <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-zinc-500 tabular-nums">
                       <span>{source.content_type}</span>
                       <span>Relevance {source.relevance_score}</span>
                       <span>{dateLabel} {source.access_date}</span>
@@ -168,8 +171,9 @@ export function SourceEvidence({
               return (
                 <li
                   id={source.source_id ? `source-${source.source_id}` : undefined}
+                  tabIndex={-1}
                   key={`${source.source_id ?? source.url}-${source.rule_id}`}
-                  className="source-evidence-item scroll-mt-24 rounded-lg border border-amber-200 bg-amber-50 p-3 transition-colors duration-150 target:border-l-4 target:border-l-[var(--accent)] target:ring-2 target:ring-[var(--accent)]/40"
+                  className="source-evidence-item scroll-mt-6 rounded-md border border-amber-200 border-l-2 bg-amber-50 p-3 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] target:border-l-[var(--accent)] target:ring-1 target:ring-[var(--accent)]/40 data-[active-source=true]:border-l-[var(--accent)] data-[active-source=true]:ring-1 data-[active-source=true]:ring-[var(--accent)]/40"
                 >
                   <p className="text-sm font-medium text-zinc-950">
                     {safeUrl ? (

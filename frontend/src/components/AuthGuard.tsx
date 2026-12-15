@@ -32,11 +32,11 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
         role="status"
         aria-label="Checking workspace access"
       >
-        <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-6 sm:px-6 sm:pt-10 lg:pt-14">
-          <div className="auth-panel rounded-2xl border border-zinc-200 bg-white p-5 text-center shadow-sm sm:p-7">
-            <div className="mx-auto mb-4 h-9 w-9 animate-spin rounded-full border-2 border-zinc-300 border-t-blue-600" />
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">Checking workspace access</h1>
-            <p className="mt-2 text-sm leading-6 text-zinc-600">
+        <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-3 sm:px-6 sm:pt-8 lg:pt-12">
+          <div className="auth-panel border-0 bg-transparent p-0 text-center sm:rounded-md sm:border sm:border-[var(--sheet-border)] sm:bg-[var(--sheet-bg)] sm:p-5 sm:backdrop-blur-xs">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-zinc-300 border-t-[var(--accent-warm)]" />
+            <h1 className="font-display text-2xl font-medium tracking-tight text-zinc-950">Checking workspace access</h1>
+            <p className="mt-1 text-sm leading-6 text-zinc-700 sm:text-zinc-600">
               Verifying your session.
             </p>
           </div>

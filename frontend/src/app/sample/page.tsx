@@ -49,11 +49,11 @@ export const metadata: Metadata = {
 
 const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
 
-const sampleSignals: Array<{ label: string; value: string; detail: string; nowrap?: boolean }> = [
+const sampleSignals: Array<{ label: string; value: string; detail?: string; nowrap?: boolean }> = [
   { label: 'Evaluation gate', value: sampleGate.value, detail: `${sampleGate.detail} · readiness tracked separately`, nowrap: true },
-  { label: 'Category', value: formatTaxonomyLabel(SAMPLE_REPORT.category), detail: 'Canonical report category' },
-  { label: 'Threat family', value: formatTaxonomyLabel(SAMPLE_REPORT.threat_type), detail: 'Canonical report classification' },
-  { label: 'Sources', value: `${SAMPLE_REPORT.web_sources.length} cited`, detail: 'Open and inspect each source' },
+  { label: 'Category', value: formatTaxonomyLabel(SAMPLE_REPORT.category) },
+  { label: 'Threat family', value: formatTaxonomyLabel(SAMPLE_REPORT.threat_type) },
+  { label: 'Sources', value: `${SAMPLE_REPORT.web_sources.length} cited` },
 ];
 
 const sampleInspectionPoints = [
@@ -74,15 +74,15 @@ const sampleInspectionPoints = [
 export default function SampleReport() {
   return (
     <div data-surface="sample-report" className="overflow-x-hidden bg-[var(--surface-0)]">
-      <div className="border-b border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center lg:px-8">
-          <p className="text-base text-zinc-600">
+      <div className="border-b border-[var(--border)] bg-[var(--surface-2)]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-2.5 lg:px-8">
+          <p className="text-sm leading-6 text-zinc-600">
             <span className="font-medium text-zinc-950">Abridged sample record.</span> Read the
             report and check its sources, no account needed.
           </p>
           <Link
             href="/generate"
-            className="tactile-press group inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+            className="tactile-press group inline-flex items-center gap-1.5 rounded-sm py-1 text-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 transition-colors hover:text-blue-800 hover:decoration-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
           >
             Generate a report
             <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
@@ -90,50 +90,57 @@ export default function SampleReport() {
         </div>
       </div>
 
-      <article className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
-        <Link href="/" className="inline-flex items-center gap-1.5 text-base text-zinc-500 transition-colors hover:text-zinc-800">
+      <article className="mx-auto max-w-6xl px-6 py-10 lg:px-8">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 rounded-sm text-sm text-zinc-500 transition-colors hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+        >
           <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
           Back to home
         </Link>
 
-        <header className="fade-up mt-8 max-w-3xl">
-          <p className="text-sm font-medium text-blue-700">Threat intelligence report</p>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <h1 className="text-3xl font-semibold tracking-tight text-zinc-950">{SAMPLE_REPORT.tool_name}</h1>
-            <span className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-sm font-medium ${sampleGate.classes}`}>
+        <header className="mt-6 max-w-3xl">
+          <p className="text-sm font-medium text-[var(--accent-warm)]">Threat intelligence report</p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-3">
+            <h1 className="font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+              {SAMPLE_REPORT.tool_name}
+            </h1>
+            <span className={`shrink-0 whitespace-nowrap rounded-sm px-2 py-0.5 text-sm font-medium ${sampleGate.classes}`}>
               {sampleGate.badge}
             </span>
           </div>
-          <p className="mt-4 max-w-2xl text-lg leading-8 text-zinc-600">
+          <p className="mt-3 max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
             The vendor describes what Beacon can do. CISA documented how attackers used it.
             Follow the citations to see which source supports each finding.
           </p>
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-500">
+          <p className="mt-2.5 max-w-2xl text-sm leading-6 text-zinc-500">
             This sample omits the full research methodology, raw extraction record, and
             evaluator appendix. The sources were captured in August 2026 and haven’t gone
             through the checks SentrySearch applies to new reports.
           </p>
         </header>
 
-        <dl className="fade-up fade-up-1 mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 sm:grid-cols-4">
+        <dl className="mt-6 grid grid-cols-2 gap-x-5 gap-y-3.5 border-y border-[var(--border)] py-3.5 sm:grid-cols-4">
           {sampleSignals.map((signal) => (
-            <div key={signal.label} className="min-w-0 bg-white px-4 py-4 sm:px-5">
+            <div key={signal.label} className="min-w-0">
               <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className={`mt-1 text-base font-semibold text-zinc-950 sm:text-lg ${signal.nowrap ? 'whitespace-nowrap' : ''}`}>{signal.value}</dd>
-              <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
+              <dd className={`mt-0.5 text-base font-semibold text-zinc-950 tabular-nums ${signal.nowrap ? 'whitespace-nowrap' : ''}`}>{signal.value}</dd>
+              {signal.detail ? (
+                <dd className="mt-0.5 text-sm leading-5 text-zinc-500">{signal.detail}</dd>
+              ) : null}
             </div>
           ))}
         </dl>
 
         <section
           aria-labelledby="sample-inspection-heading"
-          className="fade-up fade-up-2 mt-8"
+          className="mt-6"
         >
-          <details className="group rounded-xl border border-zinc-200 bg-white">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-xl px-5 py-4 text-left transition-colors hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 group-open:rounded-b-none [&::-webkit-details-marker]:hidden">
+          <details className="group border-b border-[var(--border)]">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-3.5 text-left transition-colors hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] [&::-webkit-details-marker]:hidden">
               <h2
                 id="sample-inspection-heading"
-                className="text-base font-semibold text-zinc-950"
+                className="text-base font-medium text-zinc-950"
               >
                 What to inspect in this sample
               </h2>
@@ -142,10 +149,10 @@ export default function SampleReport() {
                 aria-hidden="true"
               />
             </summary>
-            <div className="divide-y divide-zinc-100 border-t border-zinc-200 px-5">
+            <div className="divide-y divide-[var(--border)] border-t border-[var(--border)] pb-2">
               {sampleInspectionPoints.map((point) => (
-                <div key={point.title} className="py-4">
-                  <h3 className="text-base font-semibold text-zinc-950">{point.title}</h3>
+                <div key={point.title} className="py-3.5">
+                  <h3 className="text-sm font-semibold text-zinc-950">{point.title}</h3>
                   <p className="mt-1 text-sm leading-6 text-zinc-600">{point.body}</p>
                 </div>
               ))}
@@ -153,12 +160,12 @@ export default function SampleReport() {
           </details>
         </section>
 
-        <div className="fade-up fade-up-3 mt-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
-          <section className="order-last min-w-0 rounded-xl border border-zinc-200 bg-white p-6 sm:p-8 lg:order-first">
-            <p className="text-base font-semibold text-zinc-950">Intelligence narrative</p>
+        <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+          <section className="order-last min-w-0 lg:order-first">
+            <p className="text-sm font-medium uppercase tracking-wider text-zinc-500">Intelligence narrative</p>
             <ReportNarrative markdown={SAMPLE_REPORT.markdown_content ?? ''} />
           </section>
-          <aside className="order-first rounded-xl border border-zinc-200 bg-white p-5 lg:order-last lg:sticky lg:top-24">
+          <aside className="order-first min-w-0 border-b border-[var(--border)] pb-8 lg:order-last lg:border-b-0 lg:border-l lg:pb-0 lg:pl-7">
             <SourceEvidence
               sources={SAMPLE_REPORT.web_sources}
               dateLabel="Captured"
@@ -170,18 +177,18 @@ export default function SampleReport() {
           </aside>
         </div>
 
-        <div className="mt-16 space-y-8 py-4">
+        <div className="mt-14 space-y-8 border-t border-[var(--border)] pt-10 pb-4">
           <WorkspaceHandoff href="/generate" />
 
           <aside
             aria-labelledby="newsletter-discovery-heading"
-            className="flex flex-col gap-5 rounded-xl border border-zinc-200 bg-white px-6 py-5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-5 border-t border-[var(--border)] pt-6 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0 max-w-xl">
               <p className="text-sm font-medium text-zinc-500">Email briefings</p>
               <h2
                 id="newsletter-discovery-heading"
-                className="mt-1 text-lg font-semibold tracking-tight text-zinc-950"
+                className="mt-1 font-display text-xl font-medium tracking-tight text-zinc-950"
               >
                 Security &amp; GRC Notes
               </h2>
@@ -194,7 +201,7 @@ export default function SampleReport() {
               href={NEWSLETTER_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="tactile-press group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg border border-zinc-300 bg-white px-5 text-sm font-medium text-zinc-900 transition-colors duration-150 hover:border-zinc-400 hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 sm:self-auto"
+              className="tactile-press group inline-flex h-10 shrink-0 items-center justify-center gap-2 self-start rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-900 transition-colors duration-150 hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 sm:self-auto"
             >
               Read &amp; subscribe
               <span className="sr-only"> to Security &amp; GRC Notes</span>

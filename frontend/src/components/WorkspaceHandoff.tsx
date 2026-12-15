@@ -7,20 +7,20 @@ type WorkspaceHandoffProps = {
 
 export function WorkspaceHandoff({ href }: WorkspaceHandoffProps) {
   return (
-    <div className="flex flex-col gap-8 border-l-4 border-blue-600 pl-6 sm:flex-row sm:items-center sm:justify-between sm:pl-8">
+    <div className="flex flex-col gap-6 border-l-2 border-[var(--accent-warm)] pl-5 sm:flex-row sm:items-center sm:justify-between sm:pl-6">
       <div className="max-w-xl">
-        <p className="text-sm font-medium text-blue-700">Analyst workspace</p>
-        <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-950">
+        <p className="text-sm font-medium text-[var(--accent-warm)]">Analyst workspace</p>
+        <h2 className="mt-1.5 font-display text-2xl font-medium tracking-tight text-zinc-950">
           Start with evidence attached
         </h2>
-        <p className="mt-3 text-base leading-7 text-zinc-600">
+        <p className="mt-2 text-base leading-7 text-zinc-600">
           Generate a report, inspect each source, and keep the evidence beside the
           analyst decision.
         </p>
       </div>
       <Link
         href={href}
-        className="tactile-press group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-zinc-950 px-6 text-base font-medium text-white transition-colors duration-150 hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:self-auto"
+        className="tactile-press group inline-flex h-11 shrink-0 items-center justify-center gap-2 self-start rounded-md bg-zinc-950 px-5 text-base font-medium text-[var(--surface-0)] transition-colors duration-150 hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 sm:self-auto"
       >
         Open workspace
         <ArrowRightIcon

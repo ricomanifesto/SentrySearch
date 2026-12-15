@@ -15,6 +15,8 @@ const passwordPolicyPath = resolve(here, '../src/lib/password-policy.ts');
 const authNextPath = resolve(here, '../src/lib/auth-next.ts');
 const settingsPath = resolve(here, '../src/app/settings/page.tsx');
 const globalsPath = resolve(here, '../src/app/globals.css');
+const layoutPath = resolve(here, '../src/app/layout.tsx');
+const navPath = resolve(here, '../src/components/layout/Navigation.tsx');
 
 const signIn = await readFile(signInPath, 'utf8');
 const signUp = await readFile(signUpPath, 'utf8');
@@ -28,6 +30,8 @@ const passwordPolicy = await readFile(passwordPolicyPath, 'utf8');
 const authNext = await readFile(authNextPath, 'utf8');
 const settings = await readFile(settingsPath, 'utf8');
 const globals = await readFile(globalsPath, 'utf8');
+const layout = await readFile(layoutPath, 'utf8');
+const nav = await readFile(navPath, 'utf8');
 const combined = `${signIn}\n${signUp}\n${forgotPassword}\n${resetPassword}\n${authFrame}\n${authGuard}\n${settings}\n${turnstile}\n${passwordPolicy}`;
 
 const expectations = [
@@ -220,9 +224,10 @@ const expectations = [
     absentPattern: /bg-gray-50/,
   },
   {
-    name: 'uses compact tokenized panel framing',
+    name: 'uses open borderless framing on phones and a thin small-radius tinted panel on desktop',
     source: authFrame,
-    pattern: /rounded-2xl border border-zinc-200 bg-white p-5[\s\S]*sm:p-7/,
+    pattern: /auth-panel border-0 bg-transparent p-0 sm:rounded-md sm:border sm:border-\[var\(--sheet-border\)\] sm:bg-\[var\(--sheet-bg\)\] sm:p-5/,
+    absentPattern: /rounded-2xl|shadow-sm/,
   },
   {
     name: 'declares the auth entry surface contract',
@@ -243,7 +248,7 @@ const expectations = [
   {
     name: 'uses a single compact centered panel with responsive spacing',
     source: authFrame,
-    pattern: /max-w-md[\s\S]*px-4 pt-6[\s\S]*sm:pt-10/,
+    pattern: /max-w-md[\s\S]*px-4 pt-3[\s\S]*sm:pt-8/,
     absentPattern: /lg:grid-cols-|max-w-6xl/,
   },
   {
@@ -257,9 +262,19 @@ const expectations = [
     pattern: /\.dark \.auth-scene,\s*\n\.dark \.landing-hero\s*\{[^}]*url\(['"]?\/lookout-night\.webp['"]?\)/,
   },
   {
-    name: 'sizes the auth scene to meet the bottom of the viewport',
+    name: 'ties the auth scene height to the actual navbar height token without bottom main padding leak',
     source: globals,
-    pattern: /\.auth-scene\s*\{[^}]*min-height:\s*calc\(100[^}]*margin-bottom:\s*-2rem/s,
+    pattern: /--nav-height:\s*3\.5rem;[\s\S]*\.auth-scene\s*\{[^}]*min-height:\s*calc\(100dvh - var\(--nav-height\) - 1px\)/s,
+  },
+  {
+    name: 'matches the actual navbar height class to the --nav-height token',
+    source: nav,
+    pattern: /flex h-14 justify-between/,
+  },
+  {
+    name: 'keeps root main free of global bottom padding that leaks beneath scenic views',
+    source: layout,
+    absentPattern: /<main[^>]*pb-8/,
   },
   {
     name: 'reserves lookout clearance and compact short-desktop spacing for auth content',

@@ -85,7 +85,7 @@ export default function ForgotPassword() {
         </Link>
       }
     >
-      <form className="space-y-4" onSubmit={handleSubmit}>
+      <form className="space-y-3" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"

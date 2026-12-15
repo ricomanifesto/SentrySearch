@@ -44,6 +44,7 @@ const expectations = [
   { name: 'keeps classification unknowns distinct', source: reportsPage, pattern: /Classification reconciled[\s\S]*Stored classification unmapped[\s\S]*Legacy classification unrecorded/ },
   { name: 'uses queue constraint language for active filters', source: reportsPage, pattern: /queue constraints/ },
   { name: 'does not use generic filter button copy', source: reportsPage, absentPattern: /<FunnelIcon className="h-4 w-4" \/>\s*Filters/ },
+  { name: 'labels the queue filter disclosure specifically as Filter reports with explicit ARIA controls', source: reportsPage, pattern: /aria-expanded=\{showFilters\}[\s\S]*aria-controls="review-queue-filters"[\s\S]*<FunnelIcon[\s\S]*Filter reports/, absentPattern: /Tune queue|>\s*Filters\s*</ },
   { name: 'does not use generic clear filters copy', source: reportsPage, absentPattern: />\s*Clear filters\s*</ },
   { name: 'uses product-specific open-record action copy', source: reportsPage, pattern: /Open record/ },
   { name: 'uses a non-leaky reports error state', source: reportsPage, pattern: /The saved report list is unavailable/ },

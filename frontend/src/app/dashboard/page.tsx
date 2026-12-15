@@ -77,14 +77,14 @@ export default function Dashboard() {
 
   return (
     <AuthGuard>
-      <main data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
+      <div data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
           <header className="max-w-2xl">
-            <p className="text-sm font-medium text-blue-700">Briefing</p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">
+            <p className="text-sm font-medium text-[var(--accent-warm)]">Briefing</p>
+            <h1 className="mt-2 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
               Your intelligence workspace
             </h1>
-            <p className="mt-4 text-lg leading-8 text-zinc-600">
+            <p className="mt-3 text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
               Track generated reports, source coverage, and review readiness before opening
               the next investigation.
             </p>
@@ -92,27 +92,27 @@ export default function Dashboard() {
 
           <section
             data-contract="Action.PrimaryInvestigation.v1"
-            className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap"
+            className="mt-7 flex flex-wrap items-center gap-3"
           >
             <Link
               href="/generate"
-              className="group inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+              className="tactile-press group inline-flex h-11 items-center justify-center gap-2 rounded-md bg-zinc-950 px-5 text-base font-medium text-[var(--surface-0)] transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
             >
               <PlusIcon className="h-5 w-5" aria-hidden="true" />
               Generate intelligence
             </Link>
             <Link
               href="/reports"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-5 text-base font-medium text-zinc-800 transition-colors hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
             >
-              <MagnifyingGlassIcon className="h-5 w-5" aria-hidden="true" />
+              <MagnifyingGlassIcon className="h-4 w-4" aria-hidden="true" />
               Search and filter reports
             </Link>
             <Link
-              href="/reports"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-5 text-base font-medium text-zinc-800 transition-colors hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2"
+              href="/reports?review_state=all"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
             >
-              <DocumentTextIcon className="h-5 w-5" aria-hidden="true" />
+              <DocumentTextIcon className="h-4 w-4" aria-hidden="true" />
               Review saved reports
             </Link>
           </section>
@@ -154,25 +154,25 @@ export default function Dashboard() {
                     {recentReports.reports.map((report) => {
                       const evaluationGate = getEvaluationGatePresentation(report);
                       return (
-                        <li key={report.id} className="flex items-center justify-between gap-3 py-3 first:pt-0">
-                          <div className="min-w-0">
+                        <li key={report.id} className="py-3 first:pt-0">
+                          <div className="flex items-baseline justify-between gap-3">
                             <Link
                               href={`/reports/${report.id}`}
-                              className="block truncate text-sm font-medium text-zinc-950 hover:text-blue-700"
+                              className="block truncate rounded-sm text-sm font-medium text-zinc-950 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
                             >
                               {report.tool_name}
                             </Link>
-                            <p className="text-sm text-zinc-500">{formatRelativeTime(report.created_at)}</p>
+                            <span className="shrink-0 text-sm text-zinc-500 tabular-nums">{formatRelativeTime(report.created_at)}</span>
                           </div>
-                          <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span className={`rounded-md px-2 py-1 text-sm font-medium ${evaluationGate.classes}`}>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${evaluationGate.classes}`}>
                               {evaluationGate.value}
                             </span>
-                            <span className={`rounded-md px-2 py-1 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
+                            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
                               {getReviewStatusLabel(report.review_status)}
                             </span>
                             {report.eligible_for_judgment ? (
-                              <span className={`rounded-md px-2 py-1 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
+                              <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
                                 {getAnalystDispositionLabel(report.analyst_disposition)}
                               </span>
                             ) : null}
@@ -247,7 +247,7 @@ export default function Dashboard() {
             </div>
           )}
         </div>
-      </main>
+      </div>
     </AuthGuard>
   );
 }

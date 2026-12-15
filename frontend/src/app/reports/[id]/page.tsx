@@ -756,7 +756,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   switch (viewState.kind) {
     case 'loading':
       return (
-        <main className="overflow-x-hidden bg-[var(--surface-0)]">
+        <div className="overflow-x-hidden bg-[var(--surface-0)]">
           <div className="mx-auto max-w-5xl px-6 py-12 lg:px-8" role="status" aria-label="Loading report record">
             <div className="animate-pulse space-y-5">
               <div className="h-4 w-40 rounded bg-zinc-200" />
@@ -769,12 +769,12 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
               <div className="h-80 rounded-xl bg-zinc-100" />
             </div>
           </div>
-        </main>
+        </div>
       );
 
     case 'unavailable':
       return (
-        <main className="overflow-x-hidden bg-[var(--surface-0)]">
+        <div className="overflow-x-hidden bg-[var(--surface-0)]">
           <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
             <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center" role="alert">
               <h1 className="text-2xl font-semibold text-red-900">Report record unavailable</h1>
@@ -786,12 +786,12 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
               </button>
             </div>
           </div>
-        </main>
+        </div>
       );
 
     case 'generating':
       return (
-        <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
+        <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
           <div className="mx-auto max-w-3xl px-6 py-16 lg:px-8">
             <Link href="/reports" className="inline-flex items-center gap-1.5 text-sm text-zinc-500 transition-colors hover:text-zinc-800">
               <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
@@ -803,7 +803,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
               elapsedSeconds={elapsedSeconds}
             />
           </div>
-        </main>
+        </div>
       );
 
     case 'failed': {
@@ -814,7 +814,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       );
       return (
         <>
-        <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
+        <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
           <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
             <section
               data-contract="Report.GenerationFailed.v1"
@@ -858,7 +858,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
               </div>
             ) : null}
           </div>
-        </main>
+        </div>
         <DeleteReportDialog
           open={deleteDialog.status !== 'closed'}
           toolName={report.tool_name}
@@ -943,7 +943,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
   return (
     <>
-    <main data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
+    <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
       <div className="mx-auto max-w-5xl px-6 py-12 lg:px-8">
         {isFixtureRecord ? (
           <span data-contract="Report.LocalVisualFixture.v1" className="sr-only">Local report detail visual fixture</span>
@@ -956,8 +956,8 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
         <div className="mt-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="text-sm font-medium text-blue-700">Intelligence record</p>
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-950">{report.tool_name}</h1>
+            <p className="text-sm font-medium text-[var(--accent-warm)]">Intelligence record</p>
+            <h1 className="mt-2 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">{report.tool_name}</h1>
             <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-zinc-500">
               <span>{formatRelativeTime(report.created_at)}</span>
               <span>{formatDate(report.created_at)}</span>
@@ -997,7 +997,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
         {report.status === 'completed' && report.web_sources.length > 0 ? (
           <section
             data-contract="Report.SourceLeadsExport.v1"
-            className="mt-6 rounded-xl border border-zinc-200 bg-white p-4"
+            className="mt-6 rounded-md border border-[var(--border)] bg-[var(--surface-1)] p-4"
           >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
@@ -1204,7 +1204,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           </details>
         )}
       </div>
-    </main>
+    </div>
     <DeleteReportDialog
       open={deleteDialog.status !== 'closed'}
       toolName={report.tool_name}

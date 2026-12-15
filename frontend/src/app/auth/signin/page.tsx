@@ -83,7 +83,7 @@ export default function SignIn() {
       title="Sign in"
       description="Start a report or open a saved one."
       footer={
-        <div className="space-y-2">
+        <div className="space-y-1">
           <p>
             Need an account?{" "}
             <Link href="/auth/signup" className={authLinkClass}>
@@ -98,7 +98,7 @@ export default function SignIn() {
         </div>
       }
     >
-      <form className="space-y-4" onSubmit={handleSubmit}>
+      <form className="space-y-3" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"

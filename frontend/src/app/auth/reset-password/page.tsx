@@ -111,7 +111,7 @@ export default function ResetPassword() {
         </Link>
       }
     >
-      <form className="space-y-4" onSubmit={handleSubmit}>
+      <form className="space-y-3" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -138,7 +138,7 @@ export default function ResetPassword() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <p id="password-policy" className="mt-1.5 text-sm leading-6 text-zinc-600">
+          <p id="password-policy" className="mt-1 text-sm leading-5 text-zinc-700 sm:text-zinc-600">
             {passwordPolicySummary}
           </p>
         </div>

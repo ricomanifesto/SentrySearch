@@ -79,7 +79,7 @@ const reportIncludes = [
 export default function GeneratePage() {
   return (
     <AuthGuard>
-      <Suspense fallback={<main className="min-h-[60vh] bg-[var(--surface-0)]" role="status" aria-label="Loading generation console" />}>
+      <Suspense fallback={<div className="min-h-[60vh] bg-[var(--surface-0)]" role="status" aria-label="Loading generation console" />}>
         <GenerateWorkspace />
       </Suspense>
     </AuthGuard>
@@ -124,17 +124,17 @@ function GenerateWorkspace() {
   const error = presentation.error;
   const errorMessage = error ? getGenerationErrorMessage(error) : null;
   const fieldClass =
-    'mt-2 block h-12 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60';
+    'mt-2 block h-11 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-[var(--field-placeholder)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)] disabled:cursor-not-allowed disabled:opacity-60';
 
   return (
-    <main data-surface="generate-console" className="overflow-x-hidden bg-[var(--surface-0)]">
+    <div data-surface="generate-console" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
           <header className="max-w-2xl">
-            <p className="text-sm font-medium text-blue-700">Generate</p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">
+            <p className="text-sm font-medium text-[var(--accent-warm)]">Generate</p>
+            <h1 className="mt-2 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
               Generate a threat intelligence report
             </h1>
-            <p className="mt-4 text-lg leading-8 text-zinc-600">
+            <p className="mt-3 text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
               Name a malware family, attack tool, or exposed technology. SentrySearch
               researches it and assembles a source-backed report with detection and
               mitigation guidance.
@@ -244,7 +244,7 @@ function GenerateWorkspace() {
               <button
                 type="submit"
                 disabled={!presentation.canSubmit}
-                className="tactile-press mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                className="tactile-press mt-6 inline-flex h-11 w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-5 text-base font-medium text-[var(--surface-0)] transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 sm:w-auto sm:min-w-52"
               >
                 <DocumentMagnifyingGlassIcon className="h-5 w-5" aria-hidden="true" />
                 {presentation.submitLabel}
@@ -291,6 +291,6 @@ function GenerateWorkspace() {
             </aside>
           </div>
         </div>
-    </main>
+    </div>
   );
 }

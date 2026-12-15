@@ -4,13 +4,13 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 export const authFieldClass =
-  "mt-1.5 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+  "mt-1 block h-11 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-[var(--field-placeholder)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-warm)]/40";
 
 export const authLinkClass =
-  "rounded-sm font-medium text-blue-700 underline-offset-4 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+  "rounded-sm font-medium text-blue-700 underline-offset-4 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2";
 
 export const authPrimaryButtonClass =
-  "flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60";
+  "tactile-press inline-flex h-11 w-full items-center justify-center rounded-md bg-zinc-950 px-5 text-base font-medium text-[var(--surface-0)] transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-1)] disabled:pointer-events-none disabled:opacity-60 sm:w-auto sm:min-w-40";
 
 type AuthFrameProps = {
   title: string;
@@ -30,27 +30,27 @@ export function AuthFrame({
       data-surface="auth-entry"
       className="auth-scene overflow-x-hidden text-zinc-950"
     >
-      <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-6 sm:px-6 sm:pt-10 lg:pt-14">
+      <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-3 sm:px-6 sm:pt-8 lg:pt-12">
         <section
           aria-labelledby="auth-panel-title"
-          className="auth-panel rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm sm:p-7"
+          className="auth-panel border-0 bg-transparent p-0 sm:rounded-md sm:border sm:border-[var(--sheet-border)] sm:bg-[var(--sheet-bg)] sm:p-5 sm:backdrop-blur-xs"
         >
           <h1
             id="auth-panel-title"
-            className="text-2xl font-semibold tracking-tight text-zinc-950"
+            className="font-display text-2xl font-medium tracking-tight text-zinc-950"
           >
             {title}
           </h1>
           {description ? (
-            <p className="mt-2 text-sm leading-6 text-zinc-600">{description}</p>
+            <p className="mt-1 text-sm leading-6 text-zinc-700 sm:text-zinc-600">{description}</p>
           ) : null}
 
           {children ? (
-            <div className={description ? "mt-5" : "mt-4"}>{children}</div>
+            <div className={description ? "mt-3.5" : "mt-3"}>{children}</div>
           ) : null}
 
           {footer ? (
-            <div className="mt-5 border-t border-zinc-200 pt-4 text-sm text-zinc-600">
+            <div className="mt-4 border-t border-[var(--border)] pt-3 text-sm text-zinc-700 sm:text-zinc-600">
               {footer}
             </div>
           ) : null}

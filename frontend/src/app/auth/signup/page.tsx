@@ -101,7 +101,7 @@ export default function SignUp() {
       title="Sign up"
       description="Generate and save threat reports."
       footer={
-        <div className="space-y-2">
+        <div className="space-y-1">
           <p>
             Already have an account?{" "}
             <Link href="/auth/signin" className={authLinkClass}>
@@ -116,7 +116,7 @@ export default function SignUp() {
         </div>
       }
     >
-      <form className="space-y-4" onSubmit={handleSubmit}>
+      <form className="space-y-3" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -177,7 +177,7 @@ export default function SignUp() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
-          <p id="password-policy" className="mt-1.5 text-sm leading-6 text-zinc-600">
+          <p id="password-policy" className="mt-1 text-sm leading-5 text-zinc-700 sm:text-zinc-600">
             {passwordPolicySummary}
           </p>
         </div>

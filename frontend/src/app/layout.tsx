@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Inter, Newsreader } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/lib/providers";
 import { Navigation } from "@/components/layout/Navigation";
@@ -8,6 +8,13 @@ const inter = Inter({
   subsets: ["latin"],
   variable: "--font-inter",
   display: "swap",
+});
+
+const newsreader = Newsreader({
+  subsets: ["latin"],
+  variable: "--font-newsreader",
+  display: "swap",
+  axes: ["opsz"],
 });
 
 export const metadata: Metadata = {
@@ -79,7 +86,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} h-full`} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${newsreader.variable} h-full`} suppressHydrationWarning>
       <head>
         <script
           type="application/ld+json"
@@ -88,12 +95,18 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body className="font-sans antialiased h-full bg-[var(--surface-0)]">
+      <body className="font-sans antialiased h-full bg-[var(--surface-0)] text-[var(--text-primary)]">
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <a
+          href="#main-content"
+          className="skip-link sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-md focus:bg-[var(--surface-1)] focus:px-3.5 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--text-primary)] focus:ring-2 focus:ring-[var(--accent-warm)]"
+        >
+          Skip to main content
+        </a>
         <Providers>
-          <div className="min-h-full">
+          <div className="flex min-h-full flex-col">
             <Navigation />
-            <main className="pb-8">
+            <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
               {children}
             </main>
           </div>

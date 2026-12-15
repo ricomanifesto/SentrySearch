@@ -4,7 +4,7 @@
 
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -62,11 +62,17 @@ export function NavigationSessionActions({
   }
   if (!userLabel) {
     return (
-      <div className="flex items-center space-x-2">
-        <Link href="/auth/signin" className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100">
+      <div className="flex items-center gap-2">
+        <Link
+          href="/auth/signin"
+          className="rounded-md px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+        >
           Sign in
         </Link>
-        <Link href="/auth/signup" className="rounded-lg bg-zinc-950 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800">
+        <Link
+          href="/auth/signup"
+          className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-1.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+        >
           Sign up
         </Link>
       </div>
@@ -82,10 +88,10 @@ export function NavigationSessionActions({
       >
         <Cog6ToothIcon className="h-5 w-5" />
       </Link>
-      <div className="flex items-center space-x-3">
-        <div className="flex items-center space-x-2">
-          <UserIcon className="h-5 w-5 text-zinc-400" />
-          <span className="text-sm text-zinc-700">{userLabel}</span>
+      <div className="flex min-w-0 items-center space-x-2">
+        <div className="hidden min-w-0 items-center space-x-1.5 xl:flex">
+          <UserIcon className="h-5 w-5 shrink-0 text-zinc-400" />
+          <span className="max-w-[10rem] truncate text-sm text-zinc-700">{userLabel}</span>
         </div>
         <button
           onClick={onSignOut}
@@ -105,9 +111,55 @@ export function Navigation({
 }: {
   initialMobileMenuOpen?: boolean;
 } = {}) {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(initialMobileMenuOpen);
   const pathname = usePathname();
+  const [menuState, setMenuState] = useState<{ open: boolean; pathname: string | null }>({
+    open: initialMobileMenuOpen,
+    pathname,
+  });
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const { user, loading, signOut } = useAuth();
+
+  const mobileMenuOpen = menuState.open && menuState.pathname === pathname;
+  const setMobileMenuOpen = (open: boolean) => {
+    setMenuState({ open, pathname });
+  };
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+
+    const desktopMedia = window.matchMedia('(min-width: 1024px)');
+
+    const handleMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setMenuState((prev) => (prev.open ? { open: false, pathname: prev.pathname } : prev));
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        desktopMedia.matches
+      ) {
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenuState((prev) => ({ open: false, pathname: prev.pathname }));
+        menuButtonRef.current?.focus();
+      }
+    };
+
+    desktopMedia.addEventListener('change', handleMediaChange);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      desktopMedia.removeEventListener('change', handleMediaChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const isPublicRoute = isPublicEntryRoute(pathname);
   const userLabel = user?.user_metadata?.name || user?.email || null;
@@ -122,14 +174,18 @@ export function Navigation({
       : '/';
 
   return (
-    <nav className="border-b border-zinc-200 bg-white">
+    <nav className="border-b border-[var(--border)] bg-[var(--surface-1)]">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="flex h-16 justify-between">
+        <div className="flex h-14 justify-between gap-4">
           {/* Logo and main navigation */}
-          <div className="flex">
+          <div className="flex min-w-0">
             {/* Logo */}
             <div className="flex flex-shrink-0 items-center">
-              <Link href={homeHref} className="flex items-center space-x-2">
+              <Link
+                href={homeHref}
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center space-x-2 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+              >
                 <Image
                   src="/icon.svg"
                   alt=""
@@ -137,14 +193,14 @@ export function Navigation({
                   height={32}
                   priority
                 />
-                <span className="text-lg font-semibold tracking-tight text-zinc-950">
+                <span className="font-display text-lg font-medium tracking-tight text-zinc-950">
                   SentrySearch
                 </span>
               </Link>
             </div>
 
             {/* Desktop navigation */}
-            <div className="hidden sm:ml-8 sm:flex sm:space-x-6">
+            <div className="hidden lg:ml-6 lg:flex lg:space-x-5">
               {allNavigation.map((item) => {
                 const Icon = item.icon;
                 const isActive = pathname === item.href;
@@ -154,13 +210,13 @@ export function Navigation({
                     key={item.name}
                     href={item.href}
                     className={cn(
-                      'inline-flex items-center space-x-1.5 border-b-2 px-1 pt-1 text-sm font-medium transition-colors',
+                      'inline-flex shrink-0 items-center space-x-1.5 border-b-2 px-1 pt-1 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]',
                       isActive
-                        ? 'border-blue-600 text-zinc-950'
+                        ? 'border-[var(--accent-warm)] text-zinc-950'
                         : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-800'
                     )}
                   >
-                    <Icon className="h-4 w-4" />
+                    <Icon className="h-4 w-4 shrink-0" />
                     <span>{item.name}</span>
                   </Link>
                 );
@@ -168,27 +224,28 @@ export function Navigation({
             </div>
           </div>
 
-          {/* Mobile menu button */}
-          <div className="flex items-center gap-1 sm:hidden">
+          {/* Mobile & tablet menu button */}
+          <div className="flex items-center gap-1 lg:hidden">
             <ThemeToggle />
             <button
+              ref={menuButtonRef}
               type="button"
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-navigation"
-              className="inline-flex items-center justify-center rounded-md p-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             >
-              <span className="sr-only">Open main menu</span>
+              <span className="sr-only">{mobileMenuOpen ? 'Close main menu' : 'Open main menu'}</span>
               {mobileMenuOpen ? (
-                <XMarkIcon className="block h-6 w-6" />
+                <XMarkIcon className="block h-5 w-5" />
               ) : (
-                <Bars3Icon className="block h-6 w-6" />
+                <Bars3Icon className="block h-5 w-5" />
               )}
             </button>
           </div>
 
           {/* Desktop right side */}
-          <div className="hidden sm:flex sm:items-center sm:space-x-4">
+          <div className="hidden shrink-0 lg:flex lg:items-center lg:space-x-2.5">
             <ThemeToggle />
             <NavigationSessionActions
               loading={loading}
@@ -200,10 +257,10 @@ export function Navigation({
         </div>
       </div>
 
-      {/* Mobile menu */}
+      {/* Mobile & tablet menu */}
       {mobileMenuOpen && (
-        <div id="mobile-navigation" className="border-t border-zinc-200 sm:hidden">
-          <div className="space-y-1 pb-3 pt-2">
+        <div id="mobile-navigation" className="border-t border-[var(--border)] bg-[var(--surface-1)] lg:hidden">
+          <div className="space-y-1 px-3 py-2.5">
             {allNavigation.map((item) => {
               const Icon = item.icon;
               const isActive = pathname === item.href;
@@ -213,10 +270,10 @@ export function Navigation({
                   key={item.name}
                   href={item.href}
                   className={cn(
-                    'flex items-center space-x-3 border-l-4 py-2 pl-3 pr-4 text-base font-medium transition-colors',
+                    'flex min-h-11 items-center space-x-3 border-l-2 py-2 pl-3 pr-4 text-base font-medium transition-colors',
                     isActive
-                      ? 'border-blue-600 bg-blue-50 text-blue-700'
-                      : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-700'
+                      ? 'border-[var(--accent-warm)] bg-zinc-100 text-zinc-950'
+                      : 'border-transparent text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-950'
                   )}
                   onClick={() => setMobileMenuOpen(false)}
                 >
@@ -227,10 +284,10 @@ export function Navigation({
             })}
 
             {!showSessionLoading && userLabel && (
-              <div className="mt-2 space-y-1 border-t border-zinc-200 px-3 pt-3">
+              <div className="mt-2 space-y-1 border-t border-[var(--border)] pt-2">
                 <Link
                   href="/settings"
-                  className="flex h-11 items-center gap-3 rounded-lg px-3 text-base font-medium text-zinc-700 hover:bg-zinc-50"
+                  className="flex min-h-11 items-center gap-3 rounded-md px-3 text-base font-medium text-zinc-700 hover:bg-zinc-50"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   <Cog6ToothIcon className="h-5 w-5" aria-hidden="true" />
@@ -238,7 +295,7 @@ export function Navigation({
                 </Link>
                 <button
                   type="button"
-                  className="flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-base font-medium text-zinc-700 hover:bg-zinc-50"
+                  className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-left text-base font-medium text-zinc-700 hover:bg-zinc-50"
                   onClick={() => {
                     setMobileMenuOpen(false);
                     signOut();
@@ -251,17 +308,17 @@ export function Navigation({
             )}
 
             {!showSessionLoading && !userLabel && (
-              <div className="flex flex-col gap-2 px-3 pt-2">
+              <div className="flex items-center gap-2 pt-1">
                 <Link
                   href="/auth/signin"
-                  className="flex h-11 items-center justify-center rounded-lg border border-zinc-300 text-sm font-medium text-zinc-800"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] px-3 text-sm font-medium text-zinc-800 hover:bg-zinc-100"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   Sign in
                 </Link>
                 <Link
                   href="/auth/signup"
-                  className="flex h-11 items-center justify-center rounded-lg bg-zinc-950 text-sm font-medium text-white"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 text-sm font-medium text-zinc-950 hover:bg-zinc-100"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   Sign up
@@ -269,8 +326,8 @@ export function Navigation({
               </div>
             )}
             {showSessionLoading && (
-              <div className="px-3 pt-3" role="status" aria-label="Resolving account session">
-                <div className="h-11 animate-pulse rounded-lg bg-zinc-100" />
+              <div className="pt-2" role="status" aria-label="Resolving account session">
+                <div className="h-11 animate-pulse rounded-md bg-zinc-100" />
               </div>
             )}
           </div>
