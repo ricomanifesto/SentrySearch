@@ -9,15 +9,31 @@ const samplePagePath = resolve(here, '../src/app/sample/page.tsx');
 const robotsPath = resolve(here, '../src/app/robots.ts');
 const sitemapPath = resolve(here, '../src/app/sitemap.ts');
 const socialPreviewPath = resolve(here, '../public/social-preview.png');
-const [layout, samplePage, robots, sitemap, socialPreviewBuffer] = await Promise.all([
+const iconSvgPath = resolve(here, '../src/app/icon.svg');
+const appleIconPath = resolve(here, '../src/app/apple-icon.png');
+const faviconPath = resolve(here, '../src/app/favicon.ico');
+const [
+  layout,
+  samplePage,
+  robots,
+  sitemap,
+  socialPreviewBuffer,
+  iconSvg,
+  appleIconBuffer,
+  faviconBuffer,
+] = await Promise.all([
   readFile(layoutPath, 'utf8'),
   readFile(samplePagePath, 'utf8'),
   readFile(robotsPath, 'utf8'),
   readFile(sitemapPath, 'utf8'),
   readFile(socialPreviewPath),
+  readFile(iconSvgPath, 'utf8'),
+  readFile(appleIconPath),
+  readFile(faviconPath),
 ]);
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ICO_THREE_FRAME_HEADER = Buffer.from([0x00, 0x00, 0x01, 0x00, 0x03, 0x00]);
 
 function paethPredictor(a, b, c) {
   const p = a + b - c;
@@ -195,6 +211,14 @@ try {
   socialPreviewDecodeError = error instanceof Error ? error.message : String(error);
 }
 
+let parsedAppleIcon = null;
+let appleIconDecodeError = null;
+try {
+  parsedAppleIcon = decodePng(appleIconBuffer);
+} catch (error) {
+  appleIconDecodeError = error instanceof Error ? error.message : String(error);
+}
+
 const expectations = [
   {
     name: 'uses the live application URL as metadata base',
@@ -353,6 +377,37 @@ const expectations = [
       return leftBandVariance > 15 && rightBandVariance > 15;
     },
   },
+  {
+    name: 'ships the editorial reticle-lens vector mark in icon.svg with the canonical palette',
+    check: () =>
+      iconSvg.includes('data-mark="editorial-reticle-lens"') &&
+      iconSvg.includes('#11151b') &&
+      iconSvg.includes('#f1eee7') &&
+      iconSvg.includes('#8db7df'),
+  },
+  {
+    name: 'removes legacy red shield palette values from icon.svg',
+    source: iconSvg,
+    absentPattern: /#ef4444|#991b1b/i,
+  },
+  {
+    name: 'ships a valid 180x180 8-bit RGB apple-icon.png',
+    check: () =>
+      appleIconDecodeError === null &&
+      parsedAppleIcon !== null &&
+      parsedAppleIcon.pixels !== null &&
+      parsedAppleIcon.width === 180 &&
+      parsedAppleIcon.height === 180 &&
+      parsedAppleIcon.bitDepth === 8 &&
+      parsedAppleIcon.colorType === 2 &&
+      parsedAppleIcon.interlaceMethod === 0,
+  },
+  {
+    name: 'ships a 3-frame multi-resolution favicon.ico',
+    check: () =>
+      faviconBuffer.length >= ICO_THREE_FRAME_HEADER.length &&
+      faviconBuffer.subarray(0, ICO_THREE_FRAME_HEADER.length).equals(ICO_THREE_FRAME_HEADER),
+  },
 ];
 
 const failures = expectations.filter(({ source, pattern, absentPattern, check }) => {
@@ -371,7 +426,10 @@ if (failures.length > 0) {
     console.error(`- ${failure.name}`);
   }
   if (socialPreviewDecodeError) {
-    console.error(`  (PNG decode error: ${socialPreviewDecodeError})`);
+    console.error(`  (social-preview.png decode error: ${socialPreviewDecodeError})`);
+  }
+  if (appleIconDecodeError) {
+    console.error(`  (apple-icon.png decode error: ${appleIconDecodeError})`);
   }
   process.exit(1);
 }
