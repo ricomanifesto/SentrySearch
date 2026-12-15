@@ -4,7 +4,13 @@ import { useCallback, useEffect, useReducer, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/contexts/AuthContext"
-import { AuthFrame, AuthNotice } from "@/components/auth/AuthFrame"
+import {
+  AuthFrame,
+  AuthNotice,
+  authFieldClass,
+  authLinkClass,
+  authPrimaryButtonClass,
+} from "@/components/auth/AuthFrame"
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget"
 import { meetsPasswordPolicy, passwordPolicySummary } from "@/lib/password-policy"
 import {
@@ -12,9 +18,6 @@ import {
   canSubmitAuthForm,
   createAuthFormState,
 } from "@/lib/auth-form-machine"
-
-const fieldClass =
-  "mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
 
 export default function SignUp() {
   const [name, setName] = useState("")
@@ -56,7 +59,7 @@ export default function SignUp() {
     if (!captchaToken) {
       dispatch({
         type: "VALIDATION_FAILED",
-        error: "Complete the security check before creating your workspace.",
+        error: "Complete the security check before signing up.",
       })
       return
     }
@@ -84,7 +87,7 @@ export default function SignUp() {
     return (
       <AuthNotice
         title="Confirm your email"
-        description="We sent a confirmation link to your inbox. Complete that step to activate report generation, saved intelligence, and source review."
+        description="Open the confirmation link in your inbox to activate your account."
         actionHref="/auth/signin"
         actionLabel="Return to sign in"
       />
@@ -95,22 +98,25 @@ export default function SignUp() {
 
   return (
     <AuthFrame
-      eyebrow="Create account"
-      title="Create your workspace"
-      description="Set up access for report generation, saved intelligence, and source-backed review."
+      title="Sign up"
+      description="Generate and save threat reports."
       footer={
-        <p>
-          Already have access?{" "}
-          <Link
-            href="/auth/signin"
-            className="font-medium text-blue-700 underline-offset-4 hover:underline"
-          >
-            Open your workspace
-          </Link>
-        </p>
+        <div className="space-y-2">
+          <p>
+            Already have an account?{" "}
+            <Link href="/auth/signin" className={authLinkClass}>
+              Sign in
+            </Link>
+          </p>
+          <p>
+            <Link href="/sample" className={authLinkClass}>
+              Read the sample report
+            </Link>
+          </p>
+        </div>
       }
     >
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="space-y-4" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -130,8 +136,8 @@ export default function SignUp() {
             type="text"
             autoComplete="name"
             required
-            className={fieldClass}
-            placeholder="Threat intelligence analyst"
+            className={authFieldClass}
+            placeholder="Your name"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -147,7 +153,7 @@ export default function SignUp() {
             type="email"
             autoComplete="email"
             required
-            className={fieldClass}
+            className={authFieldClass}
             placeholder="you@example.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -165,11 +171,15 @@ export default function SignUp() {
             autoComplete="new-password"
             minLength={12}
             required
-            className={fieldClass}
-            placeholder="12+ characters with upper/lowercase, number, symbol"
+            aria-describedby="password-policy"
+            className={authFieldClass}
+            placeholder="Create a password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
+          <p id="password-policy" className="mt-1.5 text-sm leading-6 text-zinc-600">
+            {passwordPolicySummary}
+          </p>
         </div>
 
         <div>
@@ -186,8 +196,8 @@ export default function SignUp() {
             autoComplete="new-password"
             minLength={12}
             required
-            className={fieldClass}
-            placeholder="Repeat the password"
+            className={authFieldClass}
+            placeholder="Repeat your password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
           />
@@ -202,9 +212,9 @@ export default function SignUp() {
         <button
           type="submit"
           disabled={!canSubmitAuthForm(formState)}
-          className="flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60"
+          className={authPrimaryButtonClass}
         >
-          {isSubmitting ? "Creating workspace…" : "Create workspace"}
+          {isSubmitting ? "Creating account…" : "Create account"}
         </button>
       </form>
     </AuthFrame>

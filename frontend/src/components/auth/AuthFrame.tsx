@@ -3,31 +3,23 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+export const authFieldClass =
+  "mt-1.5 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+
+export const authLinkClass =
+  "rounded-sm font-medium text-blue-700 underline-offset-4 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+
+export const authPrimaryButtonClass =
+  "flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60";
+
 type AuthFrameProps = {
-  eyebrow: string;
   title: string;
-  description: string;
-  children: ReactNode;
-  footer: ReactNode;
+  description?: string;
+  children?: ReactNode;
+  footer?: ReactNode;
 };
 
-const trustSignals = [
-  {
-    label: "Source-first analysis",
-    description: "Generated intelligence stays tied to the evidence that supports it.",
-  },
-  {
-    label: "Saved review queue",
-    description: "Return to prior reports, quality notes, and investigation context.",
-  },
-  {
-    label: "Private workspace",
-    description: "Your account keeps report generation and saved intelligence to you.",
-  },
-];
-
 export function AuthFrame({
-  eyebrow,
   title,
   description,
   children,
@@ -36,58 +28,32 @@ export function AuthFrame({
   return (
     <div
       data-surface="auth-entry"
-      className="min-h-[calc(100vh-4rem)] bg-[var(--surface-0)] px-4 py-10 text-zinc-950 sm:px-6 sm:py-14 lg:px-8"
+      className="auth-scene overflow-x-hidden text-zinc-950"
     >
-      <div className="mx-auto grid w-full max-w-6xl gap-10 lg:min-h-[calc(100vh-8rem)] lg:grid-cols-[minmax(0,1fr)_minmax(380px,440px)] lg:items-center lg:gap-16">
-        <section className="fade-up space-y-8">
-          <div className="max-w-2xl">
-            <p className="text-sm font-medium text-blue-700">
-              SentrySearch
-            </p>
-            <h1 className="mt-3 text-balance text-4xl font-semibold leading-[1.1] tracking-tight text-zinc-950 sm:mt-4 sm:text-5xl">
-              Source-backed threat intelligence
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-7 text-zinc-600">
-              Generate threat reports, inspect the source context behind each
-              finding, and keep saved intelligence organized in one workspace.
-            </p>
-          </div>
-
-          <div data-testid="auth-trust-signals" className="grid gap-3 sm:grid-cols-3">
-            {trustSignals.map((signal) => (
-              <div
-                key={signal.label}
-                className="rounded-xl border border-zinc-200 bg-white p-4"
-              >
-                <h2 className="text-sm font-semibold text-zinc-950">
-                  {signal.label}
-                </h2>
-                <p className="mt-1.5 text-sm leading-6 text-zinc-600">
-                  {signal.description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-
+      <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-6 sm:px-6 sm:pt-10 lg:pt-14">
         <section
           aria-labelledby="auth-panel-title"
-          className="fade-up fade-up-1 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8"
+          className="auth-panel rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm sm:p-7"
         >
-          <p className="text-sm font-medium text-zinc-500">{eyebrow}</p>
-          <h2
+          <h1
             id="auth-panel-title"
-            className="mt-3 text-2xl font-semibold tracking-tight text-zinc-950"
+            className="text-2xl font-semibold tracking-tight text-zinc-950"
           >
             {title}
-          </h2>
-          <p className="mt-3 text-sm leading-6 text-zinc-600">{description}</p>
+          </h1>
+          {description ? (
+            <p className="mt-2 text-sm leading-6 text-zinc-600">{description}</p>
+          ) : null}
 
-          <div className="mt-8">{children}</div>
+          {children ? (
+            <div className={description ? "mt-5" : "mt-4"}>{children}</div>
+          ) : null}
 
-          <div className="mt-6 border-t border-zinc-200 pt-5 text-sm text-zinc-600">
-            {footer}
-          </div>
+          {footer ? (
+            <div className="mt-5 border-t border-zinc-200 pt-4 text-sm text-zinc-600">
+              {footer}
+            </div>
+          ) : null}
         </section>
       </div>
     </div>
@@ -96,10 +62,11 @@ export function AuthFrame({
 
 type AuthNoticeProps = {
   title: string;
-  description: string;
+  description?: string;
   actionHref: string;
   actionLabel: string;
   notice?: string;
+  primaryAction?: boolean;
 };
 
 export function AuthNotice({
@@ -107,25 +74,37 @@ export function AuthNotice({
   description,
   actionHref,
   actionLabel,
-  notice = "Your workspace will open after the email confirmation link is complete.",
+  notice,
+  primaryAction = false,
 }: AuthNoticeProps) {
+  const body = (
+    <div className="space-y-2 text-sm leading-6 text-zinc-600">
+      {description ? <p>{description}</p> : null}
+      {notice ? <p>{notice}</p> : null}
+    </div>
+  );
+
+  if (primaryAction) {
+    return (
+      <AuthFrame title={title}>
+        {body}
+        <Link href={actionHref} className={`${authPrimaryButtonClass} mt-5`}>
+          {actionLabel}
+        </Link>
+      </AuthFrame>
+    );
+  }
+
   return (
     <AuthFrame
-      eyebrow="Account verification"
       title={title}
-      description={description}
       footer={
-        <Link
-          href={actionHref}
-          className="font-medium text-blue-700 underline-offset-4 hover:underline"
-        >
+        <Link href={actionHref} className={authLinkClass}>
           {actionLabel}
         </Link>
       }
     >
-      <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-4 text-sm leading-6 text-blue-900">
-        {notice}
-      </div>
+      {body}
     </AuthFrame>
   );
 }

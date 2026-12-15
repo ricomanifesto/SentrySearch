@@ -4,7 +4,12 @@ import { useCallback, useEffect, useReducer, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/contexts/AuthContext"
-import { AuthFrame } from "@/components/auth/AuthFrame"
+import {
+  AuthFrame,
+  authFieldClass,
+  authLinkClass,
+  authPrimaryButtonClass,
+} from "@/components/auth/AuthFrame"
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget"
 import { getSafeNextPath } from "@/lib/auth-next"
 import {
@@ -12,9 +17,6 @@ import {
   canSubmitAuthForm,
   createAuthFormState,
 } from "@/lib/auth-form-machine"
-
-const fieldClass =
-  "mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
 
 function getSignInDestination() {
   if (typeof window === "undefined") return "/dashboard"
@@ -49,7 +51,7 @@ export default function SignIn() {
     if (!captchaToken) {
       dispatch({
         type: "VALIDATION_FAILED",
-        error: "Complete the security check before opening your workspace.",
+        error: "Complete the security check before signing in.",
       })
       return
     }
@@ -78,22 +80,25 @@ export default function SignIn() {
 
   return (
     <AuthFrame
-      eyebrow="Analyst access"
-      title="Open your workspace"
-      description="Continue reviewing saved reports, source context, and generated threat intelligence from one account."
+      title="Sign in"
+      description="Start a report or open a saved one."
       footer={
-        <p>
-          New to SentrySearch?{" "}
-          <Link
-            href="/auth/signup"
-            className="font-medium text-blue-700 underline-offset-4 hover:underline"
-          >
-            Create a workspace
-          </Link>
-        </p>
+        <div className="space-y-2">
+          <p>
+            Need an account?{" "}
+            <Link href="/auth/signup" className={authLinkClass}>
+              Sign up
+            </Link>
+          </p>
+          <p>
+            <Link href="/sample" className={authLinkClass}>
+              Read the sample report
+            </Link>
+          </p>
+        </div>
       }
     >
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="space-y-4" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -113,7 +118,7 @@ export default function SignIn() {
             type="email"
             autoComplete="email"
             required
-            className={fieldClass}
+            className={authFieldClass}
             placeholder="you@example.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -125,10 +130,7 @@ export default function SignIn() {
             <label htmlFor="password" className="block text-sm font-medium text-zinc-800">
               Password
             </label>
-            <Link
-              href="/auth/forgot-password"
-              className="text-sm font-medium text-blue-700 underline-offset-4 hover:underline"
-            >
+            <Link href="/auth/forgot-password" className={`text-sm ${authLinkClass}`}>
               Forgot password?
             </Link>
           </div>
@@ -138,8 +140,8 @@ export default function SignIn() {
             type="password"
             autoComplete="current-password"
             required
-            className={fieldClass}
-            placeholder="Enter your workspace password"
+            className={authFieldClass}
+            placeholder="Enter your password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
@@ -154,9 +156,9 @@ export default function SignIn() {
         <button
           type="submit"
           disabled={!canSubmitAuthForm(formState)}
-          className="flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60"
+          className={authPrimaryButtonClass}
         >
-          {isSubmitting ? "Opening workspace…" : "Open workspace"}
+          {isSubmitting ? "Signing in…" : "Sign in"}
         </button>
       </form>
     </AuthFrame>

@@ -3,7 +3,13 @@
 import { useReducer, useState } from "react"
 import Link from "next/link"
 import { useAuth } from "@/contexts/AuthContext"
-import { AuthFrame, AuthNotice } from "@/components/auth/AuthFrame"
+import {
+  AuthFrame,
+  AuthNotice,
+  authFieldClass,
+  authLinkClass,
+  authPrimaryButtonClass,
+} from "@/components/auth/AuthFrame"
 import { meetsPasswordPolicy, passwordPolicySummary } from "@/lib/password-policy"
 import {
   authFormReducer,
@@ -11,9 +17,6 @@ import {
   createAuthFormState,
   resolveResetPasswordAccessState,
 } from "@/lib/auth-form-machine"
-
-const fieldClass =
-  "mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
 
 export default function ResetPassword() {
   const [password, setPassword] = useState("")
@@ -62,9 +65,7 @@ export default function ResetPassword() {
   if (accessState === "checking") {
     return (
       <AuthFrame
-        eyebrow="Account recovery"
         title="Checking your recovery link"
-        description="Confirming the secure session before accepting a new password."
         footer={<span>Keep this page open while the link is verified.</span>}
       >
         <div role="status" className="text-sm leading-6 text-zinc-600">
@@ -78,10 +79,11 @@ export default function ResetPassword() {
     return (
       <AuthNotice
         title="Recovery link unavailable"
-        description="This recovery link is invalid or expired. Request a new link and open it in the same browser."
+        description="This link has expired or is invalid."
         actionHref="/auth/forgot-password"
         actionLabel="Request a new link"
-        notice="Request a new recovery link to restart the secure reset flow."
+        notice="Request a new recovery link and open it in this browser."
+        primaryAction
       />
     )
   }
@@ -90,10 +92,10 @@ export default function ResetPassword() {
     return (
       <AuthNotice
         title="Password updated"
-        description="Your new password is active. You can continue into your SentrySearch workspace."
         actionHref="/dashboard"
-        actionLabel="Open your workspace"
+        actionLabel="Continue to dashboard"
         notice="Your password was changed for this account."
+        primaryAction
       />
     )
   }
@@ -102,19 +104,14 @@ export default function ResetPassword() {
 
   return (
     <AuthFrame
-      eyebrow="Account recovery"
       title="Choose a new password"
-      description="Use at least 12 characters with lowercase, uppercase, a number, and a symbol. Your new password will replace the previous one for this account."
       footer={
-        <Link
-          href="/auth/signin"
-          className="font-medium text-blue-700 underline-offset-4 hover:underline"
-        >
+        <Link href="/auth/signin" className={authLinkClass}>
           Return to sign in
         </Link>
       }
     >
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="space-y-4" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -135,11 +132,15 @@ export default function ResetPassword() {
             autoComplete="new-password"
             minLength={12}
             required
-            className={fieldClass}
-            placeholder="12+ characters with upper/lowercase, number, symbol"
+            aria-describedby="password-policy"
+            className={authFieldClass}
+            placeholder="Create a new password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
+          <p id="password-policy" className="mt-1.5 text-sm leading-6 text-zinc-600">
+            {passwordPolicySummary}
+          </p>
         </div>
 
         <div>
@@ -156,8 +157,8 @@ export default function ResetPassword() {
             autoComplete="new-password"
             minLength={12}
             required
-            className={fieldClass}
-            placeholder="Repeat the password"
+            className={authFieldClass}
+            placeholder="Repeat your new password"
             value={confirmPassword}
             onChange={(event) => setConfirmPassword(event.target.value)}
           />
@@ -166,7 +167,7 @@ export default function ResetPassword() {
         <button
           type="submit"
           disabled={!canSubmitAuthForm(formState)}
-          className="flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60"
+          className={authPrimaryButtonClass}
         >
           {isSubmitting ? "Updating password…" : "Update password"}
         </button>

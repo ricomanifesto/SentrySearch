@@ -3,16 +3,19 @@
 import { useCallback, useReducer, useState } from "react"
 import Link from "next/link"
 import { useAuth } from "@/contexts/AuthContext"
-import { AuthFrame, AuthNotice } from "@/components/auth/AuthFrame"
+import {
+  AuthFrame,
+  AuthNotice,
+  authFieldClass,
+  authLinkClass,
+  authPrimaryButtonClass,
+} from "@/components/auth/AuthFrame"
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget"
 import {
   authFormReducer,
   canSubmitAuthForm,
   createAuthFormState,
 } from "@/lib/auth-form-machine"
-
-const fieldClass =
-  "mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("")
@@ -62,10 +65,10 @@ export default function ForgotPassword() {
     return (
       <AuthNotice
         title="Check your email"
-        description="If an account exists for that email, we sent a password recovery link. Open it in this browser to choose a new password."
+        description="If an account exists for that email, we sent a recovery link."
         actionHref="/auth/signin"
         actionLabel="Return to sign in"
-        notice="Use the newest recovery link if you request more than one."
+        notice="Use the newest recovery link and open it in this browser."
       />
     )
   }
@@ -74,19 +77,15 @@ export default function ForgotPassword() {
 
   return (
     <AuthFrame
-      eyebrow="Account recovery"
       title="Reset your password"
-      description="Enter the email you used for SentrySearch. We will send a secure recovery link if an account exists."
+      description="If that email matches an account, we’ll send you a recovery link."
       footer={
-        <Link
-          href="/auth/signin"
-          className="font-medium text-blue-700 underline-offset-4 hover:underline"
-        >
+        <Link href="/auth/signin" className={authLinkClass}>
           Return to sign in
         </Link>
       }
     >
-      <form className="space-y-5" onSubmit={handleSubmit}>
+      <form className="space-y-4" onSubmit={handleSubmit}>
         {formState.status === "failed" && (
           <div
             role="alert"
@@ -106,7 +105,7 @@ export default function ForgotPassword() {
             type="email"
             autoComplete="email"
             required
-            className={fieldClass}
+            className={authFieldClass}
             placeholder="you@example.com"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
@@ -122,7 +121,7 @@ export default function ForgotPassword() {
         <button
           type="submit"
           disabled={!canSubmitAuthForm(formState)}
-          className="flex h-11 w-full items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-60"
+          className={authPrimaryButtonClass}
         >
           {isSubmitting ? "Sending recovery link…" : "Send recovery link"}
         </button>

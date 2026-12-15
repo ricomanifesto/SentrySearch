@@ -37,24 +37,32 @@ const expectations = [
     pattern: /export function AuthFrame/,
   },
   {
-    name: 'frames auth as a threat-intelligence workspace entry',
+    name: 'uses the shared scenic lookout surface without marketing hero copy',
     source: authFrame,
-    pattern: /Source-backed threat intelligence/,
+    pattern: /className="[^"]*\bauth-scene\b[^"]*"/,
+    absentPattern: /Source-backed threat intelligence|Generate threat reports/,
   },
   {
-    name: 'keeps product-specific source review context visible',
-    source: authFrame,
-    pattern: /source context/,
-  },
-  {
-    name: 'uses product-specific sign-in title copy',
+    name: 'offers direct sample report access from sign-in',
     source: signIn,
-    pattern: /Open your workspace/,
+    pattern: /href="\/sample"/,
   },
   {
-    name: 'uses product-specific sign-up title copy',
+    name: 'offers direct sample report access from sign-up',
     source: signUp,
-    pattern: /Create your workspace/,
+    pattern: /href="\/sample"/,
+  },
+  {
+    name: 'uses direct sign-in heading and action copy',
+    source: signIn,
+    pattern: /title="Sign in"[\s\S]*"Sign in"/,
+    absentPattern: /Open your workspace|Open workspace|Analyst access/,
+  },
+  {
+    name: 'uses direct sign-up heading and action copy',
+    source: signUp,
+    pattern: /title="Sign up"[\s\S]*"Create account"/,
+    absentPattern: /Create your workspace|Create workspace/,
   },
   {
     name: 'uses product-specific success copy',
@@ -212,9 +220,9 @@ const expectations = [
     absentPattern: /bg-gray-50/,
   },
   {
-    name: 'uses stable tokenized panel framing',
+    name: 'uses compact tokenized panel framing',
     source: authFrame,
-    pattern: /rounded-2xl border border-zinc-200 bg-white p-6/,
+    pattern: /rounded-2xl border border-zinc-200 bg-white p-5[\s\S]*sm:p-7/,
   },
   {
     name: 'declares the auth entry surface contract',
@@ -222,29 +230,86 @@ const expectations = [
     pattern: /data-surface="auth-entry"/,
   },
   {
-    name: 'uses a stable trust-signal hook for responsive visual QA',
+    name: 'omits the promotional trust-signal card grid and ornamental eyebrow',
     source: authFrame,
-    pattern: /data-testid="auth-trust-signals"/,
+    absentPattern: /auth-trust-signals|trustSignals|Source-first analysis|Saved review queue|Private workspace|\beyebrow\b/,
   },
   {
-    name: 'keeps mobile auth hero type below desktop scale',
+    name: 'renders the task heading as a compact h1 without hero display scale',
     source: authFrame,
-    pattern: /text-4xl[\s\S]*sm:text-5xl/,
+    pattern: /<h1[\s\S]*id="auth-panel-title"[\s\S]*text-2xl/,
+    absentPattern: /text-4xl|text-5xl/,
   },
   {
-    name: 'uses a compact mobile auth layout before expanding on desktop',
+    name: 'uses a single compact centered panel with responsive spacing',
     source: authFrame,
-    pattern: /gap-10[\s\S]*lg:gap-16/,
+    pattern: /max-w-md[\s\S]*px-4 pt-6[\s\S]*sm:pt-10/,
+    absentPattern: /lg:grid-cols-|max-w-6xl/,
   },
   {
-    name: 'surfaces the auth form earlier on mobile',
-    source: authFrame,
-    pattern: /lg:min-h-\[calc\(100vh-8rem\)\]/,
+    name: 'shares the daylight lookout scene with auth screens',
+    source: globals,
+    pattern: /\.auth-scene,\s*\n\.landing-hero\s*\{[^}]*url\(['"]?\/lookout-day\.webp['"]?\)/,
+  },
+  {
+    name: 'shares the dark lookout scene with auth screens',
+    source: globals,
+    pattern: /\.dark \.auth-scene,\s*\n\.dark \.landing-hero\s*\{[^}]*url\(['"]?\/lookout-night\.webp['"]?\)/,
+  },
+  {
+    name: 'sizes the auth scene to meet the bottom of the viewport',
+    source: globals,
+    pattern: /\.auth-scene\s*\{[^}]*min-height:\s*calc\(100[^}]*margin-bottom:\s*-2rem/s,
+  },
+  {
+    name: 'reserves lookout clearance and compact short-desktop spacing for auth content',
+    source: globals,
+    pattern: /\.auth-scene-content\s*\{[^}]*padding-bottom:/s,
+  },
+  {
+    name: 'tightens desktop block spacing on shorter viewports',
+    source: globals,
+    pattern: /@media \(width >= 64rem\) and \(height <= 800px\)/,
+  },
+  {
+    name: 'centers the 300px security widget without clipping on narrow phones',
+    source: globals,
+    pattern: /\.auth-panel \[aria-label=['"]Security check['"]\]\s*\{[^}]*300px[^}]*50% - 150px/s,
   },
   {
     name: 'keeps light auth surfaces out of global dark-mode inversion',
     source: globals,
     absentPattern: /prefers-color-scheme:\s*dark/,
+  },
+  {
+    name: 'defines shared auth field styling at least 16px on phones',
+    source: authFrame,
+    pattern: /export const authFieldClass =[\s\S]*\btext-base\b/,
+  },
+  {
+    name: 'binds shared authFieldClass on sign-in inputs',
+    source: signIn,
+    pattern: /className=\{authFieldClass\}/,
+  },
+  {
+    name: 'binds shared authFieldClass on sign-up inputs',
+    source: signUp,
+    pattern: /className=\{authFieldClass\}/,
+  },
+  {
+    name: 'binds shared authFieldClass on forgot-password inputs',
+    source: forgotPassword,
+    pattern: /className=\{authFieldClass\}/,
+  },
+  {
+    name: 'binds shared authFieldClass on reset-password inputs',
+    source: resetPassword,
+    pattern: /className=\{authFieldClass\}/,
+  },
+  {
+    name: 'keeps recovery screens free of sample-report links',
+    source: `${forgotPassword}\n${resetPassword}`,
+    absentPattern: /href="\/sample"/,
   },
 ];
 

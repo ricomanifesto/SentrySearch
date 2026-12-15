@@ -7,7 +7,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
-import { AuthFrame } from '@/components/auth/AuthFrame';
+import { AuthFrame, authLinkClass } from '@/components/auth/AuthFrame';
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -28,16 +28,16 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
   if (loading) {
     return (
       <div
-        className="min-h-[calc(100vh-4rem)] bg-[var(--surface-0)] px-4 py-10 text-zinc-950 sm:px-6 lg:px-8"
+        className="auth-scene overflow-x-hidden text-zinc-950"
         role="status"
         aria-label="Checking workspace access"
       >
-        <div className="mx-auto flex min-h-[calc(100vh-9rem)] max-w-3xl items-center justify-center">
-          <div className="w-full rounded-xl border border-zinc-200 bg-white px-6 py-8 text-center shadow-sm sm:px-10">
-            <div className="mx-auto mb-5 h-10 w-10 animate-spin rounded-full border-2 border-zinc-300 border-t-blue-600" />
-            <h1 className="text-2xl font-semibold text-zinc-950">Checking workspace access</h1>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-zinc-600">
-              Verifying whether this browser can open saved intelligence and report review surfaces.
+        <div className="auth-scene-content mx-auto w-full max-w-md px-4 pt-6 sm:px-6 sm:pt-10 lg:pt-14">
+          <div className="auth-panel rounded-2xl border border-zinc-200 bg-white p-5 text-center shadow-sm sm:p-7">
+            <div className="mx-auto mb-4 h-9 w-9 animate-spin rounded-full border-2 border-zinc-300 border-t-blue-600" />
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-950">Checking workspace access</h1>
+            <p className="mt-2 text-sm leading-6 text-zinc-600">
+              Verifying your session.
             </p>
           </div>
         </div>
@@ -48,9 +48,8 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
   if (requireAuth && !user) {
     return (
       <AuthFrame
-        eyebrow="Workspace boundary"
         title="Sign in to review saved intelligence"
-        description="Report details, saved searches, and generation history stay behind your SentrySearch account."
+        description="Your saved reports and generation history require an active session."
         footer={
           <button
             type="button"
@@ -58,16 +57,12 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
               const nextPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
               router.replace(`/auth/signin?next=${encodeURIComponent(nextPath)}`);
             }}
-            className="font-medium text-blue-700 underline-offset-4 hover:underline"
+            className={authLinkClass}
           >
-            Continue to analyst access
+            Continue to sign in
           </button>
         }
-      >
-        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-4 text-sm leading-6 text-blue-900">
-          Your account session is required before this workspace can show report records or saved intelligence.
-        </div>
-      </AuthFrame>
+      />
     );
   }
 

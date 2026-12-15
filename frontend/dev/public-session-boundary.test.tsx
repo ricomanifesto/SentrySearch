@@ -11,6 +11,11 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 
 import Landing from '../src/app/page';
 import SampleReport from '../src/app/sample/page';
+import SignIn from '../src/app/auth/signin/page';
+import SignUp from '../src/app/auth/signup/page';
+import ForgotPassword from '../src/app/auth/forgot-password/page';
+import ResetPassword from '../src/app/auth/reset-password/page';
+import { passwordPolicySummary } from '../src/lib/password-policy';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
 import {
@@ -461,4 +466,191 @@ test('public /sample collapses inspection guidance into one native details/summa
   assert.doesNotMatch(inspectionDetails, />\s*0[123]\s*</);
 
   assert.match(sampleHtml, /<ol\b[^>]*>[\s\S]*?Investigate process injection[\s\S]*?<\/ol>/);
+});
+
+function renderAuthScreen(
+  element: React.ReactElement,
+  authOverrides: Partial<AuthContextType> = {},
+) {
+  return renderToStaticMarkup(
+    <AppRouterContext.Provider
+      value={{
+        back() {},
+        forward() {},
+        refresh() {},
+        push() {},
+        replace() {},
+        prefetch() {},
+        bfcacheId: 'test',
+      }}
+    >
+      <AuthContext.Provider value={makeAuthValue({ loading: false, user: null, ...authOverrides })}>
+        {element}
+      </AuthContext.Provider>
+    </AppRouterContext.Provider>,
+  );
+}
+
+function extractHeadings(html: string, level: 1 | 2): string[] {
+  return Array.from(
+    html.matchAll(new RegExp(`<h${level}\\b[^>]*>([\\s\\S]*?)<\\/h${level}>`, 'g')),
+    (match) => stripTags(match[1]),
+  );
+}
+
+function assertSingleTaskHeading(html: string, expectedTitle: string) {
+  assert.deepEqual(
+    extractHeadings(html, 1),
+    [expectedTitle],
+    `Expected a single task <h1> "${expectedTitle}"`,
+  );
+}
+
+function assertNoAuthPromotion(html: string) {
+  assert.doesNotMatch(
+    html,
+    /data-testid="auth-trust-signals"|Source-backed threat intelligence|Source-first analysis|Saved review queue|Private workspace|Analyst access|Account recovery|Account verification|Open your workspace|Create your workspace/,
+    'Expected account screens to omit promotional chrome and ornamental eyebrows',
+  );
+}
+
+function assertSubmitButtonLabel(html: string, expectedLabel: string) {
+  const submitMatch = html.match(/<button\b[^>]*type="submit"[^>]*>([\s\S]*?)<\/button>/);
+  assert.ok(submitMatch, 'Expected a submit button inside the form');
+  assert.equal(stripTags(submitMatch[1]), expectedLabel);
+}
+
+function assertLinkedPasswordPolicy(html: string) {
+  const passwordInputMatch = html.match(/<input\b[^>]*\bid="password"[^>]*>/);
+  assert.ok(passwordInputMatch, 'Expected #password input to render');
+  const passwordInput = passwordInputMatch[0];
+  assert.match(passwordInput, /\bautocomplete="new-password"/i);
+
+  const describedByMatch = passwordInput.match(/\baria-describedby="([^"]+)"/);
+  assert.ok(describedByMatch, 'Expected #password input to associate password policy via aria-describedby');
+
+  const describedElements = describedByMatch[1]
+    .trim()
+    .split(/\s+/)
+    .map((id) => {
+      const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return html.match(new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid="${escapedId}"[^>]*>([\\s\\S]*?)<\\/\\1>`, 'i'));
+    })
+    .filter((match): match is RegExpMatchArray => Boolean(match));
+
+  assert.ok(describedElements.length >= 1, 'Expected aria-describedby to resolve to a rendered element');
+  const policyElement = describedElements[0][0];
+  assert.doesNotMatch(policyElement, /\b(?:hidden|sr-only)\b/, 'Expected password policy text to stay visibly rendered');
+  assert.ok(
+    stripTags(policyElement).includes(passwordPolicySummary),
+    'Expected aria-describedby target to render passwordPolicySummary',
+  );
+
+  const occurrences = html.split(passwordPolicySummary).length - 1;
+  assert.equal(occurrences, 1, 'Expected passwordPolicySummary to appear once without duplication');
+  assert.doesNotMatch(
+    html,
+    /12\+\s*characters|Use at least 12 characters with lowercase, uppercase/i,
+    'Expected no duplicate password policy wording in placeholders or intro copy',
+  );
+}
+
+test('sign-in renders a single task heading, form controls, recovery links, and a post-form /sample link without promotion', () => {
+  const html = renderAuthScreen(<SignIn />);
+
+  assert.match(html, /data-surface="auth-entry"/);
+  assertSingleTaskHeading(html, 'Sign in');
+  assertNoAuthPromotion(html);
+
+  assert.match(html, /<label\b[^>]*for="email"[^>]*>Email<\/label>/);
+  assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
+  assert.match(html, /<label\b[^>]*for="password"[^>]*>Password<\/label>/);
+  assert.match(html, /<input\b[^>]*\bid="password"[^>]*\btype="password"[^>]*\bautocomplete="current-password"[^>]*\brequired(?:\s|=|>|\/)/i);
+  assertSubmitButtonLabel(html, 'Sign in');
+
+  const forgotLinks = findAnchorTagsByHref(html, '/auth/forgot-password');
+  assert.equal(forgotLinks.length, 1, 'Expected one password recovery link on sign-in');
+  assert.equal(stripTags(forgotLinks[0]), 'Forgot password?');
+
+  assert.equal(findAnchorTagsByHref(html, '/auth/signup').length, 1, 'Expected one sign-up link on sign-in');
+
+  const sampleLinks = findAnchorTagsByHref(html, '/sample');
+  assert.equal(sampleLinks.length, 1, 'Expected one low-key /sample link on sign-in');
+  const formCloseIndex = html.indexOf('</form>');
+  const sampleLinkIndex = html.indexOf('href="/sample"');
+  assert.ok(formCloseIndex !== -1 && sampleLinkIndex > formCloseIndex, 'Expected /sample link after the sign-in form fields');
+});
+
+test('sign-up renders a single task heading, persistently linked visible password policy, and post-form /sample link without promotion', () => {
+  const html = renderAuthScreen(<SignUp />);
+
+  assert.match(html, /data-surface="auth-entry"/);
+  assertSingleTaskHeading(html, 'Sign up');
+  assertNoAuthPromotion(html);
+
+  assert.match(html, /<input\b[^>]*\bid="name"[^>]*\btype="text"[^>]*\brequired(?:\s|=|>|\/)/);
+  assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
+  assert.match(html, /<input\b[^>]*\bid="confirmPassword"[^>]*\btype="password"[^>]*\brequired(?:\s|=|>|\/)/);
+  assertLinkedPasswordPolicy(html);
+  assertSubmitButtonLabel(html, 'Create account');
+
+  assert.equal(findAnchorTagsByHref(html, '/auth/signin').length, 1, 'Expected one sign-in link on sign-up');
+
+  const sampleLinks = findAnchorTagsByHref(html, '/sample');
+  assert.equal(sampleLinks.length, 1, 'Expected one low-key /sample link on sign-up');
+  const formCloseIndex = html.indexOf('</form>');
+  const sampleLinkIndex = html.indexOf('href="/sample"');
+  assert.ok(formCloseIndex !== -1 && sampleLinkIndex > formCloseIndex, 'Expected /sample link after the sign-up form fields');
+});
+
+test('forgot-password renders a direct recovery task without promotional chrome or /sample links', () => {
+  const html = renderAuthScreen(<ForgotPassword />);
+
+  assert.match(html, /data-surface="auth-entry"/);
+  assertSingleTaskHeading(html, 'Reset your password');
+  assertNoAuthPromotion(html);
+
+  assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
+  assertSubmitButtonLabel(html, 'Send recovery link');
+  assert.equal(findAnchorTagsByHref(html, '/auth/signin').length, 1, 'Expected return-to-sign-in link on forgot-password');
+  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on forgot-password');
+});
+
+test('ready reset-password renders a direct recovery heading and persistently linked visible password policy without marketing', () => {
+  const recoveryUser = {
+    id: 'recovery-user',
+    email: 'analyst@example.com',
+  } as unknown as User;
+  const html = renderAuthScreen(<ResetPassword />, { loading: false, user: recoveryUser });
+
+  assert.match(html, /data-surface="auth-entry"/);
+  assertSingleTaskHeading(html, 'Choose a new password');
+  assertNoAuthPromotion(html);
+
+  assertLinkedPasswordPolicy(html);
+  assert.match(html, /<input\b[^>]*\bid="confirmPassword"[^>]*\btype="password"[^>]*\brequired(?:\s|=|>|\/)/);
+  assertSubmitButtonLabel(html, 'Update password');
+  assert.equal(findAnchorTagsByHref(html, '/auth/signin').length, 1, 'Expected return-to-sign-in link on ready reset');
+  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on ready reset');
+});
+
+test('unavailable reset-password notice renders a direct unavailable state with link to request a new recovery link and no marketing', () => {
+  const html = renderAuthScreen(<ResetPassword />, { loading: false, user: null });
+
+  assert.match(html, /data-surface="auth-entry"/);
+  assertSingleTaskHeading(html, 'Recovery link unavailable');
+  assertNoAuthPromotion(html);
+
+  assert.doesNotMatch(html, /<form\b/, 'Expected unavailable recovery state not to render a password form');
+  assert.match(html, /This link has expired or is invalid\./);
+  assert.match(html, /Request a new recovery link and open it in this browser\./);
+  assert.doesNotMatch(
+    html,
+    /restart the secure reset flow|This recovery link is invalid or expired|bg-blue-50/,
+    'Expected concise non-repetitive unavailable recovery guidance without redundant notice framing',
+  );
+  const retryLinks = findAnchorTagsByHref(html, '/auth/forgot-password');
+  assert.equal(retryLinks.length, 1, 'Expected one link to request a new recovery link');
+  assert.equal(stripTags(retryLinks[0]), 'Request a new link');
+  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on unavailable recovery notice');
 });

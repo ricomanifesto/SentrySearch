@@ -157,6 +157,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+.auth-scene,
 .landing-hero {
   --sky: #e3eff5;
   --landscape: url('/lookout-day.webp');
@@ -166,12 +167,15 @@ body {
   isolation: isolate;
 }
 
+.dark .auth-scene,
 .dark .landing-hero {
   --sky: #040c19;
   --landscape: url('/lookout-night.webp');
 }
 
 /* The first row holds the intro alone on phones and both columns on desktop. */
+.auth-scene::before,
+.auth-scene::after,
 .landing-hero::before,
 .landing-hero::after {
   content: '';
@@ -180,16 +184,67 @@ body {
   pointer-events: none;
 }
 
+.auth-scene::before,
 .landing-hero::before {
   background-color: var(--sky);
 }
 
+.auth-scene::after,
 .landing-hero::after {
   /* Keep the lookout at the right edge and blend the paper into taller skies. */
   align-self: end;
   height: min(100%, max(20rem, 100vw * 4 / 11));
   background: var(--landscape) right bottom / max(100%, 55rem) auto no-repeat;
   mask-image: linear-gradient(transparent, black 24%);
+}
+
+.auth-scene {
+  min-height: calc(100vh - 4rem - 1px);
+  min-height: calc(100dvh - 4rem - 1px);
+  margin-bottom: -2rem;
+}
+
+.auth-scene-content {
+  grid-area: 1 / 1;
+  align-self: start;
+  padding-bottom: max(11rem, 24vw);
+}
+
+.auth-panel [aria-label='Security check'] {
+  width: max(100%, 300px);
+  margin-inline: min(0px, calc(50% - 150px));
+}
+
+@media (width <= 375px) {
+  .auth-scene-content {
+    padding-inline: 0.75rem;
+  }
+
+  .auth-panel {
+    padding-inline: 1rem;
+  }
+}
+
+@media (width < 360px) {
+  .auth-scene-content {
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (width >= 64rem) {
+  .auth-scene-content {
+    padding-bottom: max(12rem, 12vw);
+  }
+}
+
+@media (width >= 64rem) and (height <= 800px) {
+  .auth-scene-content {
+    padding-block: clamp(1rem, 3.5vh, 1.5rem);
+  }
+
+  .auth-panel {
+    padding-block: 1.5rem;
+  }
 }
 
 @media (width < 64rem) {
