@@ -9,8 +9,10 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
+from src.domain.versioning import SOURCE_LEADS_SCHEMA_VERSION
+
 SCHEMA_NAME = "sentrysearch.source_leads"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = SOURCE_LEADS_SCHEMA_VERSION
 
 EPISTEMIC_NOTICE = (
     "Claims-free discovery package: contains canonical source URLs and deterministic "

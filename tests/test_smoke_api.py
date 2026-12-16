@@ -64,12 +64,19 @@ def test_production_origin_preflights(origin, status):
     )
 
 
-def test_smoke_api_exercises_local_auth_boundary_without_live_services(capsys):
+def test_smoke_api_exercises_local_auth_boundary_without_live_services(monkeypatch, capsys):
+    for env_var in (
+        "SENTRYSEARCH_SOURCE_REVISION",
+        "RAILWAY_GIT_COMMIT_SHA",
+        "VERCEL_GIT_COMMIT_SHA",
+        "GITHUB_SHA",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
     assert asyncio.run(run_checks()) == 0
     summary = capsys.readouterr().out.splitlines()
     assert summary[:4] == [
         "SentrySearch API smoke checks passed",
-        "  root: SentrySearch API 1.0.0",
+        "  root: SentrySearch API unknown",
         "  health: degraded / disconnected",
         "  readiness: HTTP 503",
     ]

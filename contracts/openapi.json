@@ -1633,7 +1633,7 @@
   "info": {
     "description": "Threat Intelligence Platform API",
     "title": "SentrySearch API",
-    "version": "1.0.0"
+    "version": "unknown"
   },
   "openapi": "3.1.0",
   "paths": {

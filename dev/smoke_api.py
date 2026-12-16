@@ -50,6 +50,7 @@ async def run_checks() -> int:
         assert_status(root_response, {200}, "root endpoint")
         root_payload = root_response.json()
         assert root_payload["status"] == "operational"
+        assert root_payload["source_revision"] == root_payload["version"]
 
         openapi_response = await client.get("/api/docs")
         assert_status(openapi_response, {200}, "API docs")

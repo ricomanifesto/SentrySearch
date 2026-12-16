@@ -4,6 +4,7 @@ import type {
   EvidenceAdmissibilityStatus,
 } from './api-contracts';
 import { getRemediationHintForCheck } from './source-leads';
+import { EVALUATION_SCHEMA_VERSION } from './schema-versions';
 
 export type ReviewAttentionSummary = {
   headline: string;
@@ -232,7 +233,7 @@ export function getReviewAttentionSummary(
   } = failedCriterionChecks(assessment);
   const blockingFailures = Number(assessment.blocking_failures ?? summary.blocking_failures ?? countedBlocking ?? 0);
   const advisoryFailures = Number(assessment.advisory_failures ?? summary.advisory_failures ?? countedAdvisory ?? 0);
-  const isV2Assessment = assessment.evaluation_schema_version === 2
+  const isV2Assessment = assessment.evaluation_schema_version === EVALUATION_SCHEMA_VERSION
     || blockingFailures > 0
     || advisoryFailures > 0
     || failedChecks.length > 0;

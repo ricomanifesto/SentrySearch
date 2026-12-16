@@ -266,6 +266,12 @@ def test_projected_trace_file_matches_the_stateful_exporter(monkeypatch, tmp_pat
     new = _projected_trace(tmp_path / "new", failed=failed)
 
     assert new == old
+    assert new["schema_version"] == 1
+    assert new["claim_attribution_schema_version"] == 5
+    assert new["evidence_admissibility_schema_version"] == 1
+    assert "source_revision" in new
+    assert "pipeline_version" not in new
+    assert "knowledge_base_version" not in new
 
 
 def test_each_run_owns_its_call_log_on_a_shared_client():

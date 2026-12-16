@@ -6,6 +6,13 @@ import type { ExportConfig, ReportDetail } from '../src/lib/api-contracts';
 import { buildReportExport } from '../src/lib/report-export';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import {
+  CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+  EVALUATION_SCHEMA_VERSION,
+  EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+  GENERATION_FAILURE_SCHEMA_VERSION,
+  SOURCE_LEADS_SCHEMA_VERSION as CANONICAL_SOURCE_LEADS_SCHEMA_VERSION,
+} from '../src/lib/schema-versions';
+import {
   buildClientSourceLeadsPackage,
   FALLBACK_REMEDIATION_HINT,
   getRemediationHintForCheck,
@@ -411,4 +418,13 @@ test('getReportSourceLeads calls the dedicated claims-free backend endpoint', as
   assert.deepEqual(requests, [{ method: 'get', url: '/api/reports/rep-leads-99/source-leads' }]);
   assert.equal(leads.schema, SOURCE_LEADS_SCHEMA_NAME);
   assert.equal(leads.report_id, 'rep-leads-99');
+});
+
+test('schema-versions module pins integer envelope versions and legacy JSONB wire strings', () => {
+  assert.equal(GENERATION_FAILURE_SCHEMA_VERSION, 1);
+  assert.equal(EVALUATION_SCHEMA_VERSION, 2);
+  assert.equal(CANONICAL_SOURCE_LEADS_SCHEMA_VERSION, 1);
+  assert.equal(SOURCE_LEADS_SCHEMA_VERSION, CANONICAL_SOURCE_LEADS_SCHEMA_VERSION);
+  assert.equal(EVIDENCE_ADMISSIBILITY_WIRE_VERSION, '1');
+  assert.equal(CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION, '5');
 });

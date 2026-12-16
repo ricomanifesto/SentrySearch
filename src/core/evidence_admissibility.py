@@ -34,8 +34,9 @@ from src.core.profile_tables import (
 )
 from src.core.promotion_content import has_promotion_marker
 from src.domain.reports import EvidenceAdmissibilityStatus
+from src.domain.versioning import EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT
 
-EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION = "1"
+EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION = str(EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT)
 
 
 class SourcePurpose(StrEnum):

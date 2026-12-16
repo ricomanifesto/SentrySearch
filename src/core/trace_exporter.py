@@ -17,6 +17,12 @@ from typing import Dict, Any, List, Optional
 import logging
 
 from src.core.generation_run import GenerationRun, StageSpan
+from src.domain.versioning import (
+    CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT,
+    EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
+    TRACE_SCHEMA_VERSION,
+    resolve_source_revision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +179,10 @@ def new_trace(trace_id: str, tool_name: str, timestamp: datetime) -> Dict[str, A
         "timestamp": timestamp.isoformat(),
         "tool_name": tool_name,
         "start_time": timestamp,
-        "pipeline_version": "1.0.0",
-        "knowledge_base_version": "2024-06",
+        "schema_version": TRACE_SCHEMA_VERSION,
+        "source_revision": resolve_source_revision(),
+        "claim_attribution_schema_version": CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT,
+        "evidence_admissibility_schema_version": EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
         # Processing stages
         "stages": {
             "initialization": {"start_time": timestamp},

@@ -33,6 +33,10 @@ from src.domain.reports import (
     EvidenceAdmissibilityStatus,
     GenerationErrorCode,
 )
+from src.domain.versioning import (
+    CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT,
+    EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +48,7 @@ class SourceLedgerError(ValueError):
     retryable = False
 
 
-CLAIM_ATTRIBUTION_SCHEMA_VERSION = "5"
+CLAIM_ATTRIBUTION_SCHEMA_VERSION = str(CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT)
 CLAIM_ATTRIBUTION_GENERATION_SHAPE = "embedded_evidence_items"
 SUPPORTED_CLAIM_ATTRIBUTION_VERSIONS = frozenset({"2", "3", "4", CLAIM_ATTRIBUTION_SCHEMA_VERSION})
 HIGH_RISK_CLAIM_CLASSES = frozenset(
@@ -405,7 +409,7 @@ def derive_embedded_attribution(
 
     if findings:
         assessment = {
-            "schemaVersion": "1",
+            "schemaVersion": str(EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT),
             "status": EvidenceAdmissibilityStatus.UNASSESSED.value,
             "sourceObservations": [],
             "indicatorObservations": [],

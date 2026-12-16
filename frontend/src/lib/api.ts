@@ -27,6 +27,7 @@ import type {
   SearchFilters,
 } from './api-contracts';
 import { buildReportExport } from './report-export';
+import { EVALUATION_SCHEMA_VERSION } from './schema-versions';
 
 export type * from './api-contracts';
 
@@ -50,7 +51,8 @@ function normalizeReportDetail(report: ReportDetail): ReportDetail {
       : report.quality_score != null
         ? 'legacy_likert'
         : 'unrecorded');
-  const hasCompletedEvaluation = derivedVerdict !== 'unrecorded' || report.evaluation_schema_version === 2;
+  const hasCompletedEvaluation =
+    derivedVerdict !== 'unrecorded' || report.evaluation_schema_version === EVALUATION_SCHEMA_VERSION;
   return {
     ...report,
     evaluation_verdict: derivedVerdict,

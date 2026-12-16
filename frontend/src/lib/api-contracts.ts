@@ -1,5 +1,7 @@
 /** Stable wire contracts shared by the SentrySearch frontend. */
 
+import type { GENERATION_FAILURE_SCHEMA_VERSION } from './schema-versions';
+
 export type ReportStatus = 'generating' | 'completed' | 'failed';
 export type EvaluationStatus = 'unrecorded' | 'pending' | 'completed' | 'failed';
 export type EvaluationVerdict = 'pass' | 'needs_enhancement' | 'fail' | 'legacy_likert' | 'unrecorded';
@@ -197,7 +199,7 @@ export interface AnalystDispositionEvent {
 }
 
 export interface GenerationFailureObservation {
-  schema_version: 1;
+  schema_version: typeof GENERATION_FAILURE_SCHEMA_VERSION;
   error_code: GenerationErrorCode;
   retryable: boolean;
   stage: GenerationStage | null;

@@ -71,6 +71,7 @@ from src.execution.config import ExecutionMode, execution_mode_from_environment
 from src.domain.execution import GenerationLease, GenerationLeaseLost
 from src.domain.report_access import ReportAccessScope
 from src.domain.report_admission import ReportAdmissionLimitError
+from src.domain.versioning import resolve_source_revision
 from src.domain.reports import (
     AnalystDisposition,
     EvaluationStatus,
@@ -233,7 +234,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="SentrySearch API",
     description="Threat Intelligence Platform API",
-    version="1.0.0",
+    version=resolve_source_revision(),
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     lifespan=lifespan,
@@ -459,7 +460,13 @@ def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
 @app.get("/")
 async def root():
     """Health check endpoint"""
-    return {"message": "SentrySearch API", "status": "operational", "version": "1.0.0"}
+    revision = resolve_source_revision()
+    return {
+        "message": "SentrySearch API",
+        "status": "operational",
+        "version": revision,
+        "source_revision": revision,
+    }
 
 
 def _probe_readiness_sync() -> tuple[bool, bool | None]:

@@ -778,10 +778,15 @@ def test_generation_run_stage_transitions_auto_close_open_spans_and_guard_termin
     assert trace["stages"]["web_search"]["ended_at"] is not None
     assert trace["stages"]["profile_synthesis"]["ended_at"] is not None
 
-    # project_trace() also receives closed web_search stage
+    # project_trace() also receives closed web_search stage and schema provenance
     exported = project_trace(run)
     assert "end_time" in exported["stages"]["web_search"]
     assert "duration_ms" in exported["stages"]["web_search"]
+    assert exported["schema_version"] == 1
+    assert exported["claim_attribution_schema_version"] == 5
+    assert exported["evidence_admissibility_schema_version"] == 1
+    assert "pipeline_version" not in exported
+    assert "knowledge_base_version" not in exported
 
 
 def test_generation_run_complete_closes_open_stage_and_rejects_post_terminal():

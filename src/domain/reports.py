@@ -7,6 +7,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Iterable, Mapping
 
+from src.domain.versioning import EVALUATION_SCHEMA_VERSION
+
 
 class ReportStatus(StrEnum):
     """Lifecycle states persisted for a report."""
@@ -447,7 +449,7 @@ def has_completed_v2_evaluation(quality_assessment: Mapping[str, Any] | None) ->
     if not isinstance(quality_assessment, Mapping):
         return False
     version = quality_assessment.get("evaluation_schema_version")
-    if isinstance(version, bool) or version != 2:
+    if isinstance(version, bool) or version != EVALUATION_SCHEMA_VERSION:
         return False
     return quality_assessment.get("verdict") in V2_COMPLETED_VERDICTS
 
@@ -552,7 +554,7 @@ def extract_evaluation_summary_metrics(
 
         return {
             "evaluation_verdict": verdict,
-            "evaluation_schema_version": 2,
+            "evaluation_schema_version": EVALUATION_SCHEMA_VERSION,
             "checks_passed": _metric("checks_passed"),
             "checks_total": _metric("checks_total"),
             "blocking_failures": _metric("blocking_failures"),

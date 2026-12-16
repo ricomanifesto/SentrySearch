@@ -4,9 +4,10 @@ import type {
   SourceLeadEntry,
   SourceLeadsResponse,
 } from './api-contracts';
+import { SOURCE_LEADS_SCHEMA_VERSION } from './schema-versions';
 
 export const SOURCE_LEADS_SCHEMA_NAME = 'sentrysearch.source_leads';
-export const SOURCE_LEADS_SCHEMA_VERSION = 1;
+export { SOURCE_LEADS_SCHEMA_VERSION };
 
 export const SOURCE_LEADS_EPISTEMIC_NOTICE =
   'Claims-free discovery package: contains canonical source URLs and deterministic gate-remediation guidance only. Unverified model narrative and extracted claims are intentionally omitted.';

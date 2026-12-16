@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from src.domain.reports import GenerationErrorCode, GenerationStage
+from src.domain.versioning import GENERATION_FAILURE_SCHEMA_VERSION
 
 
 class EvidenceUnavailableError(RuntimeError):
@@ -95,7 +96,7 @@ def build_generation_failure(
         normalized_stage = None
     attempts = route.get("attempts") if isinstance(route, Mapping) else None
     failure = {
-        "schema_version": 1,
+        "schema_version": GENERATION_FAILURE_SCHEMA_VERSION,
         "error_code": code.value,
         "retryable": bool(getattr(error, "retryable", False)),
         "stage": normalized_stage.value if normalized_stage is not None else None,

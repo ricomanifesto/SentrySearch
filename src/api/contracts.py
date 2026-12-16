@@ -25,6 +25,7 @@ from src.domain.reports import (
     ReportStatus,
     ReviewStatus,
 )
+from src.domain.versioning import SOURCE_LEADS_SCHEMA_VERSION
 
 ReportSortKey = Literal[
     "created_at", "quality_score", "evaluation_verdict", "tool_name", "processing_time_ms"
@@ -255,7 +256,7 @@ class SourceLeadsResponse(BaseModel):
         alias="schema",
         serialization_alias="schema",
     )
-    schema_version: int = 1
+    schema_version: int = SOURCE_LEADS_SCHEMA_VERSION
     report_id: str
     target: str
     created_at: str

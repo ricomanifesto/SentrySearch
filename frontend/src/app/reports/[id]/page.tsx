@@ -18,6 +18,11 @@ import { api, type GenerationStage, type ReportDetail, type StoredAnalystDisposi
 import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } from '@/lib/utils';
 import { portableCitations } from '@/lib/portable-markdown';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
+import {
+  EVALUATION_SCHEMA_VERSION,
+  EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+  GENERATION_FAILURE_SCHEMA_VERSION,
+} from '@/lib/schema-versions';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReportSectionLinks, splitReportContent, type ReportContentParts, type ReportSectionLink } from '@/lib/report-content';
 import { getReviewAttentionSummary } from '@/lib/review-attention';
@@ -98,7 +103,7 @@ const localReviewAttentionFixture: ReportDetail = {
   id: LOCAL_REVIEW_ATTENTION_FIXTURE_ID,
   classification_status: 'reconciled',
   evaluation_verdict: 'needs_enhancement',
-  evaluation_schema_version: 2,
+  evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
   checks_passed: 24,
   checks_total: 28,
   blocking_failures: 0,
@@ -135,7 +140,7 @@ const localReviewAttentionFixture: ReportDetail = {
     },
   ],
   quality_assessment: {
-    evaluation_schema_version: 2,
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
     verdict: 'needs_enhancement',
     overall_score: null,
     checks_passed: 24,
@@ -204,7 +209,7 @@ const localFailedGenerationFixture: ReportDetail = {
   generation_error_code: 'provider_unavailable',
   generation_retryable: true,
   generation_failure: {
-    schema_version: 1,
+    schema_version: GENERATION_FAILURE_SCHEMA_VERSION,
     error_code: 'provider_unavailable',
     retryable: true,
     stage: 'validating',
@@ -246,7 +251,7 @@ const localEvidenceSafetyFixture: ReportDetail = {
   threat_type: 'remote_access_trojan',
   content_preview: 'A local regression fixture for documentation-only infrastructure and training-source exclusion.',
   evaluation_verdict: 'fail',
-  evaluation_schema_version: 2,
+  evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
   checks_passed: 22,
   checks_total: 28,
   blocking_failures: 2,
@@ -260,7 +265,7 @@ const localEvidenceSafetyFixture: ReportDetail = {
   claim_attribution_status: 'attributed',
   claim_attribution_version: '4',
   evidence_admissibility_status: 'blocked',
-  evidence_admissibility_version: '1',
+  evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
   current_disposition: null,
   disposition_history: [
     {
@@ -285,7 +290,7 @@ const localEvidenceSafetyFixture: ReportDetail = {
   ].join('\n'),
   web_sources: [],
   evidence_admissibility: {
-    schema_version: '1',
+    schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
     status: 'blocked',
     source_observations: [
       {
@@ -343,7 +348,7 @@ const localEvidenceSafetyFixture: ReportDetail = {
   ],
   search_tags: ['noodle-rat', 'adversarial-fixture', 'evidence-safety'],
   quality_assessment: {
-    evaluation_schema_version: 2,
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
     verdict: 'fail',
     overall_score: null,
     checks_passed: 22,
@@ -426,7 +431,7 @@ const localEvidenceSafetyFixture: ReportDetail = {
         },
       ],
     },
-    evidenceAdmissibility: { schemaVersion: '1', status: 'blocked' },
+    evidenceAdmissibility: { schemaVersion: EVIDENCE_ADMISSIBILITY_WIRE_VERSION, status: 'blocked' },
   },
 };
 
@@ -456,14 +461,14 @@ const localEvidenceCoverageFixture: ReportDetail = {
   claim_attribution_status: 'unattributed',
   claim_attribution_version: '4',
   evidence_admissibility_status: 'unassessed',
-  evidence_admissibility_version: '1',
+  evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
   quality_score: null,
   quality_assessment: null,
   markdown_content: undefined,
   web_sources: [],
   claim_attributions: [],
   evidence_admissibility: {
-    schema_version: '1',
+    schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
     status: 'unassessed',
     source_observations: [],
     indicator_observations: [],
@@ -474,13 +479,13 @@ const localEvidenceCoverageFixture: ReportDetail = {
     summary: { safetyFindings: 0, coverageFindings: 2 },
   },
   generation_failure: {
-    schema_version: 1,
+    schema_version: GENERATION_FAILURE_SCHEMA_VERSION,
     error_code: 'evidence_incomplete',
     retryable: true,
     stage: 'validating',
     route_attempts: [],
     evidence_admissibility: {
-      schema_version: '1',
+      schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
       status: 'unassessed',
       source_observations: [],
       indicator_observations: [],
