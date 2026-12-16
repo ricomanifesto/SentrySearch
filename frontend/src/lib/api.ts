@@ -28,6 +28,7 @@ import type {
 } from './api-contracts';
 import { buildReportExport } from './report-export';
 import { ExportHandoffEligibilityError } from './export-readiness';
+import { LocalReportCache, localReportCache } from './local-report-cache';
 import { EVALUATION_SCHEMA_VERSION } from './schema-versions';
 
 export type * from './api-contracts';
@@ -107,9 +108,49 @@ export function mapDashboardAnalyticsToActivities(
   return { events, scanLimited: analytics.recent_activity_scan_limited === true };
 }
 
-type SentrySearchAPIOptions = {
+function getHttpErrorStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const response = (error as { response?: { status?: unknown } }).response;
+  if (typeof response?.status === 'number') {
+    return response.status;
+  }
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : null;
+}
+
+function isOfflineTransportError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const candidate = error as {
+    response?: unknown;
+    status?: unknown;
+    code?: unknown;
+    name?: unknown;
+    isAxiosError?: unknown;
+  };
+  if (candidate.response !== undefined && candidate.response !== null) {
+    return false;
+  }
+  if (typeof candidate.status === 'number') {
+    return false;
+  }
+  if (
+    candidate.code === 'ERR_CANCELED'
+    || candidate.name === 'CanceledError'
+    || candidate.name === 'AbortError'
+  ) {
+    return false;
+  }
+  return error instanceof Error || candidate.isAxiosError === true;
+}
+
+export type SentrySearchAPIOptions = {
   supabaseFactory?: () => ReturnType<typeof createClient>;
   adapter?: AxiosAdapter;
+  replica?: LocalReportCache;
 };
 
 export class SentrySearchAPI {
@@ -117,9 +158,12 @@ export class SentrySearchAPI {
   private supabaseClient: ReturnType<typeof createClient> | null = null;
   private supabaseFactory: () => ReturnType<typeof createClient>;
   private inflightSessionPromise: Promise<string | null> | null = null;
+  private replica: LocalReportCache;
+  private activeUserId: string | null = null;
 
   constructor(options: SentrySearchAPIOptions = {}) {
     this.supabaseFactory = options.supabaseFactory ?? createClient;
+    this.replica = options.replica ?? localReportCache;
     this.client = axios.create({
       baseURL: API_BASE_URL,
       timeout: 30000, // 30 second timeout
@@ -200,6 +244,24 @@ export class SentrySearchAPI {
     return this.inflightSessionPromise;
   }
 
+  setActiveUserId(userId: string | null): void {
+    const normalized = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
+    this.activeUserId = normalized;
+  }
+
+  getActiveUserId(): string | null {
+    return this.activeUserId;
+  }
+
+  private async reconcilePaginatedSummaries(
+    data: PaginatedResponse<Report>,
+  ): Promise<PaginatedResponse<Report>> {
+    if (this.activeUserId && Array.isArray(data?.reports)) {
+      await this.replica.reconcileWithSummaries(this.activeUserId, data.reports);
+    }
+    return data;
+  }
+
   // Health Check
   async healthCheck(): Promise<{ status: string; database: string }> {
     const response = await this.client.get('/api/health');
@@ -229,12 +291,31 @@ export class SentrySearchAPI {
     if (filters?.sort_order) params.append('sort_order', filters.sort_order);
 
     const response = await this.client.get(`/api/reports?${params.toString()}`);
-    return response.data;
+    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>);
   }
 
   async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
-    const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
-    return normalizeReportDetail(response.data as ReportDetail);
+    try {
+      const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
+      const detail = normalizeReportDetail(response.data as ReportDetail);
+      if (this.activeUserId) {
+        await this.replica.put(this.activeUserId, detail, includeContent);
+      }
+      return detail;
+    } catch (error) {
+      if (this.activeUserId) {
+        const status = getHttpErrorStatus(error);
+        if (status === 403 || status === 404) {
+          await this.replica.evict(this.activeUserId, reportId);
+        } else if (isOfflineTransportError(error)) {
+          const cached = await this.replica.get(this.activeUserId, reportId, { includeContent });
+          if (cached) {
+            return cached;
+          }
+        }
+      }
+      throw error;
+    }
   }
 
   async getReportSourceLeads(reportId: string): Promise<SourceLeadsResponse> {
@@ -251,7 +332,18 @@ export class SentrySearchAPI {
       include_content: includeContent,
     });
     const reports = Array.isArray(response.data?.reports) ? response.data.reports : [];
-    return reports.map(normalizeReportDetail);
+    const normalized = reports.map(normalizeReportDetail);
+    if (this.activeUserId) {
+      if (normalized.length > 0) {
+        await this.replica.putMany(this.activeUserId, normalized, includeContent);
+      }
+      const returnedIds = new Set(normalized.map((report) => report.id));
+      const omittedIds = reportIds.filter((id) => !returnedIds.has(id));
+      if (omittedIds.length > 0) {
+        await this.replica.evictMany(this.activeUserId, omittedIds);
+      }
+    }
+    return normalized;
   }
 
   async createReport(request: ReportCreateRequest): Promise<{ report_id: string; status: string; message: string }> {
@@ -263,11 +355,17 @@ export class SentrySearchAPI {
 
   async deleteReport(reportId: string): Promise<{ message: string }> {
     const response = await this.client.delete(`/api/reports/${reportId}`);
+    if (this.activeUserId) {
+      await this.replica.evict(this.activeUserId, reportId);
+    }
     return response.data;
   }
 
   async retryReportEvaluation(reportId: string): Promise<{ report_id: string; evaluation_status: string; message: string }> {
     const response = await this.client.post(`/api/reports/${reportId}/evaluation`);
+    if (this.activeUserId) {
+      await this.replica.evict(this.activeUserId, reportId);
+    }
     return response.data;
   }
 
@@ -280,6 +378,9 @@ export class SentrySearchAPI {
       disposition,
       note: note?.trim() || null,
     });
+    if (this.activeUserId) {
+      await this.replica.evict(this.activeUserId, reportId);
+    }
     return response.data;
   }
 
@@ -297,7 +398,7 @@ export class SentrySearchAPI {
     if (sort?.sort_order) params.append('sort_order', sort.sort_order);
 
     const response = await this.client.post(`/api/search?${params.toString()}`, filters);
-    return response.data;
+    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>);
   }
 
   async getSearchFilters(): Promise<SearchFilterOptions> {
@@ -384,17 +485,35 @@ export class SentrySearchAPI {
         page += 1;
       }
       const needsDetails = config.include_content || config.include_tags || config.include_sources || config.include_metadata;
-      reports = needsDetails
-        ? await readExportReports(summaries.map((report) => report.id))
-        : summaries.map((report) => ({
-            ...report,
-            web_sources: [],
-            search_tags: [],
-            claim_attributions: [],
-            disposition_history: [],
-          }));
-      if (reports.some((report) => !report.eligible_for_handoff)) {
-        throw new ExportHandoffEligibilityError(1);
+      if (needsDetails) {
+        if (this.activeUserId) {
+          const { hits, misses } = await this.replica.resolveMatchingSummaries(
+            this.activeUserId,
+            summaries,
+            { includeContent: config.include_content },
+          );
+          const fetched = misses.length > 0
+            ? await readExportReports(misses.map((report) => report.id))
+            : [];
+          const fetchedById = new Map(fetched.map((report) => [report.id, report]));
+          reports = summaries
+            .map((summary) => hits.get(summary.id) ?? fetchedById.get(summary.id))
+            .filter((report): report is ReportDetail => report !== undefined);
+        } else {
+          reports = await readExportReports(summaries.map((report) => report.id));
+        }
+      } else {
+        reports = summaries.map((report) => ({
+          ...report,
+          web_sources: [],
+          search_tags: [],
+          claim_attributions: [],
+          disposition_history: [],
+        }));
+      }
+      const blockedCount = reports.filter((report) => !report.eligible_for_handoff).length;
+      if (blockedCount > 0) {
+        throw new ExportHandoffEligibilityError(blockedCount);
       }
     }
 

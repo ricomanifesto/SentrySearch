@@ -2,6 +2,8 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { User } from '@supabase/supabase-js'
+import { api, type SentrySearchAPI } from '@/lib/api'
+import { localReportCache, type LocalReportCache } from '@/lib/local-report-cache'
 import { createClient, hasSupabaseConfig } from '@/lib/supabase'
 
 export type AuthContextType = {
@@ -94,10 +96,68 @@ export function subscribeToAuthSession(
   }
 }
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export type AuthSessionLifecycleOptions = {
+  apiClient?: Pick<SentrySearchAPI, 'setActiveUserId'>
+  replica?: Pick<LocalReportCache, 'clearAll'>
+  queryClient?: { clear: () => void }
+  onPurge?: () => void | Promise<void>
+}
+
+export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOptions = {}) {
+  const apiClient = options.apiClient ?? api
+  const replica = options.replica ?? localReportCache
+  let previousUserId: string | null = null
+
+  const purgeSessionCaches = async (): Promise<void> => {
+    previousUserId = null
+    apiClient.setActiveUserId(null)
+    options.queryClient?.clear()
+    await options.onPurge?.()
+    await replica.clearAll()
+  }
+
+  const handleUserChange = async (nextUserId: string | null): Promise<boolean> => {
+    const normalizedNext =
+      typeof nextUserId === 'string' && nextUserId.trim().length > 0
+        ? nextUserId.trim()
+        : null
+    const switchedOrSignedOut = previousUserId !== null && previousUserId !== normalizedNext
+    previousUserId = normalizedNext
+
+    if (switchedOrSignedOut) {
+      options.queryClient?.clear()
+      await options.onPurge?.()
+      const clearPromise = replica.clearAll()
+      apiClient.setActiveUserId(normalizedNext)
+      await clearPromise
+      return true
+    }
+
+    apiClient.setActiveUserId(normalizedNext)
+    return false
+  }
+
+  return {
+    handleUserChange,
+    purgeSessionCaches,
+  }
+}
+
+export function AuthProvider({
+  children,
+  onSessionPurge,
+}: {
+  children: React.ReactNode
+  onSessionPurge?: () => void | Promise<void>
+}) {
   const [user, setUser] = useState<User | null>(null)
   const [supabase] = useState(() => (hasSupabaseConfig() ? createClient() : null))
   const [loading, setLoading] = useState(() => supabase !== null)
+  const [sessionLifecycle] = useState(() =>
+    createAuthSessionLifecycleSync({
+      onPurge: onSessionPurge,
+    })
+  )
 
   useEffect(() => {
     if (!supabase) {
@@ -105,12 +165,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const { unsubscribe } = subscribeToAuthSession(supabase, {
-      onUserChange: setUser,
+      onUserChange: (nextUser) => {
+        setUser(nextUser)
+        void sessionLifecycle.handleUserChange(nextUser?.id ?? null)
+      },
       onLoadingChange: setLoading,
     })
 
     return unsubscribe
-  }, [supabase])
+  }, [supabase, sessionLifecycle])
 
   const signUp = useCallback(async (
     email: string,
@@ -160,6 +223,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [supabase])
 
   const signOut = useCallback(async () => {
+    await sessionLifecycle.purgeSessionCaches()
+
     if (!supabase) {
       return { error: new Error('Authentication is not configured') }
     }
@@ -170,7 +235,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { error: error as Error }
     }
-  }, [supabase])
+  }, [supabase, sessionLifecycle])
 
   const requestPasswordReset = useCallback(async (email: string, captchaToken: string) => {
     if (!supabase) {

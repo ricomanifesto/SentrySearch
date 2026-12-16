@@ -58,8 +58,12 @@ interface ProvidersProps {
 }
 
 export function Providers({ children }: ProvidersProps) {
+  const handleSessionPurge = React.useCallback(() => {
+    queryClient.clear();
+  }, []);
+
   return (
-    <AuthProvider>
+    <AuthProvider onSessionPurge={handleSessionPurge}>
       <QueryClientProvider client={queryClient}>
         {children}
       </QueryClientProvider>

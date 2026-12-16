@@ -6,6 +6,12 @@
  */
 
 import { ExportHandoffEligibilityError } from './export-readiness';
+import {
+  readIndexedDbStore,
+  resolveIndexedDbFactory,
+  writeIndexedDbStore,
+  type IndexedDbStoreConfig,
+} from './indexeddb-store';
 import type {
   AnalystDispositionEvent,
   EvaluationVerdict,
@@ -30,7 +36,12 @@ import {
 
 export const SANDBOX_DB_NAME = 'sentrysearch_local_sandbox_v1';
 export const SANDBOX_STORE_NAME = 'dispositions';
-const SANDBOX_DB_VERSION = 1;
+const SANDBOX_STORE_CONFIG: IndexedDbStoreConfig = {
+  dbName: SANDBOX_DB_NAME,
+  storeName: SANDBOX_STORE_NAME,
+  version: 1,
+  keyPath: 'report_id',
+};
 
 export type SandboxStorageMode = 'indexeddb' | 'memory';
 
@@ -984,80 +995,27 @@ export function exportSandboxPackage(
   return buildReportExport(eligible, config);
 }
 
-function resolveIdbFactory(explicit?: IDBFactory | null): IDBFactory | null {
-  if (explicit !== undefined) {
-    return explicit;
-  }
-  if (typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && globalThis.indexedDB) {
-    return globalThis.indexedDB;
-  }
-  return null;
-}
-
-function openSandboxDatabase(factory: IDBFactory): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    try {
-      const request = factory.open(SANDBOX_DB_NAME, SANDBOX_DB_VERSION);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(SANDBOX_STORE_NAME)) {
-          db.createObjectStore(SANDBOX_STORE_NAME, { keyPath: 'report_id' });
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
-    } catch (error) {
-      reject(error);
-    }
-  });
-}
-
 async function readIndexedDbOverlays(factory: IDBFactory): Promise<SandboxDispositionOverlay[]> {
-  const db = await openSandboxDatabase(factory);
-  try {
-    return await new Promise<SandboxDispositionOverlay[]>((resolve, reject) => {
-      const tx = db.transaction(SANDBOX_STORE_NAME, 'readonly');
-      const store = tx.objectStore(SANDBOX_STORE_NAME);
-      const request = store.getAll();
-      request.onsuccess = () => resolve((request.result as SandboxDispositionOverlay[]) ?? []);
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB read failed'));
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function runSandboxWriteTransaction(
-  factory: IDBFactory,
-  operationLabel: string,
-  mutateStore: (store: IDBObjectStore) => void,
-): Promise<void> {
-  const db = await openSandboxDatabase(factory);
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(SANDBOX_STORE_NAME, 'readwrite');
-      mutateStore(tx.objectStore(SANDBOX_STORE_NAME));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB ${operationLabel} failed`));
-      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB ${operationLabel} aborted`));
-    });
-  } finally {
-    db.close();
-  }
+  const result = await readIndexedDbStore<SandboxDispositionOverlay[]>(
+    factory,
+    SANDBOX_STORE_CONFIG,
+    'read',
+    (store) => store.getAll(),
+  );
+  return result ?? [];
 }
 
 async function writeIndexedDbOverlay(
   factory: IDBFactory,
   overlay: SandboxDispositionOverlay,
 ): Promise<void> {
-  await runSandboxWriteTransaction(factory, 'write', (store) => {
+  await writeIndexedDbStore(factory, SANDBOX_STORE_CONFIG, 'write', (store) => {
     store.put(overlay);
   });
 }
 
 async function clearIndexedDbOverlays(factory: IDBFactory): Promise<void> {
-  await runSandboxWriteTransaction(factory, 'clear', (store) => {
+  await writeIndexedDbStore(factory, SANDBOX_STORE_CONFIG, 'clear', (store) => {
     store.clear();
   });
 }
@@ -1111,7 +1069,7 @@ function hydrateReports(overlays: Iterable<SandboxDispositionOverlay>): ReportDe
 export async function loadSandboxReports(
   idbFactory?: IDBFactory | null,
 ): Promise<{ reports: ReportDetail[]; storageMode: SandboxStorageMode }> {
-  const factory = resolveIdbFactory(idbFactory);
+  const factory = resolveIndexedDbFactory(idbFactory);
   if (factory) {
     try {
       const overlays = await readIndexedDbOverlays(factory);
@@ -1149,7 +1107,7 @@ export async function recordSandboxDisposition(
   };
 
   let storageMode: SandboxStorageMode = 'memory';
-  const factory = resolveIdbFactory(options.idbFactory);
+  const factory = resolveIndexedDbFactory(options.idbFactory);
   if (factory) {
     try {
       await writeIndexedDbOverlay(factory, overlay);
@@ -1195,7 +1153,7 @@ export async function resetSandboxDispositions(
   idbFactory?: IDBFactory | null,
 ): Promise<{ reports: ReportDetail[]; storageMode: SandboxStorageMode }> {
   memoryOverlays.clear();
-  const factory = resolveIdbFactory(idbFactory);
+  const factory = resolveIndexedDbFactory(idbFactory);
   if (factory) {
     try {
       await clearIndexedDbOverlays(factory);
