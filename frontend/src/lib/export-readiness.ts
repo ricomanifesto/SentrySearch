@@ -2,6 +2,7 @@ export type ExportPackagePhase =
   | 'checking_scope'
   | 'scope_unavailable'
   | 'empty_scope'
+  | 'no_content_layers'
   | 'ready'
   | 'preparing_package'
   | 'eligibility_blocked'
@@ -27,6 +28,7 @@ export type ExportScopeInput = {
   matchingCount: number;
   selectedCount: number;
   maxReports?: number;
+  hasSelectedContentLayers?: boolean;
   preparing?: boolean;
   blockedCount?: number | null;
   exportFailed?: boolean;
@@ -85,6 +87,7 @@ export function getExportScopeState({
   matchingCount,
   selectedCount,
   maxReports,
+  hasSelectedContentLayers = true,
   preparing = false,
   blockedCount = null,
   exportFailed = false,
@@ -181,6 +184,22 @@ export function getExportScopeState({
       canPrepare: false,
       isBusy: false,
       errorBanner: eligibilityBanner,
+    };
+  }
+
+  if (!hasSelectedContentLayers) {
+    return {
+      phase: 'no_content_layers',
+      recordCount,
+      packageScope: scope,
+      queueStatus: scope,
+      queueDescription,
+      readinessStatus: 'Not ready',
+      readinessDescription: 'Include at least one package content layer before preparing a handoff package.',
+      actionLabel: 'Select package contents',
+      canPrepare: false,
+      isBusy: false,
+      errorBanner: null,
     };
   }
 

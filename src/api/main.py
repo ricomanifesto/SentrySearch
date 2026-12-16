@@ -82,6 +82,7 @@ from src.domain.reports import (
     GenerationStage,
     ReportStatus,
     ReviewStatus,
+    next_monotonic_generation_stage as next_monotonic_generation_stage,
 )
 
 from src.api import report_jobs
@@ -132,46 +133,6 @@ from src.api.analytics import (
 logger = logging.getLogger(__name__)
 _DEFAULT_REPORT_SERVICE = report_service
 _DEFAULT_DB_MANAGER = db_manager
-
-
-ACTIVE_GENERATION_STAGES: tuple[GenerationStage, ...] = (
-    GenerationStage.QUEUED,
-    GenerationStage.RESEARCHING,
-    GenerationStage.SYNTHESIZING,
-    GenerationStage.VALIDATING,
-    GenerationStage.FINALIZING,
-)
-GENERATION_STAGE_RANK: dict[GenerationStage, int] = {
-    stage: rank for rank, stage in enumerate(ACTIVE_GENERATION_STAGES)
-}
-TERMINAL_GENERATION_STAGES: frozenset[GenerationStage] = frozenset(
-    {GenerationStage.COMPLETED, GenerationStage.FAILED}
-)
-
-
-def next_monotonic_generation_stage(
-    current_stage: GenerationStage | None,
-    candidate_stage: GenerationStage,
-) -> GenerationStage | None:
-    """Return ``candidate_stage`` only for a strictly forward non-terminal advance.
-
-    Terminal stages (``completed``, ``failed``) and backward or duplicate active
-    stages return ``None`` so progress callbacks never regress or finalize rows.
-    """
-
-    if candidate_stage in TERMINAL_GENERATION_STAGES:
-        return None
-    candidate_rank = GENERATION_STAGE_RANK.get(candidate_stage)
-    if candidate_rank is None:
-        return None
-    if current_stage is None:
-        return candidate_stage
-    if current_stage in TERMINAL_GENERATION_STAGES:
-        return None
-    current_rank = GENERATION_STAGE_RANK.get(current_stage)
-    if current_rank is not None and candidate_rank <= current_rank:
-        return None
-    return candidate_stage
 
 
 class MonotonicStageProgressRecorder:

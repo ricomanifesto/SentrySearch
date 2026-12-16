@@ -9,6 +9,7 @@ import {
   authFormReducer,
   canSubmitAuthForm,
   createAuthFormState,
+  DEFAULT_CAPTCHA_LOAD_ERROR,
   resolveResetPasswordAccessState,
 } from '../src/lib/auth-form-machine';
 import {
@@ -145,6 +146,35 @@ test('auth form machine preserves captcha token on client-side validation failur
   state = authFormReducer(state, { type: 'CAPTCHA_CHANGED', token: null });
   assert.equal(state.status, 'idle');
   assert.equal(state.captchaToken, null);
+});
+
+test('auth form machine surfaces Turnstile script and widget load failures via CAPTCHA_ERROR', () => {
+  let state = createAuthFormState({ requiresCaptcha: true });
+  state = authFormReducer(state, { type: 'CAPTCHA_CHANGED', token: 'tok-1' });
+  assert.equal(state.status, 'ready');
+
+  const errored = authFormReducer(state, { type: 'CAPTCHA_ERROR' });
+  assert.equal(errored.status, 'failed');
+  assert.equal(errored.captchaToken, null);
+  assert.equal(errored.error, DEFAULT_CAPTCHA_LOAD_ERROR);
+  assert.equal(canSubmitAuthForm(errored), false);
+
+  const customErrored = authFormReducer(createAuthFormState({ requiresCaptcha: true }), {
+    type: 'CAPTCHA_ERROR',
+    error: 'Turnstile blocked by network policy.',
+  });
+  assert.equal(customErrored.status, 'failed');
+  assert.equal(customErrored.error, 'Turnstile blocked by network policy.');
+
+  // Ignored when captcha is not required or when submitting/succeeded
+  const noCaptcha = createAuthFormState({ requiresCaptcha: false });
+  assert.strictEqual(authFormReducer(noCaptcha, { type: 'CAPTCHA_ERROR' }), noCaptcha);
+
+  const submitting = authFormReducer(state, { type: 'SUBMIT_START' });
+  assert.strictEqual(authFormReducer(submitting, { type: 'CAPTCHA_ERROR' }), submitting);
+
+  const succeeded = authFormReducer(submitting, { type: 'SUBMIT_SUCCEEDED' });
+  assert.strictEqual(authFormReducer(succeeded, { type: 'CAPTCHA_ERROR' }), succeeded);
 });
 
 test('reset-password access state resolver distinguishes checking, unavailable, and ready', () => {
@@ -314,6 +344,49 @@ test('analyst judgment machine enforces eligibility, acceptance admissibility, a
     conflictCount: 3,
   });
   assert.equal(revisionGate.status, 'ready');
+
+  // Matching currentDisposition with empty note yields explicit unchanged gate
+  const unchangedGate = deriveJudgmentSubmissionGate(revisionForm, {
+    eligibleForJudgment: true,
+    eligibleForAcceptance: true,
+    conflictCount: 0,
+    currentDisposition: 'needs_revision',
+  });
+  assert.equal(unchangedGate.status, 'unchanged');
+  if (unchangedGate.status === 'unchanged') {
+    assert.equal(unchangedGate.selected, 'needs_revision');
+    assert.equal(unchangedGate.conflictNoteRequired, false);
+    assert.equal(unchangedGate.acceptanceBlocked, false);
+  }
+
+  // Adding a non-whitespace note or switching disposition unlocks ready
+  const withNote = judgmentFormReducer(revisionForm, {
+    type: 'SET_NOTE',
+    note: 'Added fresh indicator verification note.',
+  });
+  assert.equal(
+    deriveJudgmentSubmissionGate(withNote, {
+      eligibleForJudgment: true,
+      eligibleForAcceptance: true,
+      conflictCount: 0,
+      currentDisposition: 'needs_revision',
+    }).status,
+    'ready',
+  );
+  const switched = judgmentFormReducer(revisionForm, {
+    type: 'SELECT_DISPOSITION',
+    disposition: 'rejected',
+    acceptanceBlocked: false,
+  });
+  assert.equal(
+    deriveJudgmentSubmissionGate(switched, {
+      eligibleForJudgment: true,
+      eligibleForAcceptance: true,
+      conflictCount: 0,
+      currentDisposition: 'needs_revision',
+    }).status,
+    'ready',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -326,7 +399,7 @@ test('report detail view machine resolves loading, unavailable, generating, fail
     'loading',
   );
   assert.equal(
-    resolveReportDetailViewState({ isLoading: false, error: new Error('boom'), report: SAMPLE_REPORT }).kind,
+    resolveReportDetailViewState({ isLoading: false, error: new Error('boom'), report: undefined }).kind,
     'unavailable',
   );
   assert.equal(
@@ -334,14 +407,26 @@ test('report detail view machine resolves loading, unavailable, generating, fail
     'unavailable',
   );
 
+  // Transient background poll error keeps the already-loaded report visible with pollError: true
+  const cachedWithError = resolveReportDetailViewState({
+    isLoading: false,
+    error: new Error('boom'),
+    report: SAMPLE_REPORT,
+  });
+  assert.equal(cachedWithError.kind, 'completed');
+  if (cachedWithError.kind === 'completed') {
+    assert.equal(cachedWithError.pollError, true);
+  }
+
   const generating = resolveReportDetailViewState({
     isLoading: false,
-    error: null,
+    error: new Error('poll glitch'),
     report: { ...SAMPLE_REPORT, status: 'generating', generation_stage: undefined },
   });
   assert.equal(generating.kind, 'generating');
   if (generating.kind === 'generating') {
     assert.equal(generating.stage, 'queued');
+    assert.equal(generating.pollError, true);
   }
 
   const failed = resolveReportDetailViewState({
@@ -350,6 +435,9 @@ test('report detail view machine resolves loading, unavailable, generating, fail
     report: { ...SAMPLE_REPORT, status: 'failed' },
   });
   assert.equal(failed.kind, 'failed');
+  if (failed.kind === 'failed') {
+    assert.equal(failed.pollError, false);
+  }
 
   const completed = resolveReportDetailViewState({
     isLoading: false,
@@ -357,6 +445,9 @@ test('report detail view machine resolves loading, unavailable, generating, fail
     report: { ...SAMPLE_REPORT, status: 'completed' },
   });
   assert.equal(completed.kind, 'completed');
+  if (completed.kind === 'completed') {
+    assert.equal(completed.pollError, false);
+  }
 });
 
 test('delete confirmation dialog machine enforces fixture guards, in-flight lock, and clean error reset', () => {

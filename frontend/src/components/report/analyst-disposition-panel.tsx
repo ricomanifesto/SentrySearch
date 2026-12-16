@@ -149,6 +149,7 @@ export function AnalystDispositionPanel({
     eligibleForJudgment: report.eligible_for_judgment,
     eligibleForAcceptance: !acceptanceBlocked,
     conflictCount,
+    currentDisposition: report.current_disposition?.disposition ?? null,
     disabled,
     pending,
   });

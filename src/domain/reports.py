@@ -278,6 +278,31 @@ def advance_generation_stage(
     )
 
 
+def next_monotonic_generation_stage(
+    current_stage: GenerationStage | None,
+    candidate_stage: GenerationStage,
+) -> GenerationStage | None:
+    """Return ``candidate_stage`` only for a strictly forward non-terminal advance.
+
+    Terminal stages (``completed``, ``failed``) and backward or duplicate active
+    stages return ``None`` so progress callbacks never regress or finalize rows.
+    """
+
+    candidate = GenerationStage(candidate_stage)
+    if candidate not in GENERATION_STAGE_ORDER:
+        return None
+    if current_stage is None:
+        return candidate
+    current = GenerationStage(current_stage)
+    if current not in GENERATION_STAGE_ORDER:
+        return None
+    transition = advance_generation_stage(
+        GenerationLifecycleState(status=ReportStatus.GENERATING, stage=current),
+        candidate,
+    )
+    return transition.state.stage if transition.changed else None
+
+
 def complete_generation(current: GenerationLifecycleState) -> GenerationLifecycleState:
     """Transition a generating report to terminal completed state."""
 

@@ -1213,15 +1213,8 @@ test('AnalystDispositionPanel calls onRecord immediately and runs freeze -> rele
   const recorded: Array<[string, string]> = [];
   const report = {
     ...SAMPLE_REPORT,
-    analyst_disposition: 'needs_revision' as const,
-    current_disposition: {
-      id: 'event-hitstop-1',
-      disposition: 'needs_revision' as const,
-      note: '',
-      evaluation_attempt: 1,
-      created_at: '2026-08-14T12:00:00.000Z',
-      is_current: true,
-    },
+    analyst_disposition: 'unreviewed' as const,
+    current_disposition: null,
     disposition_history: [],
   };
 
@@ -1235,6 +1228,13 @@ test('AnalystDispositionPanel calls onRecord immediately and runs freeze -> rele
 
   try {
     let tree = render();
+    const needsRevisionRadio = findReactElement(
+      tree,
+      (el) => el.type === 'input' && el.props.type === 'radio' && el.props.value === 'needs_revision',
+    );
+    assert.ok(needsRevisionRadio, 'Expected needs_revision radio input');
+    (needsRevisionRadio.props.onChange as () => void)();
+    tree = render();
     const getRecordButton = () => findReactElement(
       tree,
       (el) => el.type === 'button' && el.props.children === 'Record judgment',
@@ -1310,15 +1310,8 @@ test('AnalystDispositionPanel keeps data-hitstop idle when prefers-reduced-motio
   const recorded: Array<[string, string]> = [];
   const report = {
     ...SAMPLE_REPORT,
-    analyst_disposition: 'rejected' as const,
-    current_disposition: {
-      id: 'event-hitstop-reduced',
-      disposition: 'rejected' as const,
-      note: '',
-      evaluation_attempt: 1,
-      created_at: '2026-08-14T12:00:00.000Z',
-      is_current: true,
-    },
+    analyst_disposition: 'unreviewed' as const,
+    current_disposition: null,
     disposition_history: [],
   };
 
@@ -1332,6 +1325,13 @@ test('AnalystDispositionPanel keeps data-hitstop idle when prefers-reduced-motio
 
   try {
     let tree = render();
+    const rejectedRadio = findReactElement(
+      tree,
+      (el) => el.type === 'input' && el.props.type === 'radio' && el.props.value === 'rejected',
+    );
+    assert.ok(rejectedRadio, 'Expected rejected radio input');
+    (rejectedRadio.props.onChange as () => void)();
+    tree = render();
     const getRecordButton = () => findReactElement(
       tree,
       (el) => el.type === 'button' && el.props.children === 'Record judgment',
@@ -1359,6 +1359,52 @@ test('AnalystDispositionPanel keeps data-hitstop idle when prefers-reduced-motio
     } else {
       Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
     }
+  }
+});
+
+test('AnalystDispositionPanel disables duplicate no-op submissions until disposition or note changes', (t) => {
+  const recorded: Array<[string, string]> = [];
+  const report = {
+    ...SAMPLE_REPORT,
+    analyst_disposition: 'needs_revision' as const,
+    current_disposition: {
+      id: 'event-existing-1',
+      disposition: 'needs_revision' as const,
+      note: 'Initial note',
+      evaluation_attempt: 1,
+      created_at: '2026-08-14T12:00:00.000Z',
+      is_current: true,
+    },
+    disposition_history: [],
+  };
+
+  const { render, unmount } = mountAnalystDispositionPanel(t, {
+    report,
+    onRecord: (disposition, note) => {
+      recorded.push([disposition, note]);
+    },
+    onReevaluate: () => undefined,
+  });
+
+  try {
+    let tree = render();
+    const getRecordButton = () => findReactElement(
+      tree,
+      (el) => el.type === 'button' && el.props.children === 'Record judgment',
+    );
+    assert.equal(getRecordButton()?.props.disabled, true);
+    (getRecordButton()?.props.onClick as () => void)();
+    assert.deepEqual(recorded, []);
+
+    const textarea = findReactElement(tree, (el) => el.type === 'textarea');
+    assert.ok(textarea, 'Expected reviewer note textarea');
+    (textarea.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'Follow-up note' },
+    });
+    tree = render();
+    assert.equal(getRecordButton()?.props.disabled, false);
+  } finally {
+    unmount();
   }
 });
 

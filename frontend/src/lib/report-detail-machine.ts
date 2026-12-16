@@ -15,9 +15,9 @@ export type ReportDetailViewInput = {
 export type ReportDetailViewState =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
-  | { kind: 'generating'; report: ReportDetail; stage: GenerationStage }
-  | { kind: 'failed'; report: ReportDetail }
-  | { kind: 'completed'; report: ReportDetail };
+  | { kind: 'generating'; report: ReportDetail; stage: GenerationStage; pollError: boolean }
+  | { kind: 'failed'; report: ReportDetail; pollError: boolean }
+  | { kind: 'completed'; report: ReportDetail; pollError: boolean };
 
 export function resolveReportDetailViewState(
   input: ReportDetailViewInput,
@@ -25,20 +25,22 @@ export function resolveReportDetailViewState(
   if (input.isLoading) {
     return { kind: 'loading' };
   }
-  if (input.error || !input.report) {
+  if (!input.report) {
     return { kind: 'unavailable' };
   }
+  const pollError = Boolean(input.error);
   if (input.report.status === 'generating') {
     return {
       kind: 'generating',
       report: input.report,
       stage: input.report.generation_stage ?? 'queued',
+      pollError,
     };
   }
   if (input.report.status === 'failed') {
-    return { kind: 'failed', report: input.report };
+    return { kind: 'failed', report: input.report, pollError };
   }
-  return { kind: 'completed', report: input.report };
+  return { kind: 'completed', report: input.report, pollError };
 }
 
 export const DEFAULT_DELETE_REPORT_ERROR =

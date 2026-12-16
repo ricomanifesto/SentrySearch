@@ -10,6 +10,14 @@ import uuid
 
 import pytest
 
+from src.api import main as api_main
+from src.api.report_projection import markdown_policy_allows
+from src.core.report_content_policy import (
+    ARTIFACT_POLICY_VERSION,
+    ArtifactPolicyState,
+    ArtifactPolicyStatus,
+    InvalidArtifactPolicyTransition,
+)
 from src.domain.execution import (
     DispatchState,
     GenerationLease,
@@ -50,7 +58,8 @@ from src.execution.supervisor import (
     WorkerReportedErrorCode,
     WorkerSettings,
 )
-from src.storage.models import Report
+from src.storage.models import Report, ReportArtifact
+from src.storage.report_queries import ReportQueries
 from src.storage.report_service import ReportStorageService
 
 # ---------------------------------------------------------------------------
@@ -863,3 +872,173 @@ def test_worker_supervisor_enums_and_lifecycle_transitions():
     stopped = state.apply_phase(WorkerPhase.STOPPED, observed_at=105.0)
     assert stopped.health_state(settings, now=105.5) is WorkerHealthState.STOPPED
     assert stopped.apply_phase(WorkerPhase.STOPPED, observed_at=105.5).phase is WorkerPhase.STOPPED
+
+
+# ---------------------------------------------------------------------------
+# 5. Artifact Policy State Machine Wiring & Fail-Closed Version Gates
+# ---------------------------------------------------------------------------
+
+
+def test_content_policy_sql_filter_requires_current_policy_version():
+    from sqlalchemy.dialects import postgresql
+
+    compiled = str(
+        ReportQueries._content_policy_allows().compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert "report_artifacts.policy_status = 'allowed'" in compiled
+    assert f"report_artifacts.policy_version = {ARTIFACT_POLICY_VERSION}" in compiled
+
+
+def test_attach_disposition_state_and_markdown_policy_allows_fail_closed_on_stale_version():
+    class EmptyEventsQuery:
+        def filter(self, *_args):
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def all(self):
+            return []
+
+    class FakeSession:
+        def query(self, _model):
+            return EmptyEventsQuery()
+
+    fresh_report = Report(
+        id="11111111-1111-1111-1111-111111111111",
+        tool_name="FreshTool",
+        markdown_s3_key="reports/fresh.md",
+        artifacts=[
+            ReportArtifact(
+                kind="markdown",
+                s3_key="reports/fresh.md",
+                policy_status="allowed",
+                policy_version=ARTIFACT_POLICY_VERSION,
+            )
+        ],
+    )
+    stale_report = Report(
+        id="22222222-2222-2222-2222-222222222222",
+        tool_name="StaleTool",
+        markdown_s3_key="reports/stale.md",
+        artifacts=[
+            ReportArtifact(
+                kind="markdown",
+                s3_key="reports/stale.md",
+                policy_status="allowed",
+                policy_version=ARTIFACT_POLICY_VERSION - 1,
+            )
+        ],
+    )
+    projected = ReportQueries._attach_disposition_state(FakeSession(), [fresh_report, stale_report])
+
+    assert projected[0]["_markdown_artifact_policy"] == ArtifactPolicyState(
+        s3_key="reports/fresh.md",
+        status=ArtifactPolicyStatus.ALLOWED,
+        policy_version=ARTIFACT_POLICY_VERSION,
+    )
+    assert projected[1]["_markdown_artifact_policy"] == ArtifactPolicyState(
+        s3_key="reports/stale.md",
+        status=ArtifactPolicyStatus.ALLOWED,
+        policy_version=ARTIFACT_POLICY_VERSION - 1,
+    )
+    assert markdown_policy_allows(projected[0]) is True
+    assert markdown_policy_allows(projected[1]) is False
+
+    # Direct dict fixtures remain backward-compatible when version is omitted,
+    # and fail closed whenever an explicit stale or null version is supplied.
+    assert (
+        markdown_policy_allows(
+            {"_markdown_s3_key": "reports/legacy.md", "_markdown_policy_status": "allowed"}
+        )
+        is True
+    )
+    assert (
+        markdown_policy_allows(
+            {
+                "_markdown_s3_key": "reports/stale.md",
+                "_markdown_policy_status": "allowed",
+                "_markdown_policy_version": ARTIFACT_POLICY_VERSION - 1,
+            }
+        )
+        is False
+    )
+    assert (
+        markdown_policy_allows(
+            {
+                "_markdown_s3_key": "reports/null-version.md",
+                "_markdown_policy_status": "allowed",
+                "_markdown_policy_version": None,
+            }
+        )
+        is False
+    )
+
+
+def test_storage_write_artifact_and_reconciliation_enforce_policy_state_machine():
+    service = ReportStorageService.__new__(ReportStorageService)
+    report: Any = Report(
+        id="33333333-3333-3333-3333-333333333333",
+        tool_name="PolicyTool",
+        markdown_s3_key="reports/v1.md",
+        artifacts=[
+            ReportArtifact(
+                kind="markdown",
+                s3_key="reports/v1.md",
+                policy_status="unknown",
+                policy_version=ARTIFACT_POLICY_VERSION,
+            )
+        ],
+    )
+
+    # UNKNOWN -> ALLOWED transitions cleanly within the same epoch.
+    assert service._stale_artifact_kinds(report) == [("markdown", "reports/v1.md")]
+    assert service._reconcile_artifacts(report, {"reports/v1.md": "allowed"}) == 1
+    assert report.artifacts[0].policy_status == "allowed"
+    assert service._stale_artifact_kinds(report) == []
+
+    # Idempotent same-epoch write succeeds without error.
+    service._write_artifact(report, "markdown", "reports/v1.md", None, policy_status="allowed")
+    assert report.artifacts[0].policy_status == "allowed"
+
+    # Same-epoch regressions and flips raise InvalidArtifactPolicyTransition.
+    with pytest.raises(InvalidArtifactPolicyTransition):
+        service._write_artifact(report, "markdown", "reports/v1.md", None, policy_status="unknown")
+    with pytest.raises(InvalidArtifactPolicyTransition):
+        service._write_artifact(report, "markdown", "reports/v1.md", None, policy_status="excluded")
+
+    # Changing s3_key opens a new epoch and resets cleanly to EXCLUDED.
+    report.markdown_s3_key = "reports/v2.md"
+    assert service._stale_artifact_kinds(report) == [("markdown", "reports/v2.md")]
+    assert service._reconcile_artifacts(report, {"reports/v2.md": "excluded"}) == 1
+    assert report.artifacts[0].s3_key == "reports/v2.md"
+    assert report.artifacts[0].policy_status == "excluded"
+
+    # Same-epoch EXCLUDED -> ALLOWED raises InvalidArtifactPolicyTransition.
+    with pytest.raises(InvalidArtifactPolicyTransition):
+        service._write_artifact(report, "markdown", "reports/v2.md", None, policy_status="allowed")
+
+    # Bumping policy_version (simulating older stored policy_version) resets cleanly.
+    report.artifacts[0].policy_version = ARTIFACT_POLICY_VERSION - 1
+    assert service._stale_artifact_kinds(report) == [("markdown", "reports/v2.md")]
+    assert service._reconcile_artifacts(report, {"reports/v2.md": "allowed"}) == 1
+    assert report.artifacts[0].policy_status == "allowed"
+    assert report.artifacts[0].policy_version == ARTIFACT_POLICY_VERSION
+
+
+def test_next_monotonic_generation_stage_is_delegated_to_domain_reports():
+    from src.domain.reports import next_monotonic_generation_stage as domain_next_stage
+
+    assert api_main.next_monotonic_generation_stage is domain_next_stage
+    assert domain_next_stage(None, GenerationStage.QUEUED) is GenerationStage.QUEUED
+    assert domain_next_stage(None, GenerationStage.COMPLETED) is None
+    assert (
+        domain_next_stage(GenerationStage.QUEUED, GenerationStage.RESEARCHING)
+        is GenerationStage.RESEARCHING
+    )
+    assert domain_next_stage(GenerationStage.VALIDATING, GenerationStage.VALIDATING) is None
+    assert domain_next_stage(GenerationStage.VALIDATING, GenerationStage.RESEARCHING) is None
+    assert domain_next_stage(GenerationStage.FAILED, GenerationStage.RESEARCHING) is None

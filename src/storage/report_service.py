@@ -73,6 +73,8 @@ from src.core.evidence_admissibility import (
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
     ARTIFACT_POLICY_EXCLUDED,
+    ArtifactPolicyState,
+    effective_artifact_policy_status,
     public_report_content,
 )
 
@@ -1040,7 +1042,15 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 else (owner if owner is not None else None)
             )
             if snapshot.get("_markdown_s3_key") and snapshot.get("markdown_content") is None:
-                policy_status = snapshot.get("_markdown_policy_status")
+                markdown_policy = snapshot.get("_markdown_artifact_policy")
+                policy_status = (
+                    effective_artifact_policy_status(
+                        markdown_policy,
+                        expected_s3_key=str(snapshot["_markdown_s3_key"]),
+                    )
+                    if isinstance(markdown_policy, ArtifactPolicyState)
+                    else snapshot.get("_markdown_policy_status")
+                )
                 if policy_status == ARTIFACT_POLICY_EXCLUDED:
                     raise ContentPolicyExclusion(
                         "Report contains an excluded virtual-event promotion"

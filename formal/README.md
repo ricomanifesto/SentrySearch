@@ -1,6 +1,6 @@
 # Lean specification
 
-A small core-Lean project (no Mathlib) that states and proves two properties of SentrySearch rules.
+A small core-Lean project (no Mathlib) that states and proves key SentrySearch invariants.
 
 - `SentrySearchSpec/IpRule.lean` models the ordered decision in `_classify_ip`
   (`src/core/evidence_admissibility.py`). `publicAddress_sound` proves that a public verdict means no
@@ -13,6 +13,9 @@ A small core-Lean project (no Mathlib) that states and proves two properties of 
   on these values.
 - `SentrySearchSpec/Rubric.lean` proves that the weighted quality score never exceeds the per-section
   bound (5.00), whatever the weights.
+- `SentrySearchSpec/GatesAndFencing.lean` proves determinism and soundness of the v2 section and profile
+  gates (`derive_section_gate_state`, `derive_profile_gate_verdict`), verdict-rank monotonicity under
+  `is_monotonic_improvement`, and write-fencing safety for `matches_lease` across lease takeovers.
 
 Build with the pinned toolchain in `lean-toolchain`:
 

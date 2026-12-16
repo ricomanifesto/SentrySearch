@@ -38,6 +38,10 @@ export default function SignIn() {
     dispatch({ type: "CAPTCHA_CHANGED", token })
   }, [])
 
+  const handleCaptchaError = useCallback(() => {
+    dispatch({ type: "CAPTCHA_ERROR" })
+  }, [])
+
   useEffect(() => {
     if (user) {
       router.replace(getSignInDestination())
@@ -150,6 +154,7 @@ export default function SignIn() {
         <TurnstileWidget
           action="signin"
           onTokenChange={handleCaptchaChange}
+          onError={handleCaptchaError}
           resetKey={formState.captchaResetKey}
         />
 

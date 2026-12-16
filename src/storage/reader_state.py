@@ -13,8 +13,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_UNKNOWN,
-    ARTIFACT_POLICY_VERSION,
+    ArtifactPolicyState,
+    ArtifactPolicyStatus,
     artifact_policy_status,
+    needs_artifact_policy_reconciliation,
+    reconcile_artifact_policy,
 )
 from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
@@ -367,6 +370,20 @@ class ReaderStateMaintenance:
         model.tags = [current.get(tag) or ReportTag(tag=tag) for tag in wanted]
 
     @staticmethod
+    def _artifact_policy_state(artifact: Any) -> ArtifactPolicyState | None:
+        if artifact is None or not getattr(artifact, "s3_key", None):
+            return None
+        try:
+            status = ArtifactPolicyStatus(artifact.policy_status)
+        except ValueError:
+            status = ArtifactPolicyStatus.UNKNOWN
+        return ArtifactPolicyState(
+            s3_key=str(artifact.s3_key),
+            status=status,
+            policy_version=int(artifact.policy_version or 0),
+        )
+
+    @staticmethod
     def _write_artifact(
         report: Report,
         kind: str,
@@ -383,25 +400,35 @@ class ReaderStateMaintenance:
         sha256 = content_address(s3_key) or (
             hashlib.sha256(content.encode("utf-8")).hexdigest() if content is not None else None
         )
-        status = policy_status or artifact_policy_status(content)
+        evaluated_status = (
+            ArtifactPolicyStatus(policy_status)
+            if policy_status is not None
+            else artifact_policy_status(content)
+        )
         existing = next(
             (artifact for artifact in (model.artifacts or []) if artifact.kind == kind), None
         )
+        reconciliation = reconcile_artifact_policy(
+            ReaderStateMaintenance._artifact_policy_state(existing),
+            expected_s3_key=s3_key,
+            evaluated_status=evaluated_status,
+        )
+        next_state = reconciliation.next_state
         if existing is None:
             model.artifacts.append(
                 ReportArtifact(
                     kind=kind,
-                    s3_key=s3_key,
+                    s3_key=next_state.s3_key,
                     sha256=sha256,
-                    policy_status=status,
-                    policy_version=ARTIFACT_POLICY_VERSION,
+                    policy_status=next_state.status.value,
+                    policy_version=next_state.policy_version,
                 )
             )
             return
-        existing.s3_key = s3_key
+        existing.s3_key = next_state.s3_key
         existing.sha256 = sha256
-        existing.policy_status = status
-        existing.policy_version = ARTIFACT_POLICY_VERSION
+        existing.policy_status = next_state.status.value
+        existing.policy_version = next_state.policy_version
 
     @staticmethod
     def _structured_category_value(threat_data: Optional[Dict[str, Any]]) -> str | None:
@@ -511,13 +538,8 @@ class ReaderStateMaintenance:
         for kind, key in (("markdown", markdown_s3_key), ("trace", trace_s3_key)):
             if not key:
                 continue
-            artifact = current.get(kind)
-            if (
-                artifact is not None
-                and artifact.s3_key == key
-                and artifact.policy_version == ARTIFACT_POLICY_VERSION
-                and artifact.policy_status != ARTIFACT_POLICY_UNKNOWN
-            ):
+            state = ReaderStateMaintenance._artifact_policy_state(current.get(kind))
+            if not needs_artifact_policy_reconciliation(state, expected_s3_key=key):
                 continue
             stale.append((kind, key))
         return stale
@@ -547,14 +569,20 @@ class ReaderStateMaintenance:
                 (artifact for artifact in (report.artifacts or []) if artifact.kind == kind),
                 None,
             )
-            if (
-                current is not None
-                and current.s3_key == key
-                and current.policy_version == ARTIFACT_POLICY_VERSION
-                and current.policy_status == status
-            ):
+            reconciliation = reconcile_artifact_policy(
+                self._artifact_policy_state(current),
+                expected_s3_key=key,
+                evaluated_status=status,
+            )
+            if not reconciliation.should_persist:
                 continue
-            self._write_artifact(report, kind, key, None, policy_status=status)
+            self._write_artifact(
+                report,
+                kind,
+                key,
+                None,
+                policy_status=reconciliation.next_state.status.value,
+            )
             changed += 1
         return changed
 

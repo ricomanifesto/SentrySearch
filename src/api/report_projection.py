@@ -18,7 +18,10 @@ from src.core.evidence_admissibility import (
     reader_evidence_admissibility,
 )
 from src.core.report_content_policy import (
-    ARTIFACT_POLICY_ALLOWED,
+    ARTIFACT_POLICY_VERSION,
+    ArtifactPolicyState,
+    ArtifactPolicyStatus,
+    artifact_policy_allows_reader,
 )
 from src.core.source_leads import build_source_leads_package
 from src.core.source_ledger import (
@@ -131,13 +134,44 @@ def validate_retained_markdown(snapshot: Dict[str, Any], public: Dict[str, Any])
 def markdown_policy_allows(report: Dict[str, Any]) -> bool:
     """The stored content-policy decision for the row's current Markdown artifact.
 
-    A row with Markdown and no ``allowed`` decision (``excluded``, ``unknown``,
-    or not yet reconciled) fails closed. No object is read.
+    A row with Markdown and no current-version ``allowed`` decision (``excluded``,
+    ``unknown``, stale policy version, or not yet reconciled) fails closed. No
+    object is read.
     """
 
-    if not report.get("_markdown_s3_key"):
-        return True
-    return report.get("_markdown_policy_status") == ARTIFACT_POLICY_ALLOWED
+    expected_key = report.get("_markdown_s3_key")
+    if not expected_key:
+        return artifact_policy_allows_reader(None, expected_s3_key=None)
+
+    policy_state = report.get("_markdown_artifact_policy")
+    if isinstance(policy_state, ArtifactPolicyState):
+        return artifact_policy_allows_reader(policy_state, expected_s3_key=str(expected_key))
+
+    raw_status = report.get("_markdown_policy_status")
+    if raw_status is None:
+        return False
+    try:
+        status = ArtifactPolicyStatus(raw_status)
+    except ValueError:
+        return False
+
+    if "_markdown_policy_version" in report:
+        raw_version = report.get("_markdown_policy_version")
+        if raw_version is None or isinstance(raw_version, bool):
+            return False
+        try:
+            policy_version = int(raw_version)
+        except (TypeError, ValueError):
+            return False
+    else:
+        policy_version = ARTIFACT_POLICY_VERSION
+
+    state = ArtifactPolicyState(
+        s3_key=str(expected_key),
+        status=status,
+        policy_version=policy_version,
+    )
+    return artifact_policy_allows_reader(state, expected_s3_key=str(expected_key))
 
 
 def stored_reader_state(report: Dict[str, Any]) -> Dict[str, Any] | None:

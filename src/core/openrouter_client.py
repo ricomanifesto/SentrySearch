@@ -8,6 +8,7 @@ telemetry, and safe provider-error mapping without an intermediary model SDK.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 from threading import Lock
@@ -112,6 +113,16 @@ class ModelRequestRejectedError(ModelClientError):
     """Raised when a provider rejects the request contract before inference."""
 
     generation_error_code = GenerationErrorCode.MODEL_REQUEST_REJECTED
+
+
+@dataclass(slots=True)
+class ModelAttemptState:
+    """Explicit per-candidate attempt budget and token-limit state."""
+
+    requested_model: str
+    selected_model: str
+    max_tokens: int
+    attempt: int = 0
 
 
 def resolve_model_name(model_name: str | None = None) -> str:
@@ -329,191 +340,194 @@ class ModelClient:
             if str(provider_name).strip()
         )
 
-        last_empty_error: ModelClientError | None = None
-        for attempt in range(EMPTY_RESPONSE_RETRIES):
-            attempt_request = dict(request)
-            if attempt and not attempt_request.get("session_id"):
-                attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
-            response, selected_model, started_at = self._post_with_model_fallbacks(
-                attempt_request,
-                fallback_models,
-                route_purpose=route_purpose,
-            )
-            try:
-                body = self._response_body(response)
-                self._raise_payload_error(body, response)
-
-                choice = self._first_choice(body)
-                finish_reason = str(choice.get("finish_reason") or "")
-                if finish_reason in {"cancelled", "error"}:
-                    raise ModelOutputError(
-                        f"OpenRouter response was incomplete: {finish_reason or 'unknown'}",
-                        response=response,
-                    )
-                if finish_reason == "length":
-                    last_empty_error = ModelOutputError(
-                        f"OpenRouter response was incomplete: {finish_reason or 'unknown'}"
-                    )
-                    current_max_tokens = int(attempt_request["max_tokens"])
-                    next_max_tokens = min(current_max_tokens * 2, MAX_COMPLETION_TOKENS)
-                    if (
-                        attempt + 1 < EMPTY_RESPONSE_RETRIES
-                        and next_max_tokens > current_max_tokens
-                    ):
-                        self._record_failed_attempt(
-                            route_purpose,
-                            requested_model=str(request["model"]),
-                            selected_model=selected_model,
-                            provider=provider,
-                            error=last_empty_error,
-                            started_at=started_at,
-                        )
-                        request["max_tokens"] = next_max_tokens
-                        time.sleep(EMPTY_RESPONSE_RETRY_DELAY * (attempt + 1))
-                        continue
-                    raise last_empty_error
-
-                text = self._extract_text(choice)
-                if not text:
-                    last_empty_error = ModelOutputError(
-                        "OpenRouter response did not include text output"
-                    )
-                    if attempt + 1 < EMPTY_RESPONSE_RETRIES:
-                        self._record_failed_attempt(
-                            route_purpose,
-                            requested_model=str(request["model"]),
-                            selected_model=selected_model,
-                            provider=provider,
-                            error=last_empty_error,
-                            started_at=started_at,
-                        )
-                        time.sleep(EMPTY_RESPONSE_RETRY_DELAY * (attempt + 1))
-                        continue
-                    raise last_empty_error
-
-                # JSON mode deliberately leaves domain validation to the caller.
-                # Large Gemini schemas use this path so the generator can give one
-                # near-valid response a bounded, evidence-preserving correction pass.
-                parsed = (
-                    None
-                    if response_format is not None and not strict_response_schema
-                    else self._parse_structured_output(text, response_format)
-                )
-            except ModelClientError as error:
-                self._record_failed_attempt(
-                    route_purpose,
-                    requested_model=str(request["model"]),
-                    selected_model=selected_model,
-                    provider=provider,
-                    error=error,
-                    started_at=started_at,
-                )
-                raise
-            web_search_sources, tool_events, web_search_calls = self._extract_tool_telemetry(
-                body, choice
-            )
-            usage = self._usage(body, web_search_calls)
-            content: list[SimpleNamespace] = []
-            if web_search_sources:
-                content.append(
-                    SimpleNamespace(
-                        type="web_search_tool_result",
-                        content=[
-                            SimpleNamespace(type="web_search_result", **source)
-                            for source in web_search_sources
-                        ],
-                    )
-                )
-            content.append(SimpleNamespace(type="text", text=text))
-
-            actual_model = str(body.get("model") or selected_model)
-            provider_name = str(body.get("provider") or "")
-            model_call = ModelCall(
-                purpose=route_purpose,
-                requested_model=str(request["model"]),
-                selected_model=selected_model,
-                outcome=ModelRouteAttemptOutcome.SUCCEEDED,
-                started_at=started_at,
-                ended_at=time.time(),
-                actual_model=actual_model,
-                provider=provider_name,
-                requested_providers=requested_providers,
-                input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
-                output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
-                cached_tokens=int(getattr(usage, "cached_tokens", 0) or 0),
-                cache_write_tokens=int(getattr(usage, "cache_write_tokens", 0) or 0),
-                reasoning_tokens=int(getattr(usage, "reasoning_tokens", 0) or 0),
-                web_search_calls=int(getattr(usage, "web_search_calls", 0) or 0),
-                total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
-            )
-            self.call_log.append(model_call)
-
-            return SimpleNamespace(
-                content=content,
-                parsed=parsed,
-                web_search_sources=web_search_sources,
-                tool_events=tool_events,
-                response_id=str(body.get("id") or ""),
-                model=actual_model,
-                provider=provider_name,
-                requested_model=str(request["model"]),
-                selected_model=selected_model,
-                used_fallback=selected_model != str(request["model"]),
-                router_metadata=(
-                    dict(body["openrouter_metadata"])
-                    if isinstance(body.get("openrouter_metadata"), dict)
-                    else {}
-                ),
-                usage=usage,
-                model_call=model_call,
-            )
-
-        raise last_empty_error or ModelClientError(
-            "OpenRouter response did not include text output"
-        )
-
-    def _post_with_model_fallbacks(
-        self,
-        request: dict[str, Any],
-        fallback_models: list[str],
-        *,
-        route_purpose: ModelRoutePurpose | None,
-    ) -> tuple[httpx.Response, str, float]:
-        """Retry typed provider failures with explicitly configured model fallbacks."""
-
-        candidates = [str(request["model"]), *fallback_models]
-        primary_model = candidates[0]
+        primary_model = str(request["model"])
+        candidates = list(dict.fromkeys([primary_model, *fallback_models]))
         last_error: ModelClientError | None = None
-        for model in dict.fromkeys(candidates):
-            candidate_request = dict(request)
-            candidate_request["model"] = model
-            if model != primary_model and isinstance(request.get("provider"), dict):
-                fallback_provider = dict(request["provider"])
-                fallback_provider.pop("only", None)
-                fallback_provider.pop("allow_fallbacks", None)
-                if fallback_provider:
-                    candidate_request["provider"] = fallback_provider
-                else:
-                    candidate_request.pop("provider", None)
-            started_at = time.time()
-            try:
-                response = self._post(candidate_request)
-            except (ModelRetryableError, ModelUnavailableError) as error:
-                self._record_failed_attempt(
-                    route_purpose,
-                    requested_model=primary_model,
-                    selected_model=model,
-                    provider=candidate_request.get("provider"),
-                    error=error,
-                    started_at=started_at,
+
+        for selected_model in candidates:
+            candidate_request = self._candidate_request(
+                request,
+                primary_model=primary_model,
+                selected_model=selected_model,
+            )
+            state = ModelAttemptState(
+                requested_model=primary_model,
+                selected_model=selected_model,
+                max_tokens=int(request["max_tokens"]),
+            )
+            while state.attempt < EMPTY_RESPONSE_RETRIES:
+                attempt_request = dict(candidate_request)
+                attempt_request["max_tokens"] = state.max_tokens
+                if state.attempt > 0 and not attempt_request.get("session_id"):
+                    attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
+                started_at = time.time()
+                try:
+                    response = self._post(attempt_request)
+                    body = self._response_body(response)
+                    self._raise_payload_error(body, response)
+
+                    choice = self._first_choice(body)
+                    finish_reason = str(choice.get("finish_reason") or "")
+                    if finish_reason in {"cancelled", "error"}:
+                        raise ModelOutputError(
+                            f"OpenRouter response was incomplete: {finish_reason or 'unknown'}",
+                            response=response,
+                        )
+                    if finish_reason == "length":
+                        length_error = ModelOutputError(
+                            f"OpenRouter response was incomplete: {finish_reason or 'unknown'}"
+                        )
+                        next_max_tokens = min(state.max_tokens * 2, MAX_COMPLETION_TOKENS)
+                        if (
+                            state.attempt + 1 < EMPTY_RESPONSE_RETRIES
+                            and next_max_tokens > state.max_tokens
+                        ):
+                            self._record_failed_attempt(
+                                route_purpose,
+                                requested_model=state.requested_model,
+                                selected_model=state.selected_model,
+                                provider=attempt_request.get("provider"),
+                                error=length_error,
+                                started_at=started_at,
+                            )
+                            state.max_tokens = next_max_tokens
+                            state.attempt += 1
+                            time.sleep(EMPTY_RESPONSE_RETRY_DELAY * state.attempt)
+                            continue
+                        raise length_error
+
+                    text = self._extract_text(choice)
+                    if not text:
+                        empty_error = ModelOutputError(
+                            "OpenRouter response did not include text output"
+                        )
+                        if state.attempt + 1 < EMPTY_RESPONSE_RETRIES:
+                            self._record_failed_attempt(
+                                route_purpose,
+                                requested_model=state.requested_model,
+                                selected_model=state.selected_model,
+                                provider=attempt_request.get("provider"),
+                                error=empty_error,
+                                started_at=started_at,
+                            )
+                            state.attempt += 1
+                            time.sleep(EMPTY_RESPONSE_RETRY_DELAY * state.attempt)
+                            continue
+                        raise empty_error
+
+                    # JSON mode deliberately leaves domain validation to the caller.
+                    # Large Gemini schemas use this path so the generator can give one
+                    # near-valid response a bounded, evidence-preserving correction pass.
+                    parsed = (
+                        None
+                        if response_format is not None and not strict_response_schema
+                        else self._parse_structured_output(text, response_format)
+                    )
+                except (ModelRetryableError, ModelUnavailableError) as error:
+                    self._record_failed_attempt(
+                        route_purpose,
+                        requested_model=state.requested_model,
+                        selected_model=state.selected_model,
+                        provider=attempt_request.get("provider"),
+                        error=error,
+                        started_at=started_at,
+                    )
+                    last_error = error
+                    break
+                except ModelClientError as error:
+                    self._record_failed_attempt(
+                        route_purpose,
+                        requested_model=state.requested_model,
+                        selected_model=state.selected_model,
+                        provider=attempt_request.get("provider"),
+                        error=error,
+                        started_at=started_at,
+                    )
+                    raise
+
+                web_search_sources, tool_events, web_search_calls = self._extract_tool_telemetry(
+                    body, choice
                 )
-                last_error = error
-                continue
-            return response, model, started_at
+                usage = self._usage(body, web_search_calls)
+                content: list[SimpleNamespace] = []
+                if web_search_sources:
+                    content.append(
+                        SimpleNamespace(
+                            type="web_search_tool_result",
+                            content=[
+                                SimpleNamespace(type="web_search_result", **source)
+                                for source in web_search_sources
+                            ],
+                        )
+                    )
+                content.append(SimpleNamespace(type="text", text=text))
+
+                actual_model = str(body.get("model") or state.selected_model)
+                provider_name = str(body.get("provider") or "")
+                model_call = ModelCall(
+                    purpose=route_purpose,
+                    requested_model=state.requested_model,
+                    selected_model=state.selected_model,
+                    outcome=ModelRouteAttemptOutcome.SUCCEEDED,
+                    started_at=started_at,
+                    ended_at=time.time(),
+                    actual_model=actual_model,
+                    provider=provider_name,
+                    requested_providers=requested_providers,
+                    input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+                    output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+                    cached_tokens=int(getattr(usage, "cached_tokens", 0) or 0),
+                    cache_write_tokens=int(getattr(usage, "cache_write_tokens", 0) or 0),
+                    reasoning_tokens=int(getattr(usage, "reasoning_tokens", 0) or 0),
+                    web_search_calls=int(getattr(usage, "web_search_calls", 0) or 0),
+                    total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
+                )
+                self.call_log.append(model_call)
+
+                return SimpleNamespace(
+                    content=content,
+                    parsed=parsed,
+                    web_search_sources=web_search_sources,
+                    tool_events=tool_events,
+                    response_id=str(body.get("id") or ""),
+                    model=actual_model,
+                    provider=provider_name,
+                    requested_model=state.requested_model,
+                    selected_model=state.selected_model,
+                    used_fallback=state.selected_model != state.requested_model,
+                    router_metadata=(
+                        dict(body["openrouter_metadata"])
+                        if isinstance(body.get("openrouter_metadata"), dict)
+                        else {}
+                    ),
+                    usage=usage,
+                    model_call=model_call,
+                )
 
         if last_error is not None:
             raise last_error
-        raise AssertionError("model fallback loop exited without a request")
+        raise AssertionError("model candidate loop exited without a request")
+
+    @staticmethod
+    def _candidate_request(
+        request: dict[str, Any],
+        *,
+        primary_model: str,
+        selected_model: str,
+    ) -> dict[str, Any]:
+        """Build the request payload for one candidate model in the fallback sequence."""
+
+        candidate_request = dict(request)
+        candidate_request["model"] = selected_model
+        if selected_model != primary_model and isinstance(request.get("provider"), dict):
+            fallback_provider = dict(request["provider"])
+            fallback_provider.pop("only", None)
+            fallback_provider.pop("allow_fallbacks", None)
+            if fallback_provider:
+                candidate_request["provider"] = fallback_provider
+            else:
+                candidate_request.pop("provider", None)
+        return candidate_request
 
     def _record_failed_attempt(
         self,
@@ -615,6 +629,8 @@ class ModelClient:
                 raise ModelRetryableError(
                     f"OpenRouter retryable provider error: {error_type}", response=response
                 )
+            if error_type == "not_found":
+                raise ModelUnavailableError("OpenRouter model route unavailable")
             raise ModelClientError(f"OpenRouter provider error: {error_type or 'unknown'}")
 
     @staticmethod

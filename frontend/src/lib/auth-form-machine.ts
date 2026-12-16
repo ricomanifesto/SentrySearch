@@ -46,8 +46,12 @@ export type AuthFormState =
       error: string;
     };
 
+export const DEFAULT_CAPTCHA_LOAD_ERROR =
+  'The security check could not load. Check content blockers or reload the page.';
+
 export type AuthFormAction =
   | { type: 'CAPTCHA_CHANGED'; token: string | null }
+  | { type: 'CAPTCHA_ERROR'; error?: string }
   | { type: 'VALIDATION_FAILED'; error: string }
   | { type: 'SUBMIT_START' }
   | { type: 'SUBMIT_SUCCEEDED' }
@@ -127,6 +131,19 @@ export function authFormReducer(
         captchaToken: null,
         captchaResetKey: state.captchaResetKey,
         error: null,
+      };
+    }
+
+    case 'CAPTCHA_ERROR': {
+      if (!state.requiresCaptcha || state.status === 'submitting' || state.status === 'succeeded') {
+        return state;
+      }
+      return {
+        status: 'failed',
+        requiresCaptcha: true,
+        captchaToken: null,
+        captchaResetKey: state.captchaResetKey,
+        error: action.error ?? DEFAULT_CAPTCHA_LOAD_ERROR,
       };
     }
 

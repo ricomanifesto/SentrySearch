@@ -281,6 +281,19 @@ test('export scope state machine resolves every explicit phase while preserving 
   assert.equal(failed.isBusy, false);
   assert.equal(failed.canPrepare, true);
   assert.match(failed.errorBanner ?? '', /The export package could not be prepared/);
+
+  const noLayers = getExportScopeState({
+    loading: false,
+    failed: false,
+    matchingCount: 4,
+    selectedCount: 2,
+    maxReports: 10,
+    hasSelectedContentLayers: false,
+  });
+  assert.equal(noLayers.phase, 'no_content_layers');
+  assert.equal(noLayers.isBusy, false);
+  assert.equal(noLayers.canPrepare, false);
+  assert.match(noLayers.readinessDescription, /at least one/i);
 });
 
 test('export selection helpers reconcile stale IDs and toggle strictly against visible report IDs', () => {

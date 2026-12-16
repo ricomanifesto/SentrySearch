@@ -29,17 +29,24 @@ declare global {
 type TurnstileWidgetProps = {
   action: "signin" | "signup" | "password_reset"
   onTokenChange: (token: string | null) => void
+  onError?: () => void
   resetKey: number
 }
 
 export function TurnstileWidget({
   action,
   onTokenChange,
+  onError,
   resetKey,
 }: TurnstileWidgetProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const widgetIdRef = useRef<string | null>(null)
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
+
+  const handleWidgetError = useCallback(() => {
+    onTokenChange(null)
+    onError?.()
+  }, [onError, onTokenChange])
 
   const renderWidget = useCallback(() => {
     if (!siteKey || !containerRef.current || !window.turnstile || widgetIdRef.current) {
@@ -54,9 +61,9 @@ export function TurnstileWidget({
       size: "flexible",
       callback: (token) => onTokenChange(token),
       "expired-callback": () => onTokenChange(null),
-      "error-callback": () => onTokenChange(null),
+      "error-callback": handleWidgetError,
     })
-  }, [action, onTokenChange, siteKey])
+  }, [action, handleWidgetError, onTokenChange, siteKey])
 
   useEffect(() => {
     renderWidget()
@@ -93,6 +100,7 @@ export function TurnstileWidget({
         src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
         strategy="afterInteractive"
         onReady={renderWidget}
+        onError={handleWidgetError}
       />
       <div ref={containerRef} className="min-h-16 w-full" />
       <p className="text-xs leading-5 text-zinc-500">

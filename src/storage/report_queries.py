@@ -13,6 +13,9 @@ from sqlalchemy.orm import Session
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
+    ARTIFACT_POLICY_VERSION,
+    ArtifactPolicyState,
+    ArtifactPolicyStatus,
     load_checked_report,
 )
 from src.domain.model_routes import generation_fallback_state
@@ -116,15 +119,35 @@ class ReportQueries:
             report_dict = report.to_dict()
             # Detail and download still read the object; collections use the
             # stored artifact policy decision instead.
-            report_dict["_markdown_s3_key"] = report.markdown_s3_key
-            report_dict["_markdown_policy_status"] = next(
+            markdown_artifact = next(
                 (
-                    artifact.policy_status
+                    artifact
                     for artifact in (getattr(report, "artifacts", None) or [])
                     if artifact.kind == "markdown" and artifact.s3_key == report.markdown_s3_key
                 ),
                 None,
             )
+            markdown_policy_state: ArtifactPolicyState | None = None
+            if markdown_artifact is not None and markdown_artifact.s3_key:
+                try:
+                    parsed_status = ArtifactPolicyStatus(markdown_artifact.policy_status)
+                except ValueError:
+                    parsed_status = ArtifactPolicyStatus.UNKNOWN
+                markdown_policy_state = ArtifactPolicyState(
+                    s3_key=markdown_artifact.s3_key,
+                    status=parsed_status,
+                    policy_version=int(markdown_artifact.policy_version or 0),
+                )
+            report_dict["_markdown_s3_key"] = report.markdown_s3_key
+            report_dict["_markdown_policy_status"] = (
+                markdown_artifact.policy_status if markdown_artifact is not None else None
+            )
+            report_dict["_markdown_policy_version"] = (
+                int(markdown_artifact.policy_version or 0)
+                if markdown_artifact is not None
+                else None
+            )
+            report_dict["_markdown_artifact_policy"] = markdown_policy_state
             report_dict["analyst_disposition"] = (
                 current_event.disposition
                 if current_event is not None
@@ -340,7 +363,8 @@ class ReportQueries:
                 ReportArtifact.report_id == Report.id,
                 ReportArtifact.kind == "markdown",
                 ReportArtifact.s3_key == Report.markdown_s3_key,
-                ReportArtifact.policy_status == ARTIFACT_POLICY_ALLOWED,
+                ReportArtifact.policy_status == ARTIFACT_POLICY_ALLOWED.value,
+                ReportArtifact.policy_version == ARTIFACT_POLICY_VERSION,
             )
             .correlate(Report)
             .exists(),

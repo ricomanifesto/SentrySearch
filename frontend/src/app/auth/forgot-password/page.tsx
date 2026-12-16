@@ -30,6 +30,10 @@ export default function ForgotPassword() {
     dispatch({ type: "CAPTCHA_CHANGED", token })
   }, [])
 
+  const handleCaptchaError = useCallback(() => {
+    dispatch({ type: "CAPTCHA_ERROR" })
+  }, [])
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
 
@@ -115,6 +119,7 @@ export default function ForgotPassword() {
         <TurnstileWidget
           action="password_reset"
           onTokenChange={handleCaptchaChange}
+          onError={handleCaptchaError}
           resetKey={formState.captchaResetKey}
         />
 

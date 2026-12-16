@@ -802,6 +802,14 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
               <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
               Back to review queue
             </Link>
+            {viewState.pollError ? (
+              <div
+                role="status"
+                className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+              >
+                Unable to refresh live status right now. Showing the last loaded stage while polling retries.
+              </div>
+            ) : null}
             <GenerationProgress
               toolName={viewState.report.tool_name}
               stage={viewState.stage}

@@ -71,17 +71,10 @@ const handoffStateOptions = [
   { value: 'evaluated', label: 'Evaluated reports' },
   { value: 'reviewable', label: 'Reviewable only' },
   { value: 'needs_attention', label: 'Needs attention' },
-  { value: 'needs_evaluation', label: 'Needs evaluation' },
-  { value: 'generation_failed', label: 'Generation failures' },
-  { value: 'all', label: 'All lifecycle states' },
 ];
 
 const analystDispositionOptions = [
   { value: 'accepted', label: 'Accepted for reuse' },
-  { value: 'unreviewed', label: 'Awaiting analyst judgment' },
-  { value: 'needs_revision', label: 'Needs revision' },
-  { value: 'rejected', label: 'Rejected' },
-  { value: 'all', label: 'All analyst dispositions' },
 ];
 
 function reviewStatusesForHandoff(value: string): ReviewStatus[] | undefined {
@@ -244,6 +237,11 @@ export default function ExportPage() {
     ? exportMutation.error.blockedCount
     : null;
   const exportFailed = Boolean(exportMutation.error) && blockedCount === null;
+  const includedEvidenceLabels = React.useMemo(
+    () => packageContentOptions.filter((option) => Boolean(config[option.key])).map((option) => option.label),
+    [config],
+  );
+  const hasSelectedContentLayers = includedEvidenceLabels.length > 0;
   const exportScope = React.useMemo(
     () => getExportScopeState({
       loading: isLoading,
@@ -251,6 +249,7 @@ export default function ExportPage() {
       matchingCount,
       selectedCount,
       maxReports,
+      hasSelectedContentLayers,
       preparing: isPreparing,
       blockedCount,
       exportFailed,
@@ -261,6 +260,7 @@ export default function ExportPage() {
       matchingCount,
       selectedCount,
       maxReports,
+      hasSelectedContentLayers,
       isPreparing,
       blockedCount,
       exportFailed,
@@ -274,10 +274,6 @@ export default function ExportPage() {
       selected_reports: reconciledSelectedReports.length > 0 ? reconciledSelectedReports : undefined,
     });
   };
-  const includedEvidenceLabels = React.useMemo(
-    () => packageContentOptions.filter((option) => Boolean(config[option.key])).map((option) => option.label),
-    [config],
-  );
   const packageScopeControls: PackageScopeControl[] = [
     {
       key: 'analyst_dispositions',
@@ -488,7 +484,7 @@ export default function ExportPage() {
                     <div className="rounded-lg border border-dashed border-zinc-300 px-5 py-8 text-center">
                       <p className="text-sm font-medium text-zinc-950">No accepted reports match this handoff</p>
                       <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-zinc-500">
-                        Record an analyst disposition on a report, or broaden the disposition constraint for a non-handoff review package.
+                        Accept an evaluated, evidence-admissible report for reuse, or broaden the lifecycle, date, threat-family, or evaluation-gate constraints.
                       </p>
                     </div>
                   )}

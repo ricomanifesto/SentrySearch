@@ -250,6 +250,7 @@ export type AnalystJudgmentContext = {
   eligibleForJudgment: boolean;
   eligibleForAcceptance: boolean;
   conflictCount: number;
+  currentDisposition?: StoredAnalystDisposition | null;
   disabled?: boolean;
   pending?: boolean;
 };
@@ -285,6 +286,12 @@ export type AnalystJudgmentGate =
       conflictCount: number;
       conflictNoteRequired: true;
       acceptanceBlocked: false;
+    }
+  | {
+      status: 'unchanged';
+      selected: StoredAnalystDisposition;
+      conflictNoteRequired: boolean;
+      acceptanceBlocked: boolean;
     }
   | {
       status: 'ready';
@@ -381,6 +388,19 @@ export function deriveJudgmentSubmissionGate(
       conflictCount: context.conflictCount,
       conflictNoteRequired: true,
       acceptanceBlocked: false,
+    };
+  }
+
+  if (
+    context.currentDisposition
+    && form.selected === context.currentDisposition
+    && form.note.trim().length === 0
+  ) {
+    return {
+      status: 'unchanged',
+      selected: form.selected,
+      conflictNoteRequired,
+      acceptanceBlocked,
     };
   }
 

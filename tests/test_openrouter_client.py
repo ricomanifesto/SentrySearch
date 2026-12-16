@@ -872,3 +872,236 @@ def test_model_client_pools_http_client_across_concurrent_calls_and_context_mana
     assert all(result.content[0].text == "parallel ok" for result in results)
     assert len(created_clients) == 1
     assert created_clients[0].is_closed is True
+
+
+def test_model_client_falls_back_on_http_200_in_body_provider_error():
+    requests = []
+    in_body_error = {
+        "id": "gen-err",
+        "error": {
+            "code": 502,
+            "message": "Upstream free tier overloaded",
+            "metadata": {"error_type": "provider_unavailable"},
+        },
+    }
+    client = model_client(
+        [
+            (200, in_body_error, {}),
+            (
+                200,
+                chat_response(
+                    "fallback evaluation",
+                    model="google/gemma-4-31b-it",
+                ),
+                {},
+            ),
+        ],
+        requests,
+    )
+
+    result = client.messages.create(
+        **evaluation_request_options("google/gemma-4-31b-it:free"),
+        messages=[{"role": "user", "content": "Evaluate section"}],
+    )
+
+    assert result.content[0].text == "fallback evaluation"
+    assert [json.loads(req.content)["model"] for req in requests] == [
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it",
+    ]
+    assert result.used_fallback is True
+    assert result.selected_model == "google/gemma-4-31b-it"
+    provenance = client.route_provenance(
+        ModelRoutePurpose.EVALUATION,
+        requested_model="google/gemma-4-31b-it:free",
+        requested_providers=("google-ai-studio",),
+    ).to_dict()
+    assert provenance["used_fallback"] is True
+    assert provenance["request_count"] == 1
+    assert provenance["attempts"] == [
+        {
+            "requested_model": "google/gemma-4-31b-it:free",
+            "selected_model": "google/gemma-4-31b-it:free",
+            "actual_model": None,
+            "provider": "google-ai-studio",
+            "outcome": "failed",
+            "error_code": "provider_unavailable",
+            "retryable": True,
+        },
+        {
+            "requested_model": "google/gemma-4-31b-it:free",
+            "selected_model": "google/gemma-4-31b-it",
+            "actual_model": "google/gemma-4-31b-it",
+            "provider": "TestProvider",
+            "outcome": "succeeded",
+            "error_code": None,
+            "retryable": False,
+        },
+    ]
+
+
+@pytest.mark.parametrize("finish_reason", ["cancelled", "error"])
+def test_model_client_falls_back_on_cancelled_or_error_finish_reason(finish_reason):
+    requests = []
+    client = model_client(
+        [
+            (
+                200,
+                chat_response(
+                    "partial",
+                    finish_reason=finish_reason,
+                    model="google/gemma-4-31b-it:free",
+                ),
+                {},
+            ),
+            (
+                200,
+                chat_response(
+                    "fallback complete",
+                    model="google/gemma-4-31b-it",
+                ),
+                {},
+            ),
+        ],
+        requests,
+    )
+
+    result = client.messages.create(
+        **evaluation_request_options("google/gemma-4-31b-it:free"),
+        messages=[{"role": "user", "content": "Evaluate section"}],
+    )
+
+    assert result.content[0].text == "fallback complete"
+    assert result.used_fallback is True
+    assert [json.loads(req.content)["model"] for req in requests] == [
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it",
+    ]
+    provenance = client.route_provenance(
+        ModelRoutePurpose.EVALUATION,
+        requested_model="google/gemma-4-31b-it:free",
+        requested_providers=("google-ai-studio",),
+    ).to_dict()
+    assert provenance["used_fallback"] is True
+    assert len(provenance["attempts"]) == 2
+    assert provenance["attempts"][0]["outcome"] == "failed"
+    assert provenance["attempts"][0]["error_code"] == "model_output_invalid"
+    assert provenance["attempts"][1]["outcome"] == "succeeded"
+    assert provenance["attempts"][1]["selected_model"] == "google/gemma-4-31b-it"
+
+
+def test_model_client_falls_back_after_persistent_empty_text_on_primary(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_args: None)
+    requests = []
+    client = model_client(
+        [
+            (200, chat_response("", model="google/gemma-4-31b-it:free"), {}),
+            (200, chat_response("", model="google/gemma-4-31b-it:free"), {}),
+            (200, chat_response("", model="google/gemma-4-31b-it:free"), {}),
+            (200, chat_response("fallback text", model="google/gemma-4-31b-it"), {}),
+        ],
+        requests,
+    )
+
+    result = client.messages.create(
+        **evaluation_request_options("google/gemma-4-31b-it:free"),
+        messages=[{"role": "user", "content": "Evaluate section"}],
+    )
+
+    assert result.content[0].text == "fallback text"
+    assert result.used_fallback is True
+    assert result.selected_model == "google/gemma-4-31b-it"
+    assert [json.loads(req.content)["model"] for req in requests] == [
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it",
+    ]
+    provenance = client.route_provenance(
+        ModelRoutePurpose.EVALUATION,
+        requested_model="google/gemma-4-31b-it:free",
+        requested_providers=("google-ai-studio",),
+    ).to_dict()
+    assert provenance["used_fallback"] is True
+    assert provenance["request_count"] == 1
+    assert [attempt["outcome"] for attempt in provenance["attempts"]] == [
+        "failed",
+        "failed",
+        "failed",
+        "succeeded",
+    ]
+    assert provenance["attempts"][-1]["selected_model"] == "google/gemma-4-31b-it"
+
+
+def test_model_client_expands_length_budget_on_primary_before_falling_back(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_args: None)
+    requests = []
+    client = model_client(
+        [
+            (200, chat_response('{"value":', finish_reason="length"), {}),
+            (200, chat_response('{"value":', finish_reason="length"), {}),
+            (200, chat_response('{"value":', finish_reason="length"), {}),
+            (
+                200,
+                chat_response('{"value":"from-fallback"}', model="google/gemma-4-31b-it"),
+                {},
+            ),
+        ],
+        requests,
+    )
+
+    result = client.messages.create(
+        **evaluation_request_options("google/gemma-4-31b-it:free"),
+        messages=[{"role": "user", "content": "Evaluate section"}],
+        response_format=StructuredResult,
+        max_tokens=16_384,
+    )
+
+    assert result.parsed == StructuredResult(value="from-fallback")
+    assert result.used_fallback is True
+    bodies = [json.loads(req.content) for req in requests]
+    assert [(body["model"], body["max_tokens"]) for body in bodies] == [
+        ("google/gemma-4-31b-it:free", 16_384),
+        ("google/gemma-4-31b-it:free", 32_768),
+        ("google/gemma-4-31b-it:free", 65_536),
+        ("google/gemma-4-31b-it", 16_384),
+    ]
+
+
+@pytest.mark.parametrize("error_type", ["provider_unavailable", "rate_limit_exceeded", "not_found"])
+def test_model_client_falls_back_on_http_200_choice_level_in_body_error(error_type):
+    requests = []
+    choice_error_body = chat_response("", model="google/gemma-4-31b-it:free")
+    choice_error_body["choices"][0]["error"] = {
+        "code": 502,
+        "message": f"Choice error: {error_type}",
+        "metadata": {"error_type": error_type},
+    }
+    client = model_client(
+        [
+            (200, choice_error_body, {}),
+            (200, chat_response("fallback choice ok", model="google/gemma-4-31b-it"), {}),
+        ],
+        requests,
+    )
+
+    result = client.messages.create(
+        **evaluation_request_options("google/gemma-4-31b-it:free"),
+        messages=[{"role": "user", "content": "Evaluate section"}],
+    )
+
+    assert result.content[0].text == "fallback choice ok"
+    assert result.used_fallback is True
+    assert [json.loads(req.content)["model"] for req in requests] == [
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-31b-it",
+    ]
+    provenance = client.route_provenance(
+        ModelRoutePurpose.EVALUATION,
+        requested_model="google/gemma-4-31b-it:free",
+        requested_providers=("google-ai-studio",),
+    ).to_dict()
+    assert provenance["used_fallback"] is True
+    assert len(provenance["attempts"]) == 2
+    assert provenance["attempts"][0]["outcome"] == "failed"
+    assert provenance["attempts"][1]["outcome"] == "succeeded"
