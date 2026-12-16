@@ -36,6 +36,12 @@ import {
   deleteDialogReducer,
   resolveReportDetailViewState,
 } from '@/lib/report-detail-machine';
+import {
+  applyEvaluationRetryPending,
+  invalidateReportSummaryQueries,
+  pruneDeletedReportFromCache,
+  reconcileReportDetailMetadata,
+} from '@/lib/report-cache';
 import { AuthGuard } from '@/components/auth-guard';
 import { ReportNarrative } from '@/components/report/report-narrative';
 import { SourceEvidence } from '@/components/report/source-evidence';
@@ -679,7 +685,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     },
     onSuccess: () => {
       dispatchDelete({ type: 'CONFIRM_SUCCEEDED' });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      pruneDeletedReportFromCache(queryClient, reportId);
       router.push('/reports');
     },
     onError: () => {
@@ -688,10 +694,14 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   });
   const evaluationMutation = useMutation({
     mutationFn: () => api.retryReportEvaluation(reportId),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['report', reportId] });
-      await queryClient.invalidateQueries({ queryKey: ['reports'] });
-      await queryClient.invalidateQueries({ queryKey: ['analytics'] });
+    onSuccess: () => {
+      applyEvaluationRetryPending(queryClient, reportId);
+      void reconcileReportDetailMetadata(
+        queryClient,
+        reportId,
+        () => api.getReport(reportId, false),
+      );
+      invalidateReportSummaryQueries(queryClient);
     },
   });
   const dispositionMutation = useMutation({
@@ -699,9 +709,12 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       api.appendReportDisposition(reportId, disposition, note)
     ),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['report', reportId] });
-      await queryClient.invalidateQueries({ queryKey: ['reports'] });
-      await queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      await reconcileReportDetailMetadata(
+        queryClient,
+        reportId,
+        () => api.getReport(reportId, false),
+      );
+      invalidateReportSummaryQueries(queryClient);
     },
   });
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation } from '@tanstack/react-query';
 import { ArrowDownTrayIcon } from '@heroicons/react/24/outline';
 
 import { api, ExportHandoffEligibilityError, type AnalystDisposition, type EvaluationVerdict, type ExportConfig, type Report, type ReviewStatus } from '@/lib/api';
@@ -127,7 +127,13 @@ export default function ExportPage() {
   });
   const [selectedReports, setSelectedReports] = useState<string[]>([]);
 
-  const { data: reportsData, isLoading, error: reportsError } = useQuery({
+  const {
+    data: reportsData,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    error: reportsError,
+  } = useQuery({
     queryKey: [
       'reports',
       'export-preview',
@@ -145,6 +151,7 @@ export default function ExportPage() {
       evaluation_verdicts: config.evaluation_verdicts,
       eligible_for_handoff: true,
     }, 1, 50),
+    placeholderData: keepPreviousData,
   });
 
   const { data: filterOptions } = useQuery({
@@ -209,6 +216,7 @@ export default function ExportPage() {
   );
 
   const handleReportSelection = React.useCallback((reportId: string, selected: boolean) => {
+    if (isPlaceholderData) return;
     resetExportMutation();
     setSelectedReports((prev) => {
       if (selected) {
@@ -216,9 +224,10 @@ export default function ExportPage() {
       }
       return prev.filter((id) => id !== reportId);
     });
-  }, [resetExportMutation]);
+  }, [isPlaceholderData, resetExportMutation]);
 
   const handleSelectAll = () => {
+    if (isPlaceholderData) return;
     resetExportMutation();
     setSelectedReports((prev) => toggleAllVisibleSelection(prev, visibleReportIds));
   };
@@ -244,7 +253,7 @@ export default function ExportPage() {
   const hasSelectedContentLayers = includedEvidenceLabels.length > 0;
   const exportScope = React.useMemo(
     () => getExportScopeState({
-      loading: isLoading,
+      loading: isLoading || isPlaceholderData,
       failed: scopeFailed,
       matchingCount,
       selectedCount,
@@ -256,6 +265,7 @@ export default function ExportPage() {
     }),
     [
       isLoading,
+      isPlaceholderData,
       scopeFailed,
       matchingCount,
       selectedCount,
@@ -446,12 +456,19 @@ export default function ExportPage() {
               <section className="border-t border-zinc-200 pt-6">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-zinc-950">Report selection</h2>
+                    <div className="flex items-center gap-3">
+                      <h2 className="text-base font-semibold text-zinc-950">Report selection</h2>
+                      {isPlaceholderData ? (
+                        <span role="status" aria-live="polite" className="text-sm text-zinc-500">
+                          Updating…
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="mt-1 text-sm leading-6 text-zinc-500">
                       Visible reports matching the handoff scope, with analyst disposition, readiness, evaluation gate, and threat markers.
                     </p>
                   </div>
-                  <button type="button" onClick={handleSelectAll} disabled={isLoading || Boolean(reportsError) || visibleReportIds.length === 0} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
+                  <button type="button" onClick={handleSelectAll} disabled={isLoading || isPlaceholderData || Boolean(reportsError) || visibleReportIds.length === 0} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
                     {allVisibleSelected ? 'Clear selection' : 'Select visible'}
                   </button>
                 </div>
@@ -470,12 +487,18 @@ export default function ExportPage() {
                       </p>
                     </div>
                   ) : reportsData?.reports.length ? (
-                    <div className="max-h-96 divide-y divide-zinc-200 overflow-y-auto border-y border-zinc-200">
+                    <div
+                      aria-busy={isFetching}
+                      className={`max-h-96 divide-y divide-zinc-200 overflow-y-auto border-y border-zinc-200 transition-opacity duration-150 ${
+                        isPlaceholderData ? 'opacity-65' : ''
+                      }`}
+                    >
                       {exportEvidenceRecords.map((record) => (
                         <ExportEvidenceQueueRecord
                           key={record.id}
                           record={record}
                           isSelected={selectedReportSet.has(record.id)}
+                          disabled={isPlaceholderData}
                           onSelectionChange={handleReportSelection}
                         />
                       ))}
@@ -553,24 +576,29 @@ export default function ExportPage() {
 function ExportEvidenceQueueRecord({
   record,
   isSelected,
+  disabled,
   onSelectionChange,
 }: {
   record: ExportEvidenceRecord;
   isSelected: boolean;
+  disabled: boolean;
   onSelectionChange: (reportId: string, selected: boolean) => void;
 }) {
   return (
     <label
       data-contract="Export.EvidenceQueueRecord.v1"
-      className={`flex min-w-0 cursor-pointer items-start gap-3 border-l-4 py-3 pl-3 pr-2 transition-colors ${
+      className={`flex min-w-0 items-start gap-3 border-l-4 py-3 pl-3 pr-2 transition-colors ${
+        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      } ${
         isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-zinc-100'
       }`}
     >
       <input
         type="checkbox"
         checked={isSelected}
+        disabled={disabled}
         onChange={(event) => onSelectionChange(record.id, event.target.checked)}
-        className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+        className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
       />
       <span className="min-w-0 flex-1">
         <span className="flex items-start justify-between gap-3">

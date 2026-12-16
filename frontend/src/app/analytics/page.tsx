@@ -2,7 +2,7 @@
 
 import { RecentActivityNotice } from '@/components/recent-activity-notice';
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 
 import { api, type GenerationErrorCode } from '@/lib/api';
 import { formatProcessingTime, formatRelativeTime } from '@/lib/utils';
@@ -61,9 +61,15 @@ export default function AnalyticsPage() {
 function AnalyticsReviewWorkspace() {
   const [timeRange, setTimeRange] = useState('30d');
 
-  const { data: analytics, isLoading, error } = useQuery({
+  const {
+    data: analytics,
+    isLoading,
+    isPlaceholderData,
+    error,
+  } = useQuery({
     queryKey: ['analytics', timeRange],
     queryFn: () => api.getAnalytics(timeRange),
+    placeholderData: keepPreviousData,
   });
 
   const {
@@ -198,7 +204,7 @@ function AnalyticsReviewWorkspace() {
     );
   }
 
-  if (error) {
+  if (error || !analytics) {
     return (
       <main className="overflow-x-hidden bg-[var(--surface-0)] px-6 py-16 lg:px-8">
         <div className="mx-auto max-w-2xl">
@@ -227,9 +233,19 @@ function AnalyticsReviewWorkspace() {
               selected window.
             </p>
           </div>
-          <label className="block min-w-0 sm:w-56">
-            <span className="block text-sm font-medium text-zinc-800">Review window</span>
+          <div className="min-w-0 sm:w-56">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="analytics-time-range" className="block text-sm font-medium text-zinc-800">
+                Review window
+              </label>
+              {isPlaceholderData ? (
+                <span role="status" aria-live="polite" className="text-sm text-zinc-500">
+                  Updating…
+                </span>
+              ) : null}
+            </div>
             <select
+              id="analytics-time-range"
               value={timeRange}
               onChange={(e) => setTimeRange(e.target.value)}
               className="mt-2 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-950 outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -238,9 +254,13 @@ function AnalyticsReviewWorkspace() {
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>
-          </label>
+          </div>
         </div>
 
+        <div
+          aria-busy={isPlaceholderData}
+          className={`transition-opacity duration-150 ${isPlaceholderData ? 'opacity-65' : ''}`}
+        >
         <dl
           data-contract="Analytics.MetricSignalStrip.v1"
           className="mt-10 grid gap-6 border-y border-zinc-200 py-6 sm:grid-cols-2 xl:grid-cols-4"
@@ -499,6 +519,7 @@ function AnalyticsReviewWorkspace() {
               )}
             </div>
           </section>
+        </div>
         </div>
       </div>
     </main>

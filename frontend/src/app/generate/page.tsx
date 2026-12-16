@@ -1,7 +1,7 @@
 'use client';
 
 import React, { Suspense, useReducer } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   DocumentMagnifyingGlassIcon,
@@ -15,6 +15,7 @@ import {
   type SiblingSeedSourceApp,
 } from '@/lib/api';
 import { getGenerationErrorMessage } from '@/lib/generation-errors';
+import { seedCreatedReportCache } from '@/lib/report-cache';
 import {
   buildGenerateCreateRequest,
   createGenerateSubmissionState,
@@ -88,6 +89,7 @@ export default function GeneratePage() {
 
 function GenerateWorkspace() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const initialTarget = searchParams.get('target') ?? '';
   const initialSeedContext = parseSeedQueryParams(searchParams);
@@ -100,7 +102,11 @@ function GenerateWorkspace() {
 
   const generateMutation = useMutation({
     mutationFn: (data: ReportCreateRequest) => api.createReport(data),
-    onSuccess: (result) => {
+    onSuccess: (result, variables) => {
+      seedCreatedReportCache(queryClient, {
+        reportId: result.report_id,
+        toolName: variables.tool_name,
+      });
       dispatch({ type: 'SUBMIT_SUCCEEDED', reportId: result.report_id });
       router.push(`/reports/${result.report_id}`);
     },
@@ -233,8 +239,9 @@ function GenerateWorkspace() {
                     <div>
                       <p className="text-sm font-medium text-blue-900">{presentation.statusHeading}</p>
                       <p className="mt-1 text-sm leading-6 text-blue-800">
-                        Research and synthesis can take a few minutes. Keep this page
-                        open — you&apos;ll be taken to the report when it&apos;s ready.
+                        Reserving the report record and opening live generation progress
+                        now. Research and synthesis can take a few minutes once the run
+                        starts.
                       </p>
                     </div>
                   </div>

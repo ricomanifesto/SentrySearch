@@ -1,0 +1,165 @@
+/**
+ * Post-commit React Query cache helpers for SentrySearch report mutations.
+ *
+ * Every helper updates the client cache only after the backend confirms a write
+ * (200 OK) and never fabricates backend-owned compliance or eligibility states.
+ */
+
+import type { QueryClient } from '@tanstack/react-query';
+import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
+
+export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: ['reports'] });
+  void queryClient.invalidateQueries({ queryKey: ['analytics'] });
+}
+
+export function buildQueuedReportDetailSeed({
+  reportId,
+  toolName,
+  createdAt = new Date().toISOString(),
+}: {
+  reportId: string;
+  toolName: string;
+  createdAt?: string;
+}): ReportDetail {
+  return {
+    id: reportId,
+    tool_name: toolName.trim(),
+    category: 'uncategorized',
+    threat_type: 'other',
+    classification_status: 'unrecorded',
+    claim_attribution_status: 'unattributed',
+    claim_attribution_version: null,
+    evidence_admissibility_status: 'unassessed',
+    evidence_admissibility_version: null,
+    evaluation_verdict: 'unrecorded',
+    evaluation_schema_version: null,
+    checks_passed: null,
+    checks_total: null,
+    blocking_failures: null,
+    advisory_failures: null,
+    quality_score: null,
+    created_at: createdAt,
+    processing_time_ms: 0,
+    status: 'generating',
+    generation_stage: 'queued',
+    generation_failure_stage: null,
+    generation_error_code: null,
+    generation_retryable: null,
+    generation_failure: null,
+    evaluation_status: 'unrecorded',
+    evaluation_error_code: null,
+    evaluation_attempts: 0,
+    evaluated_at: null,
+    review_status: 'generating',
+    analyst_disposition: 'unreviewed',
+    eligible_for_judgment: false,
+    eligible_for_acceptance: false,
+    eligible_for_handoff: false,
+    content_preview: null,
+    markdown_content: undefined,
+    threat_data: undefined,
+    web_sources: [],
+    search_tags: [],
+    generation_route: null,
+    research_route: null,
+    synthesis_route: null,
+    evaluation_route: null,
+    quality_assessment: null,
+    claim_attributions: [],
+    evidence_admissibility: null,
+    current_disposition: null,
+    disposition_history: [],
+  };
+}
+
+export function seedCreatedReportCache(
+  queryClient: QueryClient,
+  params: { reportId: string; toolName: string; createdAt?: string },
+): ReportDetail {
+  const seed = buildQueuedReportDetailSeed(params);
+  queryClient.setQueryData<ReportDetail>(['report', params.reportId], seed);
+  invalidateReportSummaryQueries(queryClient);
+  return seed;
+}
+
+function isPaginatedReportsResponse(data: unknown): data is PaginatedResponse<Report> {
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  const candidate = data as Partial<PaginatedResponse<Report>>;
+  return (
+    Array.isArray(candidate.reports)
+    && candidate.pagination !== null
+    && typeof candidate.pagination === 'object'
+    && typeof candidate.pagination.total === 'number'
+  );
+}
+
+export function pruneDeletedReportFromCache(
+  queryClient: QueryClient,
+  reportId: string,
+): void {
+  queryClient.removeQueries({ queryKey: ['report', reportId], exact: true });
+  queryClient.setQueriesData<unknown>({ queryKey: ['reports'] }, (cached: unknown) => {
+    if (!isPaginatedReportsResponse(cached)) {
+      return cached;
+    }
+    const remaining = cached.reports.filter((report) => report.id !== reportId);
+    const removedCount = cached.reports.length - remaining.length;
+    if (removedCount === 0) {
+      return cached;
+    }
+    const nextTotal = Math.max(0, cached.pagination.total - removedCount);
+    const limit = cached.pagination.limit > 0 ? cached.pagination.limit : 1;
+    const nextPages = nextTotal === 0 ? 0 : Math.ceil(nextTotal / limit);
+    return {
+      ...cached,
+      reports: remaining,
+      pagination: {
+        ...cached.pagination,
+        total: nextTotal,
+        pages: nextPages,
+      },
+    };
+  });
+  invalidateReportSummaryQueries(queryClient);
+}
+
+export async function reconcileReportDetailMetadata(
+  queryClient: QueryClient,
+  reportId: string,
+  fetchMetadata: () => Promise<ReportDetail>,
+): Promise<ReportDetail | null> {
+  try {
+    const latest = await fetchMetadata();
+    queryClient.setQueryData<ReportDetail>(['report', reportId], (cached) => ({
+      ...latest,
+      markdown_content: latest.markdown_content ?? cached?.markdown_content,
+    }));
+    return latest;
+  } catch {
+    void queryClient.invalidateQueries({ queryKey: ['report', reportId] });
+    return null;
+  }
+}
+
+export function applyEvaluationRetryPending(
+  queryClient: QueryClient,
+  reportId: string,
+): ReportDetail | undefined {
+  return queryClient.setQueryData<ReportDetail>(['report', reportId], (cached) => {
+    if (!cached) {
+      return cached;
+    }
+    return {
+      ...cached,
+      evaluation_status: 'pending',
+      evaluation_error_code: null,
+      review_status: 'evaluation_pending',
+      eligible_for_judgment: false,
+      eligible_for_acceptance: false,
+      eligible_for_handoff: false,
+    };
+  });
+}
