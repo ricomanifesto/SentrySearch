@@ -13,6 +13,7 @@
     "check:landing-surface": "node dev/check-landing-surface.mjs",
     "check:metadata-surface": "node dev/check-metadata-surface.mjs",
     "check:sample-surface": "node dev/check-sample-surface.mjs",
+    "check:sandbox-surface": "node dev/check-sandbox-surface.mjs",
     "check:report-detail-surface": "node dev/check-report-detail-surface.mjs",
     "check:reports-surface": "node dev/check-reports-surface.mjs",
     "check:search-surface": "node dev/check-search-surface.mjs",

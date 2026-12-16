@@ -80,13 +80,21 @@ export default function SampleReport() {
             <span className="font-medium text-zinc-950">Abridged sample record.</span> Read the
             report and check its sources, no account needed.
           </p>
-          <Link
-            href="/generate"
-            className="tactile-press group inline-flex items-center gap-1.5 rounded-sm py-1 text-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 transition-colors hover:text-blue-800 hover:decoration-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
-          >
-            Generate a report
-            <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-          </Link>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <Link
+              href="/sandbox"
+              className="rounded-sm py-1 text-sm font-medium text-zinc-800 underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-zinc-950 hover:decoration-[var(--accent-warm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+            >
+              Try interactive sandbox
+            </Link>
+            <Link
+              href="/generate"
+              className="tactile-press group inline-flex items-center gap-1.5 rounded-sm py-1 text-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 transition-colors hover:text-blue-800 hover:decoration-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+            >
+              Generate a report
+              <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
       </div>
 

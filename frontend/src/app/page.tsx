@@ -64,6 +64,13 @@ export default function Landing() {
               >
                 Read the sample report
               </Link>{' '}
+              or{' '}
+              <Link
+                href="/sandbox"
+                className="rounded-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 transition-colors hover:text-blue-800 hover:decoration-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
+              >
+                try the interactive sandbox
+              </Link>{' '}
               without an account.
             </p>
           </div>

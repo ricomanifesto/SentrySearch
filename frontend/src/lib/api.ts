@@ -27,16 +27,11 @@ import type {
   SearchFilters,
 } from './api-contracts';
 import { buildReportExport } from './report-export';
+import { ExportHandoffEligibilityError } from './export-readiness';
 import { EVALUATION_SCHEMA_VERSION } from './schema-versions';
 
 export type * from './api-contracts';
-
-export class ExportHandoffEligibilityError extends Error {
-  constructor(readonly blockedCount: number) {
-    super('The selected handoff scope contains ineligible reports.');
-    this.name = 'ExportHandoffEligibilityError';
-  }
-}
+export { ExportHandoffEligibilityError };
 
 // API Configuration
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001';

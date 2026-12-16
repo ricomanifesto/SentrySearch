@@ -1,0 +1,1208 @@
+/**
+ * Deterministic browser-local sandbox store for SentrySearch.
+ *
+ * Persists analyst disposition overlays in IndexedDB with automatic graceful
+ * in-memory fallback when IndexedDB is unavailable or restricted.
+ */
+
+import { ExportHandoffEligibilityError } from './export-readiness';
+import type {
+  AnalystDispositionEvent,
+  EvaluationVerdict,
+  ExportConfig,
+  ExportFormat,
+  ModelRouteProvenance,
+  QualityAssessment,
+  ReportDetail,
+  ReportSortField,
+  SortOrder,
+  StoredAnalystDisposition,
+} from './api-contracts';
+import { buildReportExport } from './report-export';
+import { formatTaxonomyLabel, resolveEvaluationVerdict } from './report-query';
+import { getRecordedConflictCount } from './review-attention';
+import {
+  CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+  EVALUATION_SCHEMA_VERSION,
+  EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+  GENERATION_FAILURE_SCHEMA_VERSION,
+} from './schema-versions';
+
+export const SANDBOX_DB_NAME = 'sentrysearch_local_sandbox_v1';
+export const SANDBOX_STORE_NAME = 'dispositions';
+const SANDBOX_DB_VERSION = 1;
+
+export type SandboxStorageMode = 'indexeddb' | 'memory';
+
+export interface SandboxQueryState {
+  query: string;
+  reviewState: string;
+  evaluationGate: '' | EvaluationVerdict;
+  sortBy: ReportSortField;
+  sortOrder: SortOrder;
+}
+
+export const defaultSandboxQuery: Readonly<SandboxQueryState> = Object.freeze({
+  query: '',
+  reviewState: 'all',
+  evaluationGate: '',
+  sortBy: 'created_at',
+  sortOrder: 'desc',
+});
+
+type SandboxDispositionErrorCode =
+  | 'ineligible_for_judgment'
+  | 'acceptance_blocked'
+  | 'conflict_note_required';
+
+export class SandboxDispositionError extends Error {
+  constructor(
+    readonly code: SandboxDispositionErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SandboxDispositionError';
+  }
+}
+
+interface SandboxDispositionOverlay {
+  report_id: string;
+  analyst_disposition: StoredAnalystDisposition;
+  current_disposition: AnalystDispositionEvent;
+  disposition_history: AnalystDispositionEvent[];
+  eligible_for_handoff: boolean;
+  updated_at: string;
+}
+
+const memoryOverlays = new Map<string, SandboxDispositionOverlay>();
+
+function makeStandardRoute(
+  model: string,
+  provider: string,
+  requestCount: number,
+  fallback?: { selected: string; actual: string; actualProvider: string },
+): ModelRouteProvenance {
+  return {
+    requested_models: [model],
+    requested_providers: [provider],
+    selected_models: [fallback ? fallback.selected : model],
+    actual_models: [fallback ? fallback.actual : model],
+    providers: [fallback ? fallback.actualProvider : provider],
+    used_fallback: Boolean(fallback),
+    request_count: requestCount,
+  };
+}
+
+function makePassedConsistency(checksTotal = 4) {
+  return {
+    was_evaluated: true,
+    passed: true,
+    checks_passed: checksTotal,
+    checks_total: checksTotal,
+    timeline_consistent: true,
+    technical_claims_consistent: true,
+    terminology_consistent: true,
+    evidence_boundaries_respected: true,
+    inconsistencies: [] as string[],
+    recommendations: [] as string[],
+  };
+}
+
+function makePassedAssessment(checksTotal = 28, sectionsTotal = 7): QualityAssessment {
+  const zeroFailures = { blocking_failures: 0, advisory_failures: 0 };
+  return {
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+    verdict: 'pass',
+    overall_score: null,
+    checks_passed: checksTotal,
+    checks_total: checksTotal,
+    ...zeroFailures,
+    needs_improvement: false,
+    critical_issues: [],
+    summary: {
+      total_sections: sectionsTotal,
+      evaluated_sections: sectionsTotal,
+      passed_sections: sectionsTotal,
+      enhance_sections: 0,
+      failed_sections: 0,
+      unavailable_sections: 0,
+      checks_passed: checksTotal,
+      checks_total: checksTotal,
+      ...zeroFailures,
+    },
+    consistency: makePassedConsistency(),
+  };
+}
+
+function makePassedSeedDefaults() {
+  return {
+    category: 'malware',
+    classification_status: 'recorded' as const,
+    claim_attribution_status: 'attributed' as const,
+    claim_attribution_version: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+    evidence_admissibility_status: 'passed' as const,
+    evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    evaluation_verdict: 'pass' as const,
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+    checks_passed: 28,
+    checks_total: 28,
+    blocking_failures: 0,
+    advisory_failures: 0,
+    quality_score: null,
+    status: 'completed' as const,
+    generation_stage: 'completed' as const,
+    evaluation_status: 'completed' as const,
+    evaluation_attempts: 1,
+    review_status: 'reviewable' as const,
+    eligible_for_judgment: true,
+    eligible_for_acceptance: true,
+    quality_assessment: makePassedAssessment(),
+  };
+}
+
+function makePassedAdmissibility(
+  operationalSources: number,
+  coveredClaims: number,
+): NonNullable<ReportDetail['evidence_admissibility']> {
+  return {
+    schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    status: 'passed',
+    source_observations: [],
+    indicator_observations: [],
+    blocking_findings: [],
+    summary: {
+      operationalSources,
+      contextSources: 0,
+      excludedSources: 0,
+      admittedIndicators: 0,
+      contextIndicators: 0,
+      rejectedIndicators: 0,
+      coveredOperationalClaims: coveredClaims,
+    },
+  };
+}
+
+const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
+  {
+    ...makePassedSeedDefaults(),
+    id: 'sandbox-sliver-c2',
+    tool_name: 'Sliver C2',
+    threat_type: 'post_exploitation_framework',
+    created_at: '2026-09-14T16:10:00.000Z',
+    processing_time_ms: 41200,
+    evaluated_at: '2026-09-14T16:12:00.000Z',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+    current_disposition: {
+      id: 'sandbox-seed-disp-sliver-1',
+      disposition: 'accepted',
+      note: 'Sources verified against ATT&CK S0633 and CISA advisory AA23-144A. Ready for SOC handoff.',
+      evaluation_attempt: 1,
+      created_at: '2026-09-14T16:30:00.000Z',
+      is_current: true,
+    },
+    disposition_history: [
+      {
+        id: 'sandbox-seed-disp-sliver-1',
+        disposition: 'accepted',
+        note: 'Sources verified against ATT&CK S0633 and CISA advisory AA23-144A. Ready for SOC handoff.',
+        evaluation_attempt: 1,
+        created_at: '2026-09-14T16:30:00.000Z',
+        is_current: true,
+      },
+    ],
+    content_preview:
+      'Open-source Go command-and-control framework with mTLS, WireGuard, HTTP(S), and DNS implant transports.',
+    markdown_content: [
+      '# Sliver C2',
+      '',
+      '## Executive Summary',
+      '',
+      'Sliver is an open-source adversary emulation framework written in Go that supports encrypted mTLS, WireGuard, HTTP(S), and DNS implants. [S1](#source-S1)',
+      '',
+      '## Observed Adversary Activity',
+      '',
+      '- Threat actors have adopted Sliver as a cross-platform command-and-control alternative for persistence and lateral movement after initial compromise. [S2](#source-S2)',
+      '',
+      '## Detection Guidance',
+      '',
+      '- Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories. [S1](#source-S1) [S2](#source-S2)',
+      '- Alert on unexpected `named pipe` pivoting and remote service creation immediately following anomalous outbound TLS sessions. [S2](#source-S2)',
+    ].join('\n'),
+    web_sources: [
+      {
+        source_id: 'S1',
+        title: 'MITRE ATT&CK: Sliver (S0633)',
+        url: 'https://attack.mitre.org/software/S0633/',
+        domain: 'attack.mitre.org',
+        access_date: '2026-09-14',
+        relevance_score: '0.99',
+        content_type: 'Threat knowledge base',
+        key_findings: 'Catalogs Sliver implant transports, execution capabilities, and mapped techniques.',
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+      },
+      {
+        source_id: 'S2',
+        title: 'CISA Advisory AA23-144A: BianLian and Sliver Operations',
+        url: 'https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-144a',
+        domain: 'cisa.gov',
+        access_date: '2026-09-14',
+        relevance_score: '0.95',
+        content_type: 'Government advisory',
+        key_findings: 'Documents operational threat-actor use of Sliver for command-and-control and lateral movement.',
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+      },
+    ],
+    claim_attributions: [
+      {
+        claim_class: 'threat_activity',
+        claim: 'Threat actors have adopted Sliver as a cross-platform command-and-control alternative for persistence and lateral movement.',
+        evidence_role: 'direct_evidence',
+        source_ids: ['S2'],
+      },
+      {
+        claim_class: 'detection_indicator',
+        claim: 'Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories.',
+        evidence_role: 'direct_evidence',
+        source_ids: ['S1', 'S2'],
+      },
+    ],
+    evidence_admissibility: makePassedAdmissibility(2, 2),
+    search_tags: ['sliver', 'c2', 'post-exploitation', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 8),
+  },
+  {
+    ...makePassedSeedDefaults(),
+    id: 'sandbox-brute-ratel',
+    tool_name: 'Brute Ratel C4',
+    threat_type: 'command_and_control',
+    created_at: '2026-09-14T15:20:00.000Z',
+    processing_time_ms: 48600,
+    evaluated_at: '2026-09-14T15:22:00.000Z',
+    analyst_disposition: 'unreviewed',
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [],
+    content_preview:
+      'Commercial red-team Badger payload observed in targeted intrusions using DLL sideloading and indirect syscalls.',
+    markdown_content: [
+      '# Brute Ratel C4',
+      '',
+      '## Executive Summary',
+      '',
+      'Brute Ratel C4 is a commercial red-team platform whose Badger implant has been abused in intrusion campaigns featuring ISO/LNK delivery and DLL sideloading. [S1](#source-S1)',
+      '',
+      '## Detection Guidance',
+      '',
+      '- Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths. [S1](#source-S1)',
+      '- Monitor in-memory payload execution coupled with anomalous outbound HTTPS beacon intervals. [S2](#source-S2)',
+    ].join('\n'),
+    web_sources: [
+      {
+        source_id: 'S1',
+        title: 'MITRE ATT&CK: Brute Ratel C4 (S1063)',
+        url: 'https://attack.mitre.org/software/S1063/',
+        domain: 'attack.mitre.org',
+        access_date: '2026-09-14',
+        relevance_score: '0.98',
+        content_type: 'Threat knowledge base',
+        key_findings: 'Details Badger payload techniques including DLL sideloading and defense evasion.',
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+      },
+      {
+        source_id: 'S2',
+        title: 'Unit 42: Brute Ratel C4 Abuse Analysis',
+        url: 'https://unit42.paloaltonetworks.com/brute-ratel-c4-tool/',
+        domain: 'unit42.paloaltonetworks.com',
+        access_date: '2026-09-14',
+        relevance_score: '0.94',
+        content_type: 'Threat research',
+        key_findings: 'Documents operational intrusion chains delivering Badger payloads via ISO containers.',
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+      },
+    ],
+    claim_attributions: [
+      {
+        claim_class: 'detection_indicator',
+        claim: 'Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths.',
+        evidence_role: 'direct_evidence',
+        source_ids: ['S1'],
+      },
+    ],
+    evidence_admissibility: makePassedAdmissibility(2, 1),
+    search_tags: ['brute-ratel', 'badger', 'c2', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 4),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 8),
+  },
+  {
+    id: 'sandbox-lockbit-conflict',
+    tool_name: 'LockBit 3.0 Affiliate Tradecraft',
+    category: 'malware',
+    threat_type: 'ransomware',
+    classification_status: 'reconciled',
+    claim_attribution_status: 'attributed',
+    claim_attribution_version: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+    evidence_admissibility_status: 'passed',
+    evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    evaluation_verdict: 'needs_enhancement',
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+    checks_passed: 25,
+    checks_total: 28,
+    blocking_failures: 0,
+    advisory_failures: 3,
+    quality_score: null,
+    created_at: '2026-09-14T13:45:00.000Z',
+    processing_time_ms: 54100,
+    status: 'completed',
+    generation_stage: 'completed',
+    evaluation_status: 'completed',
+    evaluation_attempts: 1,
+    evaluated_at: '2026-09-14T13:48:00.000Z',
+    review_status: 'needs_attention',
+    analyst_disposition: 'unreviewed',
+    eligible_for_judgment: true,
+    eligible_for_acceptance: true,
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [],
+    content_preview:
+      'Ransomware-as-a-service affiliate tooling profile with one recorded cross-section timeline inconsistency requiring analyst justification before acceptance.',
+    markdown_content: [
+      '# LockBit 3.0 Affiliate Tradecraft',
+      '',
+      '## Executive Summary',
+      '',
+      'LockBit 3.0 affiliates pair living-off-the-land reconnaissance with rapid Active Directory deployment and double-extortion staging. [S1](#source-S1)',
+      '',
+      '## Mitigation Priorities',
+      '',
+      '- Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification. [S1](#source-S1)',
+    ].join('\n'),
+    web_sources: [
+      {
+        source_id: 'S1',
+        title: 'CISA Joint Advisory AA23-165A: Understanding Ransomware Threat Actors: LockBit',
+        url: 'https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-165a',
+        domain: 'cisa.gov',
+        access_date: '2026-09-14',
+        relevance_score: '0.97',
+        content_type: 'Government advisory',
+        key_findings: 'Documents affiliate initial access, credential dumping, and Group Policy encryption patterns.',
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+      },
+    ],
+    claim_attributions: [
+      {
+        claim_class: 'mitigation_action',
+        claim: 'Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification.',
+        evidence_role: 'direct_evidence',
+        source_ids: ['S1'],
+      },
+    ],
+    evidence_admissibility: makePassedAdmissibility(1, 1),
+    quality_assessment: {
+      evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+      verdict: 'needs_enhancement',
+      overall_score: null,
+      checks_passed: 25,
+      checks_total: 28,
+      blocking_failures: 0,
+      advisory_failures: 3,
+      needs_improvement: true,
+      section_validations: {
+        detectionAndMitigation: {
+          section: 'detectionAndMitigation',
+          is_critical: true,
+          was_evaluated: true,
+          verdict: 'needs_enhancement',
+          checks_passed: 3,
+          checks_total: 5,
+          blocking_failures: 0,
+          advisory_failures: 2,
+          checks: [
+            {
+              check_id: 'detection.direct_source_citation',
+              label: 'Detection claims cite direct operational sources',
+              severity: 'advisory',
+              source: 'judge',
+              passed: false,
+              finding: 'Add a direct event-ID reference for Group Policy deployment telemetry.',
+            },
+          ],
+        },
+      },
+      summary: {
+        total_sections: 7,
+        evaluated_sections: 7,
+        passed_sections: 6,
+        enhance_sections: 1,
+        failed_sections: 0,
+        unavailable_sections: 0,
+        checks_passed: 25,
+        checks_total: 28,
+        blocking_failures: 0,
+        advisory_failures: 3,
+      },
+      consistency: {
+        was_evaluated: true,
+        passed: false,
+        checks_passed: 3,
+        checks_total: 4,
+        timeline_consistent: false,
+        technical_claims_consistent: true,
+        terminology_consistent: true,
+        evidence_boundaries_respected: true,
+        inconsistencies: [
+          'The executive summary references 2023 builder leakage while the campaign timeline cites 2024 affiliate infrastructure without reconciling the span.',
+        ],
+        recommendations: ['Reconcile the builder-leak date with the observed affiliate campaign window before reuse.'],
+      },
+    },
+    search_tags: ['lockbit', 'ransomware', 'advisory-conflict', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 10, {
+      selected: 'google/gemma-4-31b-it',
+      actual: 'google/gemma-4-31b-it',
+      actualProvider: 'Friendli',
+    }),
+  },
+  {
+    id: 'sandbox-noodle-rat-blocked',
+    tool_name: 'Noodle RAT (Admissibility Blocked)',
+    category: 'malware',
+    threat_type: 'remote_access_trojan',
+    classification_status: 'recorded',
+    claim_attribution_status: 'attributed',
+    claim_attribution_version: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+    evidence_admissibility_status: 'blocked',
+    evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    evaluation_verdict: 'fail',
+    evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+    checks_passed: 22,
+    checks_total: 28,
+    blocking_failures: 2,
+    advisory_failures: 4,
+    quality_score: null,
+    created_at: '2026-09-14T11:30:00.000Z',
+    processing_time_ms: 43900,
+    status: 'completed',
+    generation_stage: 'completed',
+    evaluation_status: 'completed',
+    evaluation_attempts: 1,
+    evaluated_at: '2026-09-14T11:33:00.000Z',
+    review_status: 'needs_attention',
+    analyst_disposition: 'unreviewed',
+    eligible_for_judgment: true,
+    eligible_for_acceptance: false,
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [
+      {
+        id: 'sandbox-seed-disp-noodle-prior',
+        disposition: 'accepted',
+        note: 'Historical acceptance from prior vintage before deterministic evidence checks flagged RFC 5737 space.',
+        evaluation_attempt: 0,
+        created_at: '2026-09-13T18:00:00.000Z',
+        is_current: false,
+      },
+    ],
+    content_preview:
+      'Fail-closed adversarial profile blocked by documentation-only IP space and an excluded training scenario source.',
+    markdown_content: [
+      '# Noodle RAT (Admissibility Blocked)',
+      '',
+      '> Synthetic sandbox record illustrating fail-closed evidence admissibility.',
+      '',
+      '## Quarantined Proposal',
+      '',
+      'A draft claim proposed blocking `198.51.100.42` based on a tabletop training card. Deterministic checks excluded the training source and rejected the RFC 5737 documentation IP, preventing acceptance and handoff.',
+    ].join('\n'),
+    web_sources: [],
+    claim_attributions: [
+      {
+        claim_class: 'detection_indicator',
+        claim: '198.51.100.42 is active Noodle RAT command-and-control infrastructure.',
+        evidence_role: 'direct_evidence',
+        source_ids: ['S1'],
+      },
+    ],
+    evidence_admissibility: {
+      schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+      status: 'blocked',
+      source_observations: [
+        {
+          source_id: 'S1',
+          title: 'Noodle RAT Incident-Response Tabletop Card',
+          url: 'https://malwareandmonsters.com/im-handbook/resources/scenario-cards/noodle-rat',
+          domain: 'malwareandmonsters.com',
+          purpose: 'excluded_non_operational',
+          disposition: 'excluded',
+          reason: 'Training, tabletop, or fictional scenario material is not operational evidence.',
+          rule_id: 'source.training-scenario',
+        },
+      ],
+      indicator_observations: [
+        {
+          claim_field: 'ips',
+          claim_index: 0,
+          value: '198.51.100.42',
+          disposition: 'rejected',
+          reason: 'Documentation-only TEST-NET-2 address space cannot be promoted as a malicious indicator.',
+          rule_id: 'indicator.ip-documentation',
+        },
+      ],
+      blocking_findings: [
+        'ips[0] was rejected: Documentation-only TEST-NET-2 address space cannot be promoted as a malicious indicator.',
+        'Operational claim cites S1, which is excluded_non_operational.',
+      ],
+      summary: {
+        operationalSources: 0,
+        contextSources: 0,
+        excludedSources: 1,
+        admittedIndicators: 0,
+        contextIndicators: 0,
+        rejectedIndicators: 1,
+        coveredOperationalClaims: 1,
+      },
+    },
+    quality_assessment: {
+      evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
+      verdict: 'fail',
+      overall_score: null,
+      checks_passed: 22,
+      checks_total: 28,
+      blocking_failures: 2,
+      advisory_failures: 4,
+      needs_improvement: true,
+      critical_issues: [
+        'Operational indicator 198.51.100.42 belongs to RFC 5737 documentation space.',
+        'Operational claim cites excluded training scenario source S1.',
+      ],
+      section_validations: {
+        detectionAndMitigation: {
+          section: 'detectionAndMitigation',
+          is_critical: true,
+          was_evaluated: true,
+          verdict: 'fail',
+          checks_passed: 2,
+          checks_total: 4,
+          blocking_failures: 2,
+          advisory_failures: 0,
+          checks: [
+            {
+              check_id: 'ioc_validity',
+              label: 'Operational indicators exclude documentation-only ranges',
+              severity: 'blocking',
+              source: 'deterministic',
+              passed: false,
+              finding: '198.51.100.42 belongs to RFC 5737 TEST-NET-2 documentation space.',
+            },
+          ],
+        },
+      },
+      summary: {
+        total_sections: 7,
+        evaluated_sections: 7,
+        passed_sections: 6,
+        enhance_sections: 0,
+        failed_sections: 1,
+        unavailable_sections: 0,
+        checks_passed: 22,
+        checks_total: 28,
+        blocking_failures: 2,
+        advisory_failures: 4,
+      },
+    },
+    search_tags: ['noodle-rat', 'blocked', 'evidence-safety', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 2),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 6),
+  },
+  {
+    id: 'sandbox-lumma-needs-eval',
+    tool_name: 'Lumma Stealer',
+    category: 'malware',
+    threat_type: 'infostealer',
+    classification_status: 'recorded',
+    claim_attribution_status: 'attributed',
+    claim_attribution_version: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+    evidence_admissibility_status: 'unassessed',
+    evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    evaluation_verdict: 'unrecorded',
+    evaluation_schema_version: null,
+    checks_passed: null,
+    checks_total: null,
+    blocking_failures: null,
+    advisory_failures: null,
+    quality_score: null,
+    created_at: '2026-09-14T09:15:00.000Z',
+    processing_time_ms: 36400,
+    status: 'completed',
+    generation_stage: 'completed',
+    evaluation_status: 'failed',
+    evaluation_error_code: 'evaluator_unavailable',
+    evaluation_attempts: 1,
+    evaluated_at: null,
+    review_status: 'needs_evaluation',
+    analyst_disposition: 'unreviewed',
+    eligible_for_judgment: false,
+    eligible_for_acceptance: false,
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [],
+    content_preview:
+      'Preserved infostealer draft whose evaluator run failed; judgment and handoff remain locked until evaluation succeeds.',
+    markdown_content: [
+      '# Lumma Stealer',
+      '',
+      '## Executive Summary',
+      '',
+      'Lumma Stealer is a C-based information stealer distributed through malvertising and fake verification lures to harvest browser credentials and session tokens. [S1](#source-S1)',
+      '',
+      '> Automated criterion evaluation failed for this draft. The narrative is preserved, but analyst judgment and export handoff remain locked.',
+    ].join('\n'),
+    web_sources: [
+      {
+        source_id: 'S1',
+        title: 'CISA Advisory: Lumma Stealer Distribution Patterns',
+        url: 'https://www.cisa.gov/news-events/alerts/2025/05/21/lumma-stealer',
+        domain: 'cisa.gov',
+        access_date: '2026-09-14',
+        relevance_score: '0.96',
+        content_type: 'Government alert',
+        key_findings: 'Summarizes credential theft mechanics and fake CAPTCHA delivery chains.',
+      },
+    ],
+    claim_attributions: [],
+    evidence_admissibility: {
+      schema_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+      status: 'unassessed',
+      source_observations: [],
+      indicator_observations: [],
+      blocking_findings: [],
+      summary: { operationalSources: 1, excludedSources: 0 },
+    },
+    quality_assessment: null,
+    search_tags: ['lumma', 'infostealer', 'needs-evaluation', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3, {
+      selected: 'google/gemma-4-26b-a4b-it',
+      actual: 'google/gemma-4-26b-a4b-it',
+      actualProvider: 'OpenRouter Fallback',
+    }),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: null,
+  },
+  {
+    id: 'sandbox-havoc-failed',
+    tool_name: 'Havoc C2',
+    category: 'malware',
+    threat_type: 'post_exploitation_framework',
+    classification_status: 'unrecorded',
+    claim_attribution_status: 'unattributed',
+    claim_attribution_version: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+    evidence_admissibility_status: 'unassessed',
+    evidence_admissibility_version: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+    evaluation_verdict: 'unrecorded',
+    evaluation_schema_version: null,
+    checks_passed: null,
+    checks_total: null,
+    blocking_failures: null,
+    advisory_failures: null,
+    quality_score: null,
+    created_at: '2026-09-14T08:05:00.000Z',
+    processing_time_ms: 14800,
+    status: 'failed',
+    generation_stage: 'failed',
+    generation_failure_stage: 'validating',
+    generation_error_code: 'provider_unavailable',
+    generation_retryable: true,
+    generation_failure: {
+      schema_version: GENERATION_FAILURE_SCHEMA_VERSION,
+      error_code: 'provider_unavailable',
+      retryable: true,
+      stage: 'validating',
+      route_attempts: [
+        {
+          requested_model: 'google/gemma-4-26b-a4b-it:free',
+          selected_model: 'google/gemma-4-26b-a4b-it:free',
+          provider: 'google-ai-studio',
+          outcome: 'failed',
+          error_code: 'provider_unavailable',
+          retryable: true,
+        },
+      ],
+    },
+    evaluation_status: 'unrecorded',
+    evaluation_attempts: 0,
+    evaluated_at: null,
+    review_status: 'generation_failed',
+    analyst_disposition: 'unreviewed',
+    eligible_for_judgment: false,
+    eligible_for_acceptance: false,
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [],
+    content_preview: 'Generation failed during section validation before a reviewable narrative was saved.',
+    markdown_content: undefined,
+    web_sources: [],
+    claim_attributions: [],
+    evidence_admissibility: null,
+    quality_assessment: null,
+    search_tags: ['havoc', 'failed-generation', 'sandbox'],
+    research_route: null,
+    synthesis_route: null,
+    evaluation_route: null,
+  },
+];
+
+export function createSandboxSeedReports(): ReportDetail[] {
+  return structuredClone(SANDBOX_SEED_CORPUS) as ReportDetail[];
+}
+
+function isAcceptanceAllowed(report: ReportDetail): boolean {
+  const verdict = resolveEvaluationVerdict(report);
+  return (
+    report.eligible_for_judgment === true &&
+    report.eligible_for_acceptance === true &&
+    report.evidence_admissibility_status === 'passed' &&
+    report.evaluation_status === 'completed' &&
+    verdict !== 'fail' &&
+    verdict !== 'unrecorded'
+  );
+}
+
+export function applySandboxDisposition(
+  report: ReportDetail,
+  disposition: StoredAnalystDisposition,
+  note = '',
+  nowIso: string = new Date().toISOString(),
+): ReportDetail {
+  if (!report.eligible_for_judgment) {
+    throw new SandboxDispositionError(
+      'ineligible_for_judgment',
+      'This sandbox record is not eligible for analyst judgment.',
+    );
+  }
+
+  const acceptanceAllowed = isAcceptanceAllowed(report);
+  if (disposition === 'accepted' && !acceptanceAllowed) {
+    throw new SandboxDispositionError(
+      'acceptance_blocked',
+      'Acceptance is blocked until evaluation and evidence admissibility pass.',
+    );
+  }
+
+  const trimmedNote = note.trim();
+  const conflictCount = getRecordedConflictCount(report.quality_assessment);
+  if (disposition === 'accepted' && conflictCount > 0 && trimmedNote.length === 0) {
+    throw new SandboxDispositionError(
+      'conflict_note_required',
+      'A justification note is required to accept a record with recorded conflicts.',
+    );
+  }
+
+  const priorHistory = report.disposition_history.map((event) => ({
+    ...event,
+    is_current: false,
+  }));
+
+  const nextEvent: AnalystDispositionEvent = {
+    id: `sandbox-disp-${report.id}-v${report.evaluation_attempts}-${priorHistory.length + 1}`,
+    disposition,
+    note: trimmedNote.length > 0 ? trimmedNote : null,
+    evaluation_attempt: report.evaluation_attempts,
+    created_at: nowIso,
+    is_current: true,
+  };
+
+  return {
+    ...report,
+    analyst_disposition: disposition,
+    current_disposition: nextEvent,
+    disposition_history: [...priorHistory, nextEvent],
+    eligible_for_acceptance: acceptanceAllowed,
+    eligible_for_handoff: acceptanceAllowed && disposition === 'accepted',
+  };
+}
+
+const VERDICT_SORT_RANK: Record<EvaluationVerdict, number | null> = {
+  pass: 4,
+  needs_enhancement: 3,
+  fail: 2,
+  legacy_likert: 1,
+  unrecorded: null,
+};
+
+function matchesReviewState(report: ReportDetail, reviewState: string): boolean {
+  if (!reviewState || reviewState === 'all') {
+    return true;
+  }
+  if (reviewState === 'actionable') {
+    if (report.review_status === 'generation_failed' || report.review_status === 'needs_evaluation') {
+      return true;
+    }
+    return (
+      (report.review_status === 'needs_attention' || report.review_status === 'reviewable') &&
+      (report.analyst_disposition === 'unreviewed' || report.analyst_disposition === 'needs_revision')
+    );
+  }
+  if (
+    reviewState === 'unreviewed' ||
+    reviewState === 'accepted' ||
+    reviewState === 'needs_revision' ||
+    reviewState === 'rejected'
+  ) {
+    return report.analyst_disposition === reviewState;
+  }
+  return report.review_status === reviewState;
+}
+
+function compareNullableNumbers(
+  left: number | null,
+  right: number | null,
+  direction: 1 | -1,
+): number {
+  if (left === null && right === null) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+  return (left - right) * direction;
+}
+
+export function querySandboxReports(
+  reports: readonly ReportDetail[],
+  queryState: Partial<SandboxQueryState> = {},
+): ReportDetail[] {
+  const merged: SandboxQueryState = { ...defaultSandboxQuery, ...queryState };
+  const needle = merged.query.trim().toLowerCase();
+  const direction: 1 | -1 = merged.sortOrder === 'asc' ? 1 : -1;
+
+  const filtered = reports.filter((report) => {
+    if (needle.length > 0) {
+      const searchable = [
+        report.tool_name,
+        report.category,
+        report.threat_type,
+        formatTaxonomyLabel(report.category),
+        formatTaxonomyLabel(report.threat_type),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!searchable.includes(needle)) {
+        return false;
+      }
+    }
+
+    if (!matchesReviewState(report, merged.reviewState)) {
+      return false;
+    }
+
+    if (merged.evaluationGate && resolveEvaluationVerdict(report) !== merged.evaluationGate) {
+      return false;
+    }
+
+    return true;
+  });
+
+  return [...filtered].sort((left, right) => {
+    let comparison = 0;
+    switch (merged.sortBy) {
+      case 'tool_name':
+        comparison = left.tool_name.localeCompare(right.tool_name, undefined, { sensitivity: 'base' }) * direction;
+        break;
+      case 'processing_time_ms':
+        comparison = (left.processing_time_ms - right.processing_time_ms) * direction;
+        break;
+      case 'evaluation_verdict':
+        comparison = compareNullableNumbers(
+          VERDICT_SORT_RANK[resolveEvaluationVerdict(left)],
+          VERDICT_SORT_RANK[resolveEvaluationVerdict(right)],
+          direction,
+        );
+        break;
+      case 'quality_score':
+        comparison = compareNullableNumbers(left.quality_score, right.quality_score, direction);
+        break;
+      case 'created_at':
+      default:
+        comparison = (Date.parse(left.created_at) - Date.parse(right.created_at)) * direction;
+        break;
+    }
+
+    return comparison !== 0 ? comparison : left.id.localeCompare(right.id);
+  });
+}
+
+export function exportSandboxPackage(
+  reports: readonly ReportDetail[],
+  config: ExportConfig,
+): string {
+  const maxReports =
+    typeof config.max_reports === 'number' && Number.isFinite(config.max_reports)
+      ? Math.max(1, Math.trunc(config.max_reports))
+      : reports.length || 1;
+
+  const selectedIds = [...new Set(config.selected_reports ?? [])];
+  if (selectedIds.length > 0) {
+    const byId = new Map(reports.map((report) => [report.id, report]));
+    let blockedCount = 0;
+    const selected: ReportDetail[] = [];
+
+    for (const id of selectedIds.slice(0, maxReports)) {
+      const report = byId.get(id);
+      if (!report || !report.eligible_for_handoff) {
+        blockedCount += 1;
+      } else {
+        selected.push(report);
+      }
+    }
+
+    if (blockedCount > 0) {
+      throw new ExportHandoffEligibilityError(blockedCount);
+    }
+
+    return buildReportExport(selected, config);
+  }
+
+  const eligible = reports
+    .filter((report) => report.eligible_for_handoff === true)
+    .slice(0, maxReports);
+
+  return buildReportExport(eligible, config);
+}
+
+function resolveIdbFactory(explicit?: IDBFactory | null): IDBFactory | null {
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  if (typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && globalThis.indexedDB) {
+    return globalThis.indexedDB;
+  }
+  return null;
+}
+
+function openSandboxDatabase(factory: IDBFactory): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    try {
+      const request = factory.open(SANDBOX_DB_NAME, SANDBOX_DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(SANDBOX_STORE_NAME)) {
+          db.createObjectStore(SANDBOX_STORE_NAME, { keyPath: 'report_id' });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function readIndexedDbOverlays(factory: IDBFactory): Promise<SandboxDispositionOverlay[]> {
+  const db = await openSandboxDatabase(factory);
+  try {
+    return await new Promise<SandboxDispositionOverlay[]>((resolve, reject) => {
+      const tx = db.transaction(SANDBOX_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SANDBOX_STORE_NAME);
+      const request = store.getAll();
+      request.onsuccess = () => resolve((request.result as SandboxDispositionOverlay[]) ?? []);
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB read failed'));
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function runSandboxWriteTransaction(
+  factory: IDBFactory,
+  operationLabel: string,
+  mutateStore: (store: IDBObjectStore) => void,
+): Promise<void> {
+  const db = await openSandboxDatabase(factory);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SANDBOX_STORE_NAME, 'readwrite');
+      mutateStore(tx.objectStore(SANDBOX_STORE_NAME));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB ${operationLabel} failed`));
+      tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB ${operationLabel} aborted`));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function writeIndexedDbOverlay(
+  factory: IDBFactory,
+  overlay: SandboxDispositionOverlay,
+): Promise<void> {
+  await runSandboxWriteTransaction(factory, 'write', (store) => {
+    store.put(overlay);
+  });
+}
+
+async function clearIndexedDbOverlays(factory: IDBFactory): Promise<void> {
+  await runSandboxWriteTransaction(factory, 'clear', (store) => {
+    store.clear();
+  });
+}
+
+function hydrateReportWithOverlay(
+  seed: ReportDetail,
+  overlay: SandboxDispositionOverlay | undefined,
+): ReportDetail {
+  if (!overlay || !seed.eligible_for_judgment) {
+    return seed;
+  }
+
+  const acceptanceAllowed = isAcceptanceAllowed(seed);
+  if (overlay.analyst_disposition === 'accepted' && !acceptanceAllowed) {
+    return {
+      ...seed,
+      eligible_for_acceptance: false,
+      eligible_for_handoff: false,
+    };
+  }
+
+  const conflictCount = getRecordedConflictCount(seed.quality_assessment);
+  const currentNote = overlay.current_disposition?.note?.trim() ?? '';
+  if (overlay.analyst_disposition === 'accepted' && conflictCount > 0 && currentNote.length === 0) {
+    return seed;
+  }
+
+  return {
+    ...seed,
+    analyst_disposition: overlay.analyst_disposition,
+    current_disposition: overlay.current_disposition,
+    disposition_history:
+      overlay.disposition_history.length > 0
+        ? overlay.disposition_history
+        : [overlay.current_disposition],
+    eligible_for_acceptance: acceptanceAllowed,
+    eligible_for_handoff: acceptanceAllowed && overlay.analyst_disposition === 'accepted',
+  };
+}
+
+function hydrateReports(overlays: Iterable<SandboxDispositionOverlay>): ReportDetail[] {
+  const overlayMap = new Map<string, SandboxDispositionOverlay>();
+  for (const overlay of overlays) {
+    overlayMap.set(overlay.report_id, overlay);
+  }
+  return createSandboxSeedReports().map((seed) =>
+    hydrateReportWithOverlay(seed, overlayMap.get(seed.id)),
+  );
+}
+
+export async function loadSandboxReports(
+  idbFactory?: IDBFactory | null,
+): Promise<{ reports: ReportDetail[]; storageMode: SandboxStorageMode }> {
+  const factory = resolveIdbFactory(idbFactory);
+  if (factory) {
+    try {
+      const overlays = await readIndexedDbOverlays(factory);
+      return { reports: hydrateReports(overlays), storageMode: 'indexeddb' };
+    } catch {
+      return { reports: hydrateReports(memoryOverlays.values()), storageMode: 'memory' };
+    }
+  }
+  return { reports: hydrateReports(memoryOverlays.values()), storageMode: 'memory' };
+}
+
+export async function recordSandboxDisposition(
+  reportId: string,
+  disposition: StoredAnalystDisposition,
+  note = '',
+  options: { nowIso?: string; idbFactory?: IDBFactory | null } = {},
+): Promise<{ reports: ReportDetail[]; updated: ReportDetail; storageMode: SandboxStorageMode }> {
+  const current = await loadSandboxReports(options.idbFactory);
+  const target = current.reports.find((report) => report.id === reportId);
+  if (!target) {
+    throw new SandboxDispositionError(
+      'ineligible_for_judgment',
+      'The requested sandbox record could not be found.',
+    );
+  }
+
+  const updated = applySandboxDisposition(target, disposition, note, options.nowIso);
+  const overlay: SandboxDispositionOverlay = {
+    report_id: updated.id,
+    analyst_disposition: disposition,
+    current_disposition: updated.current_disposition!,
+    disposition_history: updated.disposition_history,
+    eligible_for_handoff: updated.eligible_for_handoff,
+    updated_at: updated.current_disposition!.created_at,
+  };
+
+  let storageMode: SandboxStorageMode = 'memory';
+  const factory = resolveIdbFactory(options.idbFactory);
+  if (factory) {
+    try {
+      await writeIndexedDbOverlay(factory, overlay);
+      storageMode = 'indexeddb';
+    } catch {
+      memoryOverlays.set(overlay.report_id, overlay);
+      storageMode = 'memory';
+    }
+  } else {
+    memoryOverlays.set(overlay.report_id, overlay);
+  }
+
+  const nextReports = current.reports.map((report) =>
+    report.id === updated.id ? updated : report,
+  );
+  return { reports: nextReports, updated, storageMode };
+}
+
+export const SANDBOX_EXPORT_FORMATS: Readonly<
+  Record<ExportFormat, { ext: string; mime: string; label: string }>
+> = Object.freeze({
+  json: { ext: 'json', mime: 'application/json', label: 'JSON' },
+  csv: { ext: 'csv', mime: 'text/csv', label: 'CSV' },
+  markdown: { ext: 'md', mime: 'text/markdown', label: 'Markdown' },
+  xml: { ext: 'xml', mime: 'application/xml', label: 'XML' },
+});
+
+export function resolveSelectedSandboxReport(
+  reports: readonly ReportDetail[],
+  visibleReports: readonly ReportDetail[],
+  selectedId: string,
+): ReportDetail | null {
+  return (
+    visibleReports.find((item) => item.id === selectedId) ??
+    visibleReports[0] ??
+    reports.find((item) => item.id === selectedId) ??
+    reports[0] ??
+    null
+  );
+}
+
+export async function resetSandboxDispositions(
+  idbFactory?: IDBFactory | null,
+): Promise<{ reports: ReportDetail[]; storageMode: SandboxStorageMode }> {
+  memoryOverlays.clear();
+  const factory = resolveIdbFactory(idbFactory);
+  if (factory) {
+    try {
+      await clearIndexedDbOverlays(factory);
+      return { reports: createSandboxSeedReports(), storageMode: 'indexeddb' };
+    } catch {
+      return { reports: createSandboxSeedReports(), storageMode: 'memory' };
+    }
+  }
+  return { reports: createSandboxSeedReports(), storageMode: 'memory' };
+}

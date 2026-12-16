@@ -35,7 +35,12 @@ export function isPublicEntryRoute(pathname?: string | null): boolean {
   if (!pathname) {
     return false;
   }
-  return pathname === '/' || pathname === '/sample' || pathname.startsWith('/auth/');
+  return (
+    pathname === '/' ||
+    pathname === '/sample' ||
+    pathname === '/sandbox' ||
+    pathname.startsWith('/auth/')
+  );
 }
 
 export function NavigationSessionActions({

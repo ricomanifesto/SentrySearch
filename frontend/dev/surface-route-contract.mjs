@@ -30,6 +30,12 @@ export const routeSurfaces = [
     guard: 'dev/check-sample-surface.mjs',
   },
   {
+    route: '/sandbox',
+    page: 'src/app/sandbox/page.tsx',
+    script: 'check:sandbox-surface',
+    guard: 'dev/check-sandbox-surface.mjs',
+  },
+  {
     route: '/analytics',
     page: 'src/app/analytics/page.tsx',
     script: 'check:analytics-surface',

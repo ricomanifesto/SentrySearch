@@ -1,3 +1,10 @@
+export class ExportHandoffEligibilityError extends Error {
+  constructor(readonly blockedCount: number) {
+    super('The selected handoff scope contains ineligible reports.');
+    this.name = 'ExportHandoffEligibilityError';
+  }
+}
+
 export type ExportPackagePhase =
   | 'checking_scope'
   | 'scope_unavailable'
