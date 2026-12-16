@@ -64,8 +64,16 @@ def test_production_origin_preflights(origin, status):
     )
 
 
-def test_smoke_api_exercises_local_auth_boundary_without_live_services():
+def test_smoke_api_exercises_local_auth_boundary_without_live_services(capsys):
     assert asyncio.run(run_checks()) == 0
+    summary = capsys.readouterr().out.splitlines()
+    assert summary[:4] == [
+        "SentrySearch API smoke checks passed",
+        "  root: SentrySearch API 1.0.0",
+        "  health: degraded / disconnected",
+        "  readiness: HTTP 503",
+    ]
+    assert summary[4].startswith("  create report without auth: HTTP ")
 
 
 def test_health_check_redacts_internal_exception(monkeypatch, caplog):

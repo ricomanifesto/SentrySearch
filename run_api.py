@@ -6,6 +6,7 @@ Launch the FastAPI server for frontend integration.
 Optimized for development and Vercel deployment.
 """
 
+import logging
 import os
 from dotenv import load_dotenv
 
@@ -17,14 +18,17 @@ if __name__ == "__main__":
     import uvicorn
     from src.api.main import app
 
-    print("Starting SentrySearch API Server")
-    print("API Documentation: http://localhost:8001/api/docs")
-    print("Health Check: http://localhost:8001/api/health")
-
-    # Get port from environment (Railway sets this automatically)
     port = int(os.getenv("PORT", 8001))
-
-    print(f"Starting on port {port}")
+    logging.basicConfig()
+    logger = logging.getLogger("sentrysearch.launcher")
+    logger.setLevel(logging.INFO)
+    logger.info(
+        "Starting SentrySearch API on port %d. Docs http://localhost:%d/api/docs "
+        "Health http://localhost:%d/api/health",
+        port,
+        port,
+        port,
+    )
 
     uvicorn.run(
         app,

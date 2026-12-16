@@ -10,17 +10,14 @@
 # The multi-architecture base image, the build-only uv installer, and the init
 # binary are pinned by digest. Update them deliberately and rerun
 # dev/check_service_images.py.
-ARG TARGETARCH
 ARG PYTHON_IMAGE=docker.io/library/python:3.11-slim-bookworm@sha256:0a310eeecf4e1f5a0743f9a6520c90c88d089c903ca5fd283f501e3a805f5f89
 
 # tini v0.19.0 static release assets; checksums match the release's .sha256sum files.
-FROM scratch AS init-amd64
+FROM scratch AS init
 ADD --checksum=sha256:c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee \
-    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 /tini
-FROM scratch AS init-arm64
+    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 /tini-amd64
 ADD --checksum=sha256:eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9 \
-    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64 /tini
-FROM init-${TARGETARCH} AS init
+    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64 /tini-arm64
 
 FROM ${PYTHON_IMAGE} AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
@@ -41,15 +38,17 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     rm -f /app/.venv/.lock && chmod -R go-w /app/.venv
 
 FROM ${PYTHON_IMAGE}
+ARG TARGETARCH
 # Generation writes process-local traces and metrics relative to the working
 # directory. Give the service a private scratch directory instead of /app.
-RUN groupadd --system --gid 10001 sentrysearch && \
+RUN case "$TARGETARCH" in amd64|arm64) ;; *) exit 1 ;; esac && \
+    groupadd --system --gid 10001 sentrysearch && \
     useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
         --shell /usr/sbin/nologin sentrysearch && \
     install -d -o 10001 -g 10001 -m 0700 /var/lib/sentrysearch
 # Root-owned application files. Only the release entry points are copied from
 # dev/; test tools, fixtures, the frontend, and local env files are excluded.
-COPY --from=init --chmod=0755 /tini /usr/local/bin/tini
+COPY --from=init --chmod=0755 /tini-${TARGETARCH} /usr/local/bin/tini
 COPY --from=build /app/.venv /app/.venv
 COPY run_api.py /app/
 COPY src /app/src
