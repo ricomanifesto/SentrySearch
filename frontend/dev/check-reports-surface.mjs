@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const reportsPagePath = resolve(here, '../src/app/reports/page.tsx');
 const apiPath = resolve(here, '../src/lib/api.ts');
@@ -78,4 +80,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Reports surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Reports', expectations.length);

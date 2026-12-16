@@ -2,14 +2,14 @@
 
 import { useReducer, useState } from "react"
 import Link from "next/link"
-import { useAuth } from "@/contexts/AuthContext"
+import { useAuth } from "@/contexts/auth-context"
 import {
   AuthFrame,
   AuthNotice,
   authFieldClass,
   authLinkClass,
   authPrimaryButtonClass,
-} from "@/components/auth/AuthFrame"
+} from "@/components/auth/auth-frame"
 import { meetsPasswordPolicy, passwordPolicySummary } from "@/lib/password-policy"
 import {
   authFormReducer,

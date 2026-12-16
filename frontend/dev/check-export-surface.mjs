@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const pagePath = resolve(here, '../src/app/export/page.tsx');
 const source = await readFile(pagePath, 'utf8');
@@ -72,4 +74,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Export surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Export', expectations.length);

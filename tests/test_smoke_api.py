@@ -1653,7 +1653,7 @@ def test_public_docs_do_not_reference_private_workflow_sources():
 def test_frontend_supabase_client_is_build_safe_without_preview_env():
     supabase_client = read_text("frontend/src/lib/supabase.ts")
     api_client = read_text("frontend/src/lib/api.ts")
-    auth_context = read_text("frontend/src/contexts/AuthContext.tsx")
+    auth_context = read_text("frontend/src/contexts/auth-context.tsx")
 
     assert "function hasSupabaseConfig()" in supabase_client
     assert "Supabase configuration is missing" in supabase_client

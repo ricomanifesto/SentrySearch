@@ -2,6 +2,8 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const landingPath = resolve(here, '../src/app/page.tsx');
 const publicContextPath = resolve(here, '../src/lib/public-context.ts');
@@ -127,4 +129,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Landing surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Landing', expectations.length);

@@ -12,9 +12,9 @@ import {
 
 import { api, DASHBOARD_ANALYTICS_QUERY_KEY } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/utils';
-import { ActivityFeed } from '@/components/ActivityFeed';
-import { AuthGuard } from '@/components/AuthGuard';
-import { DashboardBriefingSignals } from '@/components/DashboardBriefingSignals';
+import { ActivityFeed } from '@/components/activity-feed';
+import { AuthGuard } from '@/components/auth-guard';
+import { DashboardBriefingSignals } from '@/components/dashboard-briefing-signals';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';

@@ -2,11 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboardPath = resolve(here, '../src/app/dashboard/page.tsx');
-const activityFeedPath = resolve(here, '../src/components/ActivityFeed.tsx');
-const navigationPath = resolve(here, '../src/components/layout/Navigation.tsx');
-const briefingSignalsPath = resolve(here, '../src/components/DashboardBriefingSignals.tsx');
+const activityFeedPath = resolve(here, '../src/components/activity-feed.tsx');
+const navigationPath = resolve(here, '../src/components/layout/navigation.tsx');
+const briefingSignalsPath = resolve(here, '../src/components/dashboard-briefing-signals.tsx');
 const dashboard = await readFile(dashboardPath, 'utf8');
 const activityFeed = await readFile(activityFeedPath, 'utf8');
 const navigation = await readFile(navigationPath, 'utf8');
@@ -270,4 +272,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Dashboard surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Dashboard', expectations.length);

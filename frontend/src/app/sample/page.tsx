@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeftIcon, ArrowRightIcon, ArrowUpRightIcon, ChevronDownIcon } from '@heroicons/react/24/outline';
 
-import { WorkspaceHandoff } from '@/components/WorkspaceHandoff';
-import { ReportNarrative } from '@/components/report/ReportNarrative';
-import { SourceEvidence } from '@/components/report/SourceEvidence';
+import { WorkspaceHandoff } from '@/components/workspace-handoff';
+import { ReportNarrative } from '@/components/report/report-narrative';
+import { SourceEvidence } from '@/components/report/source-evidence';
 import { NEWSLETTER_URL } from '@/lib/public-context';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT } from '@/lib/sample-report';

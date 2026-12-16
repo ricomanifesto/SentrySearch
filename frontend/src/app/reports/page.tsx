@@ -30,7 +30,7 @@ import {
   type ReportQueryState,
 } from '@/lib/report-query';
 import { formatDate, formatProcessingTime, formatRelativeTime } from '@/lib/utils';
-import { AuthGuard } from '@/components/AuthGuard';
+import { AuthGuard } from '@/components/auth-guard';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';

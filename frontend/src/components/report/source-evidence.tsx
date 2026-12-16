@@ -5,7 +5,7 @@ import type {
 } from '@/lib/api-contracts';
 
 import { getSafeExternalUrl } from './report-links';
-import { SourceJumpFocus } from './SourceJumpFocus';
+import { SourceJumpFocus } from './source-jump-focus';
 
 type SourceEvidenceProps = {
   sources: ReportSource[];

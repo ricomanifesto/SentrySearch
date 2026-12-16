@@ -23,12 +23,12 @@ import {
   AuthProvider,
   subscribeToAuthSession,
   type AuthContextType,
-} from '../src/contexts/AuthContext';
+} from '../src/contexts/auth-context';
 import {
   Navigation,
   NavigationSessionActions,
   isPublicEntryRoute,
-} from '../src/components/layout/Navigation';
+} from '../src/components/layout/navigation';
 import { resetSupabaseClientCache } from '../src/lib/supabase';
 
 const noopAuthAction = async () => ({ error: null });

@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const settingsPage = readFileSync(resolve(process.cwd(), 'src/app/settings/page.tsx'), 'utf8');
 const packageJson = readFileSync(resolve(process.cwd(), 'package.json'), 'utf8');
 
@@ -33,4 +35,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Settings surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Settings', expectations.length);

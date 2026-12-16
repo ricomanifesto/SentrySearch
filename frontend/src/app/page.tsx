@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRightIcon } from '@heroicons/react/24/outline';
 
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth } from '@/contexts/auth-context';
 import { PORTFOLIO_SIBLING_LINKS } from '@/lib/public-context';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT, SAMPLE_REPORT_CARD } from '@/lib/sample-report';

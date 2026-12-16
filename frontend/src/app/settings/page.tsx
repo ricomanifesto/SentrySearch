@@ -1,7 +1,7 @@
 "use client"
 
-import { useAuth } from "@/contexts/AuthContext"
-import { AuthGuard } from "@/components/AuthGuard"
+import { useAuth } from "@/contexts/auth-context"
+import { AuthGuard } from "@/components/auth-guard"
 
 const generationPolicy = [
   {

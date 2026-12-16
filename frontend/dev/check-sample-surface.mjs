@@ -2,11 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const samplePath = resolve(here, '../src/app/sample/page.tsx');
 const sample = await readFile(samplePath, 'utf8');
 const sampleReport = await readFile(resolve(here, '../src/lib/sample-report.ts'), 'utf8');
-const sourceEvidence = await readFile(resolve(here, '../src/components/report/SourceEvidence.tsx'), 'utf8');
+const sourceEvidence = await readFile(resolve(here, '../src/components/report/source-evidence.tsx'), 'utf8');
 
 const expectations = [
   {
@@ -211,4 +213,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Sample surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Sample', expectations.length);

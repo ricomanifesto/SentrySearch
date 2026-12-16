@@ -21,7 +21,7 @@ import {
 } from '@/lib/api';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { formatRelativeTime } from '@/lib/utils';
-import { RecentActivityNotice } from '@/components/RecentActivityNotice';
+import { RecentActivityNotice } from '@/components/recent-activity-notice';
 
 type ActivityTrailRow = {
   id: string;

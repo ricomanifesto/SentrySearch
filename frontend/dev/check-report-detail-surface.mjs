@@ -2,19 +2,21 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const detailPath = resolve(here, '../src/app/reports/[id]/page.tsx');
 const source = await readFile(detailPath, 'utf8');
 const routeSource = await readFile(
-  resolve(here, '../src/components/report/RouteProvenance.tsx'),
+  resolve(here, '../src/components/report/route-provenance.tsx'),
   'utf8',
 );
 const reviewStatusSource = await readFile(
-  resolve(here, '../src/components/report/ReviewStatusBanner.tsx'),
+  resolve(here, '../src/components/report/review-status-banner.tsx'),
   'utf8',
 );
 const sourceEvidenceSource = await readFile(
-  resolve(here, '../src/components/report/SourceEvidence.tsx'),
+  resolve(here, '../src/components/report/source-evidence.tsx'),
   'utf8',
 );
 const reportStatusSource = await readFile(
@@ -22,7 +24,7 @@ const reportStatusSource = await readFile(
   'utf8',
 );
 const dispositionSource = await readFile(
-  resolve(here, '../src/components/report/AnalystDispositionPanel.tsx'),
+  resolve(here, '../src/components/report/analyst-disposition-panel.tsx'),
   'utf8',
 );
 const attentionSource = await readFile(resolve(here, '../src/lib/review-attention.ts'), 'utf8');
@@ -131,4 +133,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Report detail surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Report detail', expectations.length);

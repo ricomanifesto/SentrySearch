@@ -12,7 +12,7 @@ import {
   getEvaluationGatePresentation,
 } from '@/lib/report-query';
 import { formatDate, downloadAsFile } from '@/lib/utils';
-import { AuthGuard } from '@/components/AuthGuard';
+import { AuthGuard } from '@/components/auth-guard';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 import {

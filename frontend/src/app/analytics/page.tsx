@@ -1,12 +1,12 @@
 'use client';
 
-import { RecentActivityNotice } from '@/components/RecentActivityNotice';
+import { RecentActivityNotice } from '@/components/recent-activity-notice';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { api, type GenerationErrorCode } from '@/lib/api';
 import { formatProcessingTime, formatRelativeTime } from '@/lib/utils';
-import { AuthGuard } from '@/components/AuthGuard';
+import { AuthGuard } from '@/components/auth-guard';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getRouteQualityPresentation } from '@/lib/route-quality';

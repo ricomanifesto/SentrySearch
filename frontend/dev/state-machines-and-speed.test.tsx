@@ -34,8 +34,8 @@ import {
   NARRATIVE_REMARK_PLUGINS,
   narrativeMarkdown,
   ReportNarrative,
-} from '../src/components/report/ReportNarrative';
-import { ActivityFeed } from '../src/components/ActivityFeed';
+} from '../src/components/report/report-narrative';
+import { ActivityFeed } from '../src/components/activity-feed';
 import { splitReportContent } from '../src/lib/report-content';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type { AnalyticsDashboard, ClaimAttributionEntry } from '../src/lib/api-contracts';

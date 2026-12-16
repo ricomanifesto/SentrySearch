@@ -2,21 +2,23 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const signInPath = resolve(here, '../src/app/auth/signin/page.tsx');
 const signUpPath = resolve(here, '../src/app/auth/signup/page.tsx');
 const forgotPasswordPath = resolve(here, '../src/app/auth/forgot-password/page.tsx');
 const resetPasswordPath = resolve(here, '../src/app/auth/reset-password/page.tsx');
-const authFramePath = resolve(here, '../src/components/auth/AuthFrame.tsx');
-const authGuardPath = resolve(here, '../src/components/AuthGuard.tsx');
-const authContextPath = resolve(here, '../src/contexts/AuthContext.tsx');
-const turnstilePath = resolve(here, '../src/components/auth/TurnstileWidget.tsx');
+const authFramePath = resolve(here, '../src/components/auth/auth-frame.tsx');
+const authGuardPath = resolve(here, '../src/components/auth-guard.tsx');
+const authContextPath = resolve(here, '../src/contexts/auth-context.tsx');
+const turnstilePath = resolve(here, '../src/components/auth/turnstile-widget.tsx');
 const passwordPolicyPath = resolve(here, '../src/lib/password-policy.ts');
 const authNextPath = resolve(here, '../src/lib/auth-next.ts');
 const settingsPath = resolve(here, '../src/app/settings/page.tsx');
 const globalsPath = resolve(here, '../src/app/globals.css');
 const layoutPath = resolve(here, '../src/app/layout.tsx');
-const navPath = resolve(here, '../src/components/layout/Navigation.tsx');
+const navPath = resolve(here, '../src/components/layout/navigation.tsx');
 
 const signIn = await readFile(signInPath, 'utf8');
 const signUp = await readFile(signUpPath, 'utf8');
@@ -348,4 +350,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Auth surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Auth', expectations.length);

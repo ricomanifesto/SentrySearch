@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useReducer, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
-import { useAuth } from "@/contexts/AuthContext"
+import { useAuth } from "@/contexts/auth-context"
 import {
   AuthFrame,
   authFieldClass,
   authLinkClass,
   authPrimaryButtonClass,
-} from "@/components/auth/AuthFrame"
-import { TurnstileWidget } from "@/components/auth/TurnstileWidget"
+} from "@/components/auth/auth-frame"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 import { getSafeNextPath } from "@/lib/auth-next"
 import {
   authFormReducer,

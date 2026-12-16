@@ -3,6 +3,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const layoutPath = resolve(here, '../src/app/layout.tsx');
 const samplePagePath = resolve(here, '../src/app/sample/page.tsx');
@@ -434,4 +436,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Metadata surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Metadata', expectations.length);

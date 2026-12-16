@@ -5,11 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { ReportNarrative } from '../src/components/report/ReportNarrative';
-import { ReviewStatusBanner } from '../src/components/report/ReviewStatusBanner';
-import { SourceEvidence } from '../src/components/report/SourceEvidence';
-import { GenerationProgress } from '../src/components/report/GenerationProgress';
-import { RouteProvenance } from '../src/components/report/RouteProvenance';
+import { ReportNarrative } from '../src/components/report/report-narrative';
+import { ReviewStatusBanner } from '../src/components/report/review-status-banner';
+import { SourceEvidence } from '../src/components/report/source-evidence';
+import { GenerationProgress } from '../src/components/report/generation-progress';
+import { RouteProvenance } from '../src/components/report/route-provenance';
 import { getQualityLabel } from '../src/lib/report-query';
 import { getReviewAttentionSummary } from '../src/lib/review-attention';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';

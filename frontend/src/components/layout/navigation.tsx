@@ -8,7 +8,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth } from '@/contexts/auth-context';
 import {
   DocumentTextIcon,
   ChartBarIcon,
@@ -21,7 +21,7 @@ import {
   Cog6ToothIcon,
 } from '@heroicons/react/24/outline';
 import { cn } from '@/lib/utils';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { ThemeToggle } from '@/components/theme-toggle';
 
 const navigation = [
   { name: 'Briefing', href: '/dashboard', icon: ChartBarIcon },

@@ -23,7 +23,7 @@ import {
   getGenerateSubmissionPresentation,
   parseSeedQueryParams,
 } from '@/lib/generate-submission-machine';
-import { AuthGuard } from '@/components/AuthGuard';
+import { AuthGuard } from '@/components/auth-guard';
 
 const SEED_SOURCE_LABELS: Record<SiblingSeedSourceApp, string> = {
   sentrydigest: 'SentryDigest',

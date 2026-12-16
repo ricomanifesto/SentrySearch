@@ -5,15 +5,15 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AxiosError, AxiosHeaders } from 'axios';
 
-import { DashboardBriefingSignals } from '../src/components/DashboardBriefingSignals';
-import { ReviewStatusBanner } from '../src/components/report/ReviewStatusBanner';
+import { DashboardBriefingSignals } from '../src/components/dashboard-briefing-signals';
+import { ReviewStatusBanner } from '../src/components/report/review-status-banner';
 import {
   AnalystDispositionPanel,
   HITSTOP_FREEZE_MS,
   HITSTOP_RELEASE_MS,
-} from '../src/components/report/AnalystDispositionPanel';
-import { GenerationProgress } from '../src/components/report/GenerationProgress';
-import { NavigationSessionActions } from '../src/components/layout/Navigation';
+} from '../src/components/report/analyst-disposition-panel';
+import { GenerationProgress } from '../src/components/report/generation-progress';
+import { NavigationSessionActions } from '../src/components/layout/navigation';
 import type {
   AnalyticsDashboard,
   AnalyticsData,
@@ -806,7 +806,7 @@ test('a bounded matching export scope reports the records it can package', () =>
 });
 
 test('activity feed distinguishes an incomplete scan from an empty workspace', async () => {
-  const { ActivityFeed } = await import('../src/components/ActivityFeed');
+  const { ActivityFeed } = await import('../src/components/activity-feed');
   for (const scanLimited of [true, false]) {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
     client.setQueryData(['activities', undefined, 10], { events: [], scanLimited });

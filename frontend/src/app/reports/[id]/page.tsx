@@ -31,13 +31,13 @@ import {
   deleteDialogReducer,
   resolveReportDetailViewState,
 } from '@/lib/report-detail-machine';
-import { AuthGuard } from '@/components/AuthGuard';
-import { ReportNarrative } from '@/components/report/ReportNarrative';
-import { SourceEvidence } from '@/components/report/SourceEvidence';
-import { GenerationProgress } from '@/components/report/GenerationProgress';
-import { RouteProvenance } from '@/components/report/RouteProvenance';
-import { ReviewStatusBanner } from '@/components/report/ReviewStatusBanner';
-import { AnalystDispositionPanel } from '@/components/report/AnalystDispositionPanel';
+import { AuthGuard } from '@/components/auth-guard';
+import { ReportNarrative } from '@/components/report/report-narrative';
+import { SourceEvidence } from '@/components/report/source-evidence';
+import { GenerationProgress } from '@/components/report/generation-progress';
+import { RouteProvenance } from '@/components/report/route-provenance';
+import { ReviewStatusBanner } from '@/components/report/review-status-banner';
+import { AnalystDispositionPanel } from '@/components/report/analyst-disposition-panel';
 
 const LOCAL_REPORT_DETAIL_FIXTURE_ID = 'local-visual-fixture';
 const LOCAL_REVIEW_ATTENTION_FIXTURE_ID = 'local-review-attention-fixture';

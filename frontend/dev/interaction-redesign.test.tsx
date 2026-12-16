@@ -10,8 +10,8 @@ import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks
 import Landing from '../src/app/page';
 import SampleReport from '../src/app/sample/page';
 import ReportsPage from '../src/app/reports/page';
-import { AuthContext, type AuthContextType } from '../src/contexts/AuthContext';
-import { SourceEvidence } from '../src/components/report/SourceEvidence';
+import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
+import { SourceEvidence } from '../src/components/report/source-evidence';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import { reportQueryFromSearchParams } from '../src/lib/report-query';
 
@@ -32,16 +32,16 @@ function makeAuthValue(overrides: Partial<AuthContextType> = {}): AuthContextTyp
 
 const layoutSource = readFileSync(new URL('../src/app/layout.tsx', import.meta.url), 'utf8');
 const globalsCss = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
-const navSource = readFileSync(new URL('../src/components/layout/Navigation.tsx', import.meta.url), 'utf8');
+const navSource = readFileSync(new URL('../src/components/layout/navigation.tsx', import.meta.url), 'utf8');
 const landingSource = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
 const sampleSource = readFileSync(new URL('../src/app/sample/page.tsx', import.meta.url), 'utf8');
-const authFrameSource = readFileSync(new URL('../src/components/auth/AuthFrame.tsx', import.meta.url), 'utf8');
+const authFrameSource = readFileSync(new URL('../src/components/auth/auth-frame.tsx', import.meta.url), 'utf8');
 const signUpSource = readFileSync(new URL('../src/app/auth/signup/page.tsx', import.meta.url), 'utf8');
 const reportsSource = readFileSync(new URL('../src/app/reports/page.tsx', import.meta.url), 'utf8');
 const dashboardSource = readFileSync(new URL('../src/app/dashboard/page.tsx', import.meta.url), 'utf8');
 const reportDetailSource = readFileSync(new URL('../src/app/reports/[id]/page.tsx', import.meta.url), 'utf8');
 const generateSource = readFileSync(new URL('../src/app/generate/page.tsx', import.meta.url), 'utf8');
-const sourceEvidenceSource = readFileSync(new URL('../src/components/report/SourceEvidence.tsx', import.meta.url), 'utf8');
+const sourceEvidenceSource = readFileSync(new URL('../src/components/report/source-evidence.tsx', import.meta.url), 'utf8');
 
 test('shell loads Newsreader display serif alongside Inter sans, exposes skip link, and avoids bottom padding leak', () => {
   assert.match(layoutSource, /import\s*\{[^}]*\bNewsreader\b[^}]*\}\s*from\s*["']next\/font\/google["']/);
@@ -306,7 +306,7 @@ test('bounded initial source visibility recheck recovers late -104px/-232px shif
   } = await import('../src/lib/source-jump');
 
   const sourceJumpFocusCode = readFileSync(
-    new URL('../src/components/report/SourceJumpFocus.tsx', import.meta.url),
+    new URL('../src/components/report/source-jump-focus.tsx', import.meta.url),
     'utf8',
   );
   assert.match(sourceJumpFocusCode, /scheduleInitialSourceRecheck/);

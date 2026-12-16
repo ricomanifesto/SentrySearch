@@ -14,7 +14,7 @@ import {
 import { getGenerationErrorMessage } from '../src/lib/generation-errors';
 import { reportQueryFromSearchParams } from '../src/lib/report-query';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
-import { ActivityFeed } from '../src/components/ActivityFeed';
+import { ActivityFeed } from '../src/components/activity-feed';
 import GeneratePage from '../src/app/generate/page';
 import ReportsPage from '../src/app/reports/page';
 

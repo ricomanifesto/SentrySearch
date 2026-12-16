@@ -6,8 +6,8 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAuth } from '@/contexts/AuthContext';
-import { AuthFrame, authLinkClass } from '@/components/auth/AuthFrame';
+import { useAuth } from '@/contexts/auth-context';
+import { AuthFrame, authLinkClass } from '@/components/auth/auth-frame';
 
 interface AuthGuardProps {
   children: React.ReactNode;

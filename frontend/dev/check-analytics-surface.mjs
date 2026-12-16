@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { reportSurfaceSuccess } from './surface-reporter.mjs';
+
 const analyticsPage = readFileSync(
   resolve(process.cwd(), 'src/app/analytics/page.tsx'),
   'utf8',
@@ -208,4 +210,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Analytics surface contract check passed (${expectations.length} expectations).`);
+reportSurfaceSuccess('Analytics', expectations.length);
