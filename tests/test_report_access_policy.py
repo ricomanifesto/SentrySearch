@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.dialects import postgresql
 
 from src.api import main as api
@@ -188,3 +189,34 @@ def test_http_delete_returns_a_stable_error_when_cleanup_cannot_complete(monkeyp
     assert error.value.status_code == 500
     assert error.value.detail == "Failed to delete report"
     reports.get_report.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/api/analytics", "/api/analytics/dashboard"])
+def test_analytics_denies_access_before_storage(monkeypatch, path):
+    async def request():
+        async with AsyncClient(
+            transport=ASGITransport(app=api.app), base_url="http://test"
+        ) as client:
+            return await client.get(path)
+
+    reports = Mock()
+    monkeypatch.setattr(api, "report_service", reports)
+    monkeypatch.setattr(supabase_auth, "supabase", Mock())
+    response = asyncio.run(request())
+    assert response.status_code == 401
+    assert reports.mock_calls == []
+
+
+@pytest.mark.parametrize("handler", [api.get_analytics, api.get_dashboard_analytics])
+def test_analytics_keeps_scope_and_stops_on_count_failure(monkeypatch, handler):
+    reports = Mock()
+    reports.count_reports.side_effect = TimeoutError("storage unavailable")
+    monkeypatch.setattr(api, "report_service", reports)
+    user = AuthenticatedUser("owner", "owner@example.com")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(handler(user=user))
+    assert error.value.status_code == 500
+    assert error.value.detail == "Failed to get analytics"
+    reports.count_reports.assert_called_once_with(user_id="owner")
+    reports.list_analytics_records.assert_not_called()
+    reports.list_reports.assert_not_called()

@@ -1,0 +1,1195 @@
+"""Read reports, filter options and analytics from the same scoped query model."""
+
+import json
+import logging
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Sequence, cast
+
+from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
+from sqlalchemy.orm import Session
+
+from src.core.report_content_policy import (
+    ARTIFACT_POLICY_ALLOWED,
+    load_checked_report,
+)
+from src.domain.model_routes import generation_fallback_state
+from src.domain.report_access import ReportAccessScope, require_report_owner
+from src.domain.reports import (
+    READER_STATE_VERSION,
+    AnalystDisposition,
+    EvaluationStatus,
+    EvaluationVerdict,
+    EvidenceAdmissibilityStatus,
+    GenerationErrorCode,
+    GenerationStage,
+    ReportAnalyticsRecord,
+    ReportFilters,
+    ReportSortField,
+    ReportStatus,
+    ReviewStatus,
+    SortOrder,
+    analytics_review_status,
+    coerce_evaluation_status,
+    derive_generation_route_scope,
+)
+
+from .database import DatabaseManager
+from .models import (
+    Report,
+    ReportArtifact,
+    ReportDispositionEvent,
+    ReportTag,
+)
+from .s3_manager import S3StorageManager
+
+logger = logging.getLogger(__name__)
+
+
+class ReportQueries:
+    """Read operations using the storage service's database and artifact clients."""
+
+    db_manager: DatabaseManager
+    s3_manager: S3StorageManager
+
+    @staticmethod
+    def _latest_disposition_expression():
+        """Return the latest judgment for the report's current evaluation attempt."""
+
+        return (
+            select(ReportDispositionEvent.disposition)
+            .where(
+                ReportDispositionEvent.report_id == Report.id,
+                ReportDispositionEvent.evaluation_attempt
+                == func.coalesce(Report.evaluation_attempts, 0),
+            )
+            .order_by(
+                ReportDispositionEvent.created_at.desc(),
+                ReportDispositionEvent.id.desc(),
+            )
+            .limit(1)
+            .correlate(Report)
+            .scalar_subquery()
+        )
+
+    @staticmethod
+    def _attach_disposition_state(
+        session: Any,
+        reports: Sequence[Report],
+    ) -> list[Dict[str, Any]]:
+        """Build a complete policy snapshot without mutating stored rows or judgments."""
+
+        if not reports:
+            return []
+        # Historical notes remain reader-visible in detail responses, so every
+        # collection and export must inspect the same history before admission.
+        query = session.query(ReportDispositionEvent).filter(
+            ReportDispositionEvent.report_id.in_([report.id for report in reports])
+        )
+        events = query.order_by(
+            ReportDispositionEvent.created_at.asc(),
+            ReportDispositionEvent.id.asc(),
+        ).all()
+        by_report: dict[str, list[ReportDispositionEvent]] = {}
+        for event in events:
+            by_report.setdefault(str(event.report_id), []).append(event)
+
+        projected: list[Dict[str, Any]] = []
+        for report in reports:
+            current_attempt = int(cast(Any, report).evaluation_attempts or 0)
+            history = by_report.get(str(report.id), [])
+            current_events = [
+                event for event in history if event.evaluation_attempt == current_attempt
+            ]
+            current_event = current_events[-1] if current_events else None
+            report_dict = report.to_dict()
+            # Detail and download still read the object; collections use the
+            # stored artifact policy decision instead.
+            report_dict["_markdown_s3_key"] = report.markdown_s3_key
+            report_dict["_markdown_policy_status"] = next(
+                (
+                    artifact.policy_status
+                    for artifact in (getattr(report, "artifacts", None) or [])
+                    if artifact.kind == "markdown" and artifact.s3_key == report.markdown_s3_key
+                ),
+                None,
+            )
+            report_dict["analyst_disposition"] = (
+                current_event.disposition
+                if current_event is not None
+                else AnalystDisposition.UNREVIEWED.value
+            )
+            report_dict["current_disposition"] = (
+                current_event.to_dict(current_evaluation_attempt=current_attempt)
+                if current_event is not None
+                else None
+            )
+            report_dict["disposition_history"] = [
+                event.to_dict(current_evaluation_attempt=current_attempt) for event in history
+            ]
+            projected.append(report_dict)
+        return projected
+
+    @staticmethod
+    def _evaluation_verdict_sql_parts():
+        """Build NULL-safe SQLAlchemy predicates partitioning reports by evaluation verdict."""
+
+        eval_effective = or_(
+            Report.evaluation_status.is_(None),
+            Report.evaluation_status == EvaluationStatus.COMPLETED.value,
+        )
+        schema_version_text = func.coalesce(
+            Report.quality_assessment["evaluation_schema_version"].astext,
+            "",
+        )
+        verdict_text = func.coalesce(
+            Report.quality_assessment["verdict"].astext,
+            "",
+        )
+        is_v2_pass = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.PASS.value,
+        )
+        is_v2_enhance = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+        )
+        is_v2_fail = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text == EvaluationVerdict.FAIL.value,
+        )
+        is_v2_any = and_(
+            eval_effective,
+            schema_version_text == "2",
+            verdict_text.in_(
+                [
+                    EvaluationVerdict.PASS.value,
+                    EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+                    EvaluationVerdict.FAIL.value,
+                ]
+            ),
+        )
+        is_legacy_likert = and_(
+            eval_effective,
+            not_(is_v2_any),
+            Report.quality_score.isnot(None),
+        )
+        return is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert
+
+    @classmethod
+    def _report_sort_expression(cls, sort_by: str, sort_order: str):
+        try:
+            sort_field = ReportSortField(sort_by)
+        except ValueError:
+            sort_field = ReportSortField.CREATED_AT
+        try:
+            direction = SortOrder(sort_order.lower())
+        except ValueError:
+            direction = SortOrder.DESCENDING
+
+        if sort_field is ReportSortField.EVALUATION_VERDICT:
+            is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
+                cls._evaluation_verdict_sql_parts()
+            )
+            sort_column: Any = case(
+                (is_v2_pass, 4),
+                (is_v2_enhance, 3),
+                (is_v2_fail, 2),
+                (is_legacy_likert, 1),
+                else_=None,
+            )
+        else:
+            sort_column = getattr(Report, sort_field.value)
+
+        if direction is SortOrder.ASCENDING:
+            return asc(sort_column).nulls_last()
+
+        return desc(sort_column).nulls_last()
+
+    @classmethod
+    def _report_filter_expressions(
+        cls,
+        filters: ReportFilters,
+        *,
+        include_content_policy: bool = True,
+        include_user_id: bool = True,
+    ) -> tuple:
+        """Build the shared SQL predicates used by list and count queries."""
+
+        expressions = []
+        if include_user_id and filters.user_id:
+            expressions.append(Report.user_id == filters.user_id)
+        if filters.category:
+            expressions.append(Report.category == filters.category)
+        if filters.threat_type:
+            expressions.append(Report.threat_type == filters.threat_type)
+        if filters.threat_types:
+            expressions.append(Report.threat_type.in_(filters.threat_types))
+        if filters.min_quality_score is not None:
+            expressions.append(Report.quality_score >= filters.min_quality_score)
+        if filters.search_query:
+            pattern = f"%{filters.search_query}%"
+            expressions.append(
+                or_(
+                    Report.tool_name.ilike(pattern),
+                    Report.category.ilike(pattern),
+                    Report.threat_type.ilike(pattern),
+                )
+            )
+        if filters.tags:
+            expressions.append(Report.search_tags.contains(list(filters.tags)))
+        if filters.statuses:
+            expressions.append(Report.status.in_([status.value for status in filters.statuses]))
+        if filters.review_statuses:
+            expressions.append(
+                Report.review_status.in_([status.value for status in filters.review_statuses])
+            )
+        if filters.evaluation_verdicts:
+            is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert = (
+                cls._evaluation_verdict_sql_parts()
+            )
+            predicate_by_verdict = {
+                EvaluationVerdict.PASS: is_v2_pass,
+                EvaluationVerdict.NEEDS_ENHANCEMENT: is_v2_enhance,
+                EvaluationVerdict.FAIL: is_v2_fail,
+                EvaluationVerdict.LEGACY_LIKERT: is_legacy_likert,
+                EvaluationVerdict.UNRECORDED: and_(not_(is_v2_any), not_(is_legacy_likert)),
+            }
+            requested_verdicts = dict.fromkeys(filters.evaluation_verdicts)
+            verdict_clauses = [predicate_by_verdict[verdict] for verdict in requested_verdicts]
+            expressions.append(
+                or_(*verdict_clauses) if len(verdict_clauses) > 1 else verdict_clauses[0]
+            )
+        latest_disposition = cls._latest_disposition_expression()
+        if filters.analyst_dispositions:
+            requested = set(filters.analyst_dispositions)
+            stored = [
+                disposition.value
+                for disposition in requested
+                if disposition is not AnalystDisposition.UNREVIEWED
+            ]
+            includes_unreviewed = AnalystDisposition.UNREVIEWED in requested
+            if includes_unreviewed and stored:
+                expressions.append(
+                    or_(latest_disposition.is_(None), latest_disposition.in_(stored))
+                )
+            elif includes_unreviewed:
+                expressions.append(latest_disposition.is_(None))
+            else:
+                expressions.append(latest_disposition.in_(stored))
+        if filters.requires_action:
+            expressions.append(
+                or_(
+                    Report.review_status.in_(
+                        [
+                            ReviewStatus.GENERATION_FAILED.value,
+                            ReviewStatus.NEEDS_EVALUATION.value,
+                        ]
+                    ),
+                    and_(
+                        Report.review_status.in_(
+                            [
+                                ReviewStatus.NEEDS_ATTENTION.value,
+                                ReviewStatus.REVIEWABLE.value,
+                            ]
+                        ),
+                        or_(
+                            latest_disposition.is_(None),
+                            latest_disposition == AnalystDisposition.NEEDS_REVISION.value,
+                        ),
+                    ),
+                )
+            )
+        if filters.eligible_for_handoff:
+            # Stored at write time by the domain rules; never re-encoded here.
+            expressions.append(Report.eligible_for_handoff.is_(True))
+        if include_content_policy:
+            # The stored content-policy decision replaces per-read object downloads.
+            expressions.append(cls._content_policy_allows())
+        if filters.created_after:
+            expressions.append(Report.created_at >= filters.created_after)
+        return tuple(expressions)
+
+    @staticmethod
+    def _content_policy_allows():
+        """Withhold rows whose current Markdown has no ``allowed`` policy decision.
+
+        ``excluded``, ``unknown`` (unreadable at reconciliation), and a missing
+        decision for the current key all fail closed; reconciliation re-reads
+        ``unknown`` artifacts.
+        """
+
+        return or_(
+            Report.markdown_s3_key.is_(None),
+            select(ReportArtifact.report_id)
+            .where(
+                ReportArtifact.report_id == Report.id,
+                ReportArtifact.kind == "markdown",
+                ReportArtifact.s3_key == Report.markdown_s3_key,
+                ReportArtifact.policy_status == ARTIFACT_POLICY_ALLOWED,
+            )
+            .correlate(Report)
+            .exists(),
+        )
+
+    @staticmethod
+    def _coerce_report_filters(
+        *,
+        category: Optional[str] = None,
+        threat_type: Optional[str] = None,
+        threat_types: Optional[List[str]] = None,
+        min_quality_score: Optional[float] = None,
+        search_query: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        statuses: Optional[Sequence[ReportStatus | str]] = None,
+        review_statuses: Optional[Sequence[ReviewStatus | str]] = None,
+        evaluation_verdicts: Optional[Sequence[EvaluationVerdict | str]] = None,
+        analyst_dispositions: Optional[Sequence[AnalystDisposition | str]] = None,
+        requires_action: bool = False,
+        eligible_for_handoff: bool = False,
+        created_after: Optional[datetime] = None,
+        user_id: Optional[str] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> ReportFilters:
+        """Normalize the legacy keyword surface into one immutable query value."""
+
+        try:
+            sort_field = ReportSortField(sort_by)
+        except ValueError:
+            sort_field = ReportSortField.CREATED_AT
+        try:
+            direction = SortOrder(sort_order.lower())
+        except ValueError:
+            direction = SortOrder.DESCENDING
+
+        return ReportFilters(
+            category=category,
+            threat_type=threat_type,
+            threat_types=tuple(threat_types or ()),
+            min_quality_score=min_quality_score,
+            search_query=search_query,
+            tags=tuple(tags or ()),
+            statuses=tuple(ReportStatus(value) for value in statuses or ()),
+            review_statuses=tuple(ReviewStatus(value) for value in review_statuses or ()),
+            evaluation_verdicts=tuple(
+                EvaluationVerdict(value) for value in evaluation_verdicts or ()
+            ),
+            analyst_dispositions=tuple(
+                AnalystDisposition(value) for value in analyst_dispositions or ()
+            ),
+            requires_action=requires_action,
+            eligible_for_handoff=eligible_for_handoff,
+            created_after=created_after,
+            user_id=user_id,
+            sort_by=sort_field,
+            sort_order=direction,
+        )
+
+    def get_report(
+        self,
+        report_id: str,
+        include_content: bool = False,
+        *,
+        owner_user_id: str | ReportAccessScope,
+    ) -> Optional[Dict[str, Any]]:
+        """Get report by ID with optional content loading"""
+        try:
+            with self.db_manager.get_session() as session:
+                query = session.query(Report).filter(Report.id == report_id)
+                owner = require_report_owner(owner_user_id)
+                if owner is not None:
+                    query = query.filter(Report.user_id == owner)
+                report = query.first()
+
+                if not report:
+                    return None
+
+                report_dict = self._attach_disposition_state(session, [report])[0]
+                # Load content from S3 if requested
+                if include_content:
+                    if report.markdown_s3_key:
+                        try:
+                            report_dict["markdown_content"] = self.s3_manager.download_content(
+                                report.markdown_s3_key
+                            )
+                        except Exception as e:
+                            logger.warning(f"Could not load markdown content: {e}")
+
+                    if report.trace_s3_key:
+                        try:
+                            trace_content = self.s3_manager.download_content(report.trace_s3_key)
+                            report_dict["trace_data"] = json.loads(trace_content)
+                        except Exception as e:
+                            logger.warning(f"Could not load trace data: {e}")
+
+                return report_dict
+
+        except Exception as e:
+            logger.error(f"Error getting report: {e}")
+            raise
+
+    def get_reports_batch(
+        self,
+        report_ids: Sequence[str],
+        include_content: bool = False,
+        *,
+        owner_user_id: str | ReportAccessScope,
+    ) -> List[Dict[str, Any]]:
+        """Fetch multiple reports in requested order using batched SQL queries."""
+        owner = require_report_owner(owner_user_id)
+        unique_ids = list(dict.fromkeys(report_ids))
+        if not unique_ids:
+            return []
+        try:
+            with self.db_manager.get_session() as session:
+                query = session.query(Report).filter(Report.id.in_(unique_ids))
+                if owner is not None:
+                    query = query.filter(Report.user_id == owner)
+                rows = query.all()
+                if not rows:
+                    return []
+
+                reports_by_id = {str(report.id): report for report in rows}
+                reports_by_lower_id = {rid.lower(): report for rid, report in reports_by_id.items()}
+                ordered_reports: list[Report] = []
+                seen_ids: set[str] = set()
+                for report_id in unique_ids:
+                    matched = reports_by_id.get(report_id) or reports_by_lower_id.get(
+                        report_id.lower()
+                    )
+                    if matched is None:
+                        continue
+                    canonical_id = str(matched.id)
+                    if canonical_id in seen_ids:
+                        continue
+                    seen_ids.add(canonical_id)
+                    ordered_reports.append(matched)
+
+                if not ordered_reports:
+                    return []
+
+                projected = self._attach_disposition_state(session, ordered_reports)
+                if include_content:
+                    for report, report_dict in zip(ordered_reports, projected):
+                        markdown_key = cast(str | None, report.markdown_s3_key)
+                        if markdown_key:
+                            try:
+                                report_dict["markdown_content"] = self.s3_manager.download_content(
+                                    markdown_key
+                                )
+                            except Exception as e:
+                                logger.warning(f"Could not load markdown content: {e}")
+
+                        trace_key = cast(str | None, report.trace_s3_key)
+                        if trace_key:
+                            try:
+                                trace_content = self.s3_manager.download_content(trace_key)
+                                report_dict["trace_data"] = json.loads(trace_content)
+                            except Exception as e:
+                                logger.warning(f"Could not load trace data: {e}")
+
+                return projected
+
+        except Exception as e:
+            logger.error(f"Error getting reports batch: {e}")
+            raise
+
+    def list_reports(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        category: Optional[str] = None,
+        threat_type: Optional[str] = None,
+        threat_types: Optional[List[str]] = None,
+        min_quality_score: Optional[float] = None,
+        search_query: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        statuses: Optional[Sequence[ReportStatus | str]] = None,
+        review_statuses: Optional[Sequence[ReviewStatus | str]] = None,
+        evaluation_verdicts: Optional[Sequence[EvaluationVerdict | str]] = None,
+        analyst_dispositions: Optional[Sequence[AnalystDisposition | str]] = None,
+        requires_action: bool = False,
+        eligible_for_handoff: bool = False,
+        created_after: Optional[datetime] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        user_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """List reports with filtering and pagination"""
+        try:
+            filters = self._coerce_report_filters(
+                category=category,
+                threat_type=threat_type,
+                threat_types=threat_types,
+                min_quality_score=min_quality_score,
+                search_query=search_query,
+                tags=tags,
+                statuses=statuses,
+                review_statuses=review_statuses,
+                evaluation_verdicts=evaluation_verdicts,
+                analyst_dispositions=analyst_dispositions,
+                requires_action=requires_action,
+                eligible_for_handoff=eligible_for_handoff,
+                created_after=created_after,
+                user_id=user_id,
+                sort_by=sort_by,
+                sort_order=sort_order,
+            )
+            with self.db_manager.get_session() as session:
+                query = session.query(Report)
+                query = query.filter(*self._report_filter_expressions(filters))
+
+                # Dynamic sorting
+                query = query.order_by(
+                    self._report_sort_expression(filters.sort_by, filters.sort_order)
+                )
+
+                # Apply pagination
+                query = query.offset(offset).limit(limit)
+
+                reports = query.all()
+
+                return self._attach_disposition_state(session, reports)
+
+        except Exception as e:
+            logger.error(f"Error listing reports: {e}")
+            raise
+
+    def get_report_stats(self) -> Dict[str, Any]:
+        """Get basic statistics about stored reports"""
+        try:
+            with self.db_manager.get_session() as session:
+                from sqlalchemy import func
+
+                total_reports = session.query(Report).count()
+
+                # Count by category
+                category_counts = (
+                    session.query(Report.category, func.count(Report.id))
+                    .group_by(Report.category)
+                    .filter(Report.category.isnot(None))
+                    .all()
+                )
+
+                # Average quality score
+                avg_quality = (
+                    session.query(func.avg(Report.quality_score))
+                    .filter(Report.quality_score.isnot(None))
+                    .scalar()
+                )
+
+                return {
+                    "total_reports": total_reports,
+                    "category_counts": dict(category_counts) if category_counts else {},
+                    "average_quality_score": float(avg_quality) if avg_quality else None,
+                }
+
+        except Exception as e:
+            logger.error(f"Error getting report stats: {e}")
+            raise
+
+    def download_report_content(self, key: str) -> str:
+        return self.s3_manager.download_content(key)
+
+    def get_download_url(
+        self,
+        report_id: str,
+        content_type: str = "markdown",
+        *,
+        owner_user_id: str | ReportAccessScope,
+    ) -> Optional[str]:
+        """Get presigned URL for downloading report content"""
+        try:
+            with self.db_manager.get_session() as session:
+                query = session.query(Report).filter(Report.id == report_id)
+                owner = require_report_owner(owner_user_id)
+                if owner is not None:
+                    query = query.filter(Report.user_id == owner)
+                report = query.first()
+
+                if not report:
+                    return None
+                snapshot = self._attach_disposition_state(session, [report])[0]
+                s3_key = (
+                    report.markdown_s3_key
+                    if content_type == "markdown"
+                    else (report.trace_s3_key if content_type == "trace" else None)
+                )
+            if not s3_key:
+                return None
+            # Trace downloads are private audit access, not public Markdown exports.
+            if content_type == "markdown":
+                load_checked_report(snapshot, self.download_report_content)
+            return self.s3_manager.get_presigned_url(s3_key)
+
+        except Exception as e:
+            logger.error(f"Error getting download URL: {e}")
+            raise
+
+    def test_connection(self) -> bool:
+        """Test database connection for health checks"""
+        return self.db_manager.test_connection()
+
+    def count_reports(self, **filters) -> int:
+        """Count total reports with optional filters using a lean count(id) query."""
+        try:
+            report_filters = self._coerce_report_filters(
+                category=filters.get("category"),
+                threat_type=filters.get("threat_type"),
+                threat_types=filters.get("threat_types"),
+                min_quality_score=filters.get("min_quality_score"),
+                search_query=filters.get("search_query"),
+                tags=filters.get("tags"),
+                statuses=filters.get("statuses"),
+                review_statuses=filters.get("review_statuses"),
+                evaluation_verdicts=filters.get("evaluation_verdicts"),
+                analyst_dispositions=filters.get("analyst_dispositions"),
+                requires_action=bool(filters.get("requires_action", False)),
+                eligible_for_handoff=bool(filters.get("eligible_for_handoff", False)),
+                created_after=filters.get("created_after"),
+                user_id=filters.get("user_id"),
+            )
+            statement = select(func.count(Report.id)).where(
+                *self._report_filter_expressions(report_filters)
+            )
+            with self.db_manager.get_session() as session:
+                return int(session.scalar(statement) or 0)
+        except Exception as e:
+            logger.error(f"Error counting reports: {e}")
+            raise
+
+    def _normalize_window_filters(
+        self,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, ReportFilters]:
+        normalized: dict[str, ReportFilters] = {}
+        for label, spec in windows.items():
+            if isinstance(spec, ReportFilters):
+                wf = (
+                    replace(spec, user_id=user_id)
+                    if user_id is not None and spec.user_id is None
+                    else spec
+                )
+            else:
+                wf = self._coerce_report_filters(
+                    category=spec.get("category"),
+                    threat_type=spec.get("threat_type"),
+                    threat_types=spec.get("threat_types"),
+                    min_quality_score=spec.get("min_quality_score"),
+                    search_query=spec.get("search_query"),
+                    tags=spec.get("tags"),
+                    statuses=spec.get("statuses"),
+                    review_statuses=spec.get("review_statuses"),
+                    evaluation_verdicts=spec.get("evaluation_verdicts"),
+                    analyst_dispositions=spec.get("analyst_dispositions"),
+                    requires_action=bool(spec.get("requires_action", False)),
+                    eligible_for_handoff=bool(spec.get("eligible_for_handoff", False)),
+                    created_after=spec.get("created_after"),
+                    user_id=spec.get("user_id", user_id),
+                )
+            normalized[label] = wf
+        return normalized
+
+    def _window_count_columns(
+        self,
+        normalized: Mapping[str, ReportFilters],
+        *,
+        hoist_user: bool,
+        label_prefix: str = "",
+    ) -> list[Any]:
+        columns: list[Any] = []
+        for label, wf in normalized.items():
+            predicates = self._report_filter_expressions(
+                wf,
+                include_content_policy=False,
+                include_user_id=not hoist_user,
+            )
+            col_label = f"{label_prefix}{label}"
+            if predicates:
+                condition = and_(*predicates) if len(predicates) > 1 else predicates[0]
+                expr = func.count(Report.id).filter(condition).label(col_label)
+            else:
+                expr = func.count(Report.id).label(col_label)
+            columns.append(expr)
+        return columns
+
+    def _review_count_columns(
+        self,
+        *,
+        label_prefix: str = "",
+        extra_filter: Any = None,
+    ) -> tuple[list[Any], Any]:
+        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
+            self._evaluation_verdict_sql_parts()
+        )
+        unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
+
+        def _filtered(predicate: Any) -> Any:
+            if extra_filter is not None:
+                return and_(extra_filter, predicate)
+            return predicate
+
+        columns = [
+            func.count(Report.id)
+            .filter(_filtered(Report.quality_score.is_not(None)))
+            .label(f"{label_prefix}scored_reports"),
+            func.count(Report.id)
+            .filter(
+                _filtered(
+                    and_(
+                        Report.reader_state_version == READER_STATE_VERSION,
+                        Report.review_status.in_(
+                            [
+                                ReviewStatus.NEEDS_ATTENTION.value,
+                                ReviewStatus.NEEDS_EVALUATION.value,
+                            ]
+                        ),
+                    )
+                )
+            )
+            .label(f"{label_prefix}reconciled_attention"),
+            func.count(Report.id)
+            .filter(_filtered(unreconciled_predicate))
+            .label(f"{label_prefix}unreconciled_count"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_pass))
+            .label(f"{label_prefix}gate_passed_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_enhance))
+            .label(f"{label_prefix}gate_needs_enhancement_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_v2_fail))
+            .label(f"{label_prefix}gate_failed_reports"),
+            func.count(Report.id)
+            .filter(_filtered(is_legacy_likert))
+            .label(f"{label_prefix}legacy_likert_reports"),
+        ]
+        return columns, unreconciled_predicate
+
+    def _finalize_dashboard_review_counts(
+        self,
+        session: Session,
+        counts: Mapping[str, Any],
+        *,
+        where_clauses: Sequence[Any],
+        unreconciled_predicate: Any,
+        label_prefix: str = "",
+    ) -> dict[str, Any]:
+        scored_reports = int(counts[f"{label_prefix}scored_reports"] or 0)
+        reconciled_attention = int(counts[f"{label_prefix}reconciled_attention"] or 0)
+        unreconciled_count = int(counts[f"{label_prefix}unreconciled_count"] or 0)
+        gate_passed_reports = int(counts[f"{label_prefix}gate_passed_reports"] or 0)
+        gate_needs_enhancement_reports = int(
+            counts[f"{label_prefix}gate_needs_enhancement_reports"] or 0
+        )
+        gate_failed_reports = int(counts[f"{label_prefix}gate_failed_reports"] or 0)
+        legacy_likert_reports = int(counts[f"{label_prefix}legacy_likert_reports"] or 0)
+        unreconciled_attention = 0
+        if unreconciled_count > 0:
+            unreconciled_rows = (
+                session.query(*self._analytics_columns())
+                .filter(*where_clauses, unreconciled_predicate)
+                .all()
+            )
+            unreconciled_records = [
+                self._analytics_record_from_row(row) for row in unreconciled_rows
+            ]
+            unreconciled_attention = sum(
+                analytics_review_status(record)
+                in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+                for record in unreconciled_records
+            )
+        evaluated_v2_reports = (
+            gate_passed_reports + gate_needs_enhancement_reports + gate_failed_reports
+        )
+        rubric_pass_rate = (
+            gate_passed_reports / evaluated_v2_reports if evaluated_v2_reports > 0 else None
+        )
+        return {
+            "scored_reports": scored_reports,
+            "needs_attention_reports": reconciled_attention + unreconciled_attention,
+            "evaluated_v2_reports": evaluated_v2_reports,
+            "gate_passed_reports": gate_passed_reports,
+            "gate_needs_enhancement_reports": gate_needs_enhancement_reports,
+            "gate_failed_reports": gate_failed_reports,
+            "legacy_likert_reports": legacy_likert_reports,
+            "rubric_pass_rate": rubric_pass_rate,
+        }
+
+    def count_report_windows(
+        self,
+        *,
+        user_id: str | None = None,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+    ) -> dict[str, int]:
+        """Compute multiple filtered report counts in a single SQL roundtrip."""
+        if not windows:
+            return {}
+        try:
+            normalized = self._normalize_window_filters(windows, user_id=user_id)
+            where_clauses: list[Any] = [self._content_policy_allows()]
+            hoist_user = user_id is not None and all(
+                wf.user_id == user_id for wf in normalized.values()
+            )
+            if hoist_user:
+                where_clauses.append(Report.user_id == user_id)
+
+            columns = self._window_count_columns(normalized, hoist_user=hoist_user)
+            statement = select(*columns).select_from(Report).where(*where_clauses)
+            with self.db_manager.get_session() as session:
+                row = session.execute(statement).mappings().one()
+                return {label: int(row[label] or 0) for label in normalized}
+        except Exception as e:
+            logger.error(f"Error counting report windows: {e}")
+            raise
+
+    @classmethod
+    def _analytics_columns(cls) -> tuple[Any, ...]:
+        return (
+            Report.created_at,
+            Report.quality_score,
+            Report.processing_time_ms,
+            Report.status,
+            Report.threat_type,
+            Report.generation_route,
+            Report.synthesis_route,
+            Report.evaluation_status,
+            Report.quality_assessment,
+            Report.review_status,
+            Report.evidence_admissibility_status,
+            Report.generation_error_code,
+            Report.generation_failure_stage,
+            cls._latest_disposition_expression().label("analyst_disposition"),
+        )
+
+    @staticmethod
+    def _analytics_record_from_row(row: Any) -> ReportAnalyticsRecord:
+        quality_score = float(row.quality_score) if row.quality_score is not None else None
+        raw_assessment = getattr(row, "quality_assessment", None)
+        quality_assessment = raw_assessment if isinstance(raw_assessment, dict) else None
+        raw_disposition = getattr(row, "analyst_disposition", None)
+        return ReportAnalyticsRecord(
+            created_at=row.created_at,
+            quality_score=quality_score,
+            processing_time_ms=row.processing_time_ms,
+            status=ReportStatus(row.status or ReportStatus.COMPLETED.value),
+            threat_type=row.threat_type,
+            generation_used_fallback=generation_fallback_state(
+                row.synthesis_route or row.generation_route
+            ),
+            generation_route_scope=derive_generation_route_scope(
+                synthesis_route=row.synthesis_route,
+                generation_route=row.generation_route,
+            ),
+            evaluation_status=coerce_evaluation_status(
+                row.evaluation_status,
+                quality_score=quality_score,
+                quality_assessment=quality_assessment,
+            ),
+            quality_assessment=quality_assessment,
+            review_status=ReviewStatus(row.review_status) if row.review_status else None,
+            evidence_admissibility_status=EvidenceAdmissibilityStatus(
+                row.evidence_admissibility_status or EvidenceAdmissibilityStatus.UNASSESSED.value
+            ),
+            generation_error_code=(
+                GenerationErrorCode(row.generation_error_code)
+                if row.generation_error_code
+                else None
+            ),
+            generation_failure_stage=(
+                GenerationStage(row.generation_failure_stage)
+                if row.generation_failure_stage
+                else None
+            ),
+            analyst_disposition=(
+                AnalystDisposition(raw_disposition)
+                if raw_disposition
+                else AnalystDisposition.UNREVIEWED
+            ),
+        )
+
+    def get_dashboard_review_counts(self, *, user_id: str | None = None) -> dict[str, Any]:
+        """Compute dashboard scored, attention, and v2 verdict totals via SQL aggregation."""
+
+        where_clauses: list[Any] = [self._content_policy_allows()]
+        if user_id:
+            where_clauses.append(Report.user_id == user_id)
+
+        review_columns, unreconciled_predicate = self._review_count_columns()
+        statement = select(*review_columns).select_from(Report).where(*where_clauses)
+        try:
+            with self.db_manager.get_session() as session:
+                counts = session.execute(statement).mappings().one()
+                return self._finalize_dashboard_review_counts(
+                    session,
+                    counts,
+                    where_clauses=where_clauses,
+                    unreconciled_predicate=unreconciled_predicate,
+                )
+        except Exception as e:
+            logger.error(f"Error getting dashboard review counts: {e}")
+            raise
+
+    def get_dashboard_aggregates(
+        self,
+        *,
+        user_id: str | None = None,
+        windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Fetch dashboard window counts, review counts, threat stats, and quality buckets in one DB session."""
+
+        normalized = self._normalize_window_filters(windows, user_id=user_id)
+        where_clauses: list[Any] = [self._content_policy_allows()]
+        hoist_user = user_id is not None and all(
+            wf.user_id == user_id for wf in normalized.values()
+        )
+        if hoist_user:
+            where_clauses.append(Report.user_id == user_id)
+
+        window_columns = self._window_count_columns(
+            normalized,
+            hoist_user=hoist_user,
+            label_prefix="win_",
+        )
+        review_extra_filter = (
+            Report.user_id == user_id if (user_id is not None and not hoist_user) else None
+        )
+        review_columns, unreconciled_predicate = self._review_count_columns(
+            label_prefix="rev_",
+            extra_filter=review_extra_filter,
+        )
+        combined_statement = (
+            select(*window_columns, *review_columns).select_from(Report).where(*where_clauses)
+        )
+        unreconciled_where: list[Any] = [self._content_policy_allows()]
+        if user_id:
+            unreconciled_where.append(Report.user_id == user_id)
+
+        try:
+            with self.db_manager.get_session() as session:
+                merged_row = session.execute(combined_statement).mappings().one()
+                window_counts = {
+                    label: int(merged_row[f"win_{label}"] or 0) for label in normalized
+                }
+                review_counts = self._finalize_dashboard_review_counts(
+                    session,
+                    merged_row,
+                    where_clauses=unreconciled_where,
+                    unreconciled_predicate=unreconciled_predicate,
+                    label_prefix="rev_",
+                )
+                threat_type_stats = self._query_threat_type_stats(session, user_id=user_id)
+                quality_score_distribution = self._query_quality_score_distribution(
+                    session, user_id=user_id
+                )
+                return {
+                    "window_counts": window_counts,
+                    "review_counts": review_counts,
+                    "threat_type_stats": threat_type_stats,
+                    "quality_score_distribution": quality_score_distribution,
+                }
+        except Exception as e:
+            logger.error(f"Error getting dashboard aggregates: {e}")
+            raise
+
+    def list_analytics_records(
+        self, *, created_after: datetime, user_id: Optional[str] = None
+    ) -> List[ReportAnalyticsRecord]:
+        """Return only the persisted fields required by the analytics endpoint."""
+
+        filters = ReportFilters(created_after=created_after, user_id=user_id)
+        try:
+            with self.db_manager.get_session() as session:
+                rows = (
+                    session.query(*self._analytics_columns())
+                    .filter(*self._report_filter_expressions(filters))
+                    .all()
+                )
+                return [self._analytics_record_from_row(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Error listing analytics records: {e}")
+            raise
+
+    def search_reports(self, **kwargs) -> List[Dict[str, Any]]:
+        """Advanced search - currently uses same logic as list_reports"""
+        return self.list_reports(**kwargs)
+
+    def count_search_results(self, **filters) -> int:
+        """Count search results - currently uses same logic as count_reports"""
+        return self.count_reports(**filters)
+
+    @staticmethod
+    def _query_unique_threat_types(session: Session, *, user_id: Optional[str] = None) -> List[str]:
+        query = (
+            session.query(Report.threat_type)
+            .distinct()
+            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return [r[0] for r in results if r[0]]
+
+    @staticmethod
+    def _query_unique_categories(session: Session, *, user_id: Optional[str] = None) -> List[str]:
+        query = (
+            session.query(Report.category)
+            .distinct()
+            .filter(Report.category.isnot(None), Report.category != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return [r[0] for r in results if r[0]]
+
+    def _query_popular_tags(
+        self,
+        session: Session,
+        *,
+        limit: int = 50,
+        user_id: Optional[str] = None,
+    ) -> List[str]:
+        frequency = func.count(ReportTag.id)
+        query = (
+            session.query(ReportTag.tag, frequency)
+            .join(Report, Report.id == ReportTag.report_id)
+            .filter(self._content_policy_allows())
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        rows = (
+            query.group_by(ReportTag.tag)
+            .order_by(frequency.desc(), ReportTag.tag.asc())
+            .limit(limit)
+            .all()
+        )
+        return [tag for tag, _count in rows]
+
+    def get_search_filter_options(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        popular_tag_limit: int = 50,
+    ) -> Dict[str, List[str]]:
+        """Fetch unique threat types, categories, and popular tags in one DB session."""
+        try:
+            with self.db_manager.get_session() as session:
+                return {
+                    "threat_types": self._query_unique_threat_types(session, user_id=user_id),
+                    "categories": self._query_unique_categories(session, user_id=user_id),
+                    "tags": self._query_popular_tags(
+                        session, limit=popular_tag_limit, user_id=user_id
+                    ),
+                }
+        except Exception as e:
+            logger.error(f"Error getting search filter options: {e}")
+            raise
+
+    def get_unique_threat_types(self, user_id: Optional[str] = None) -> List[str]:
+        """Get list of unique threat types"""
+        try:
+            with self.db_manager.get_session() as session:
+                return self._query_unique_threat_types(session, user_id=user_id)
+        except Exception as e:
+            logger.error(f"Error getting threat types: {e}")
+            raise
+
+    def get_unique_categories(self, user_id: Optional[str] = None) -> List[str]:
+        """Get list of unique categories"""
+        try:
+            with self.db_manager.get_session() as session:
+                return self._query_unique_categories(session, user_id=user_id)
+        except Exception as e:
+            logger.error(f"Error getting categories: {e}")
+            raise
+
+    def get_popular_tags(self, limit: int = 50, user_id: Optional[str] = None) -> List[str]:
+        """Most frequent tags, counted in SQL over ``report_tags``."""
+        try:
+            with self.db_manager.get_session() as session:
+                return self._query_popular_tags(session, limit=limit, user_id=user_id)
+
+        except Exception as e:
+            logger.error(f"Error getting popular tags: {e}")
+            raise
+
+    @staticmethod
+    def _query_threat_type_stats(
+        session: Session, *, user_id: Optional[str] = None
+    ) -> Dict[str, int]:
+        query = (
+            session.query(Report.threat_type, func.count(Report.id))
+            .group_by(Report.threat_type)
+            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
+        )
+        if user_id:
+            query = query.filter(Report.user_id == user_id)
+        results = query.all()
+        return {threat_type: count for threat_type, count in results}
+
+    def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:
+        """Get threat type distribution"""
+        try:
+            with self.db_manager.get_session() as session:
+                return self._query_threat_type_stats(session, user_id=user_id)
+        except Exception as e:
+            logger.error(f"Error getting threat type stats: {e}")
+            raise
+
+    def _query_quality_score_distribution(
+        self, session: Session, *, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
+        if user_id:
+            quality_filter.append(Report.user_id == user_id)
+
+        # One aggregate row: width_bucket assigns 0-5 scores to five
+        # unit buckets; 5.00 falls in the overflow bucket and joins 4-5.
+        bucket = func.width_bucket(Report.quality_score, 0, 5, 5)
+        statement = select(
+            func.avg(Report.quality_score).label("average"),
+            func.count().filter(bucket == 1).label("b0"),
+            func.count().filter(bucket == 2).label("b1"),
+            func.count().filter(bucket == 3).label("b2"),
+            func.count().filter(bucket == 4).label("b3"),
+            func.count().filter(bucket.in_([5, 6])).label("b4"),
+            func.count().label("total"),
+        ).where(*quality_filter)
+        row = session.execute(statement).one_or_none()
+        if row is None:
+            avg_quality = None
+            values = [0] * 6
+        else:
+            avg_quality = row[0]
+            values = [int(value or 0) for value in row[1:7]]
+        buckets = {
+            "0.0-1.0": values[0],
+            "1.0-2.0": values[1],
+            "2.0-3.0": values[2],
+            "3.0-4.0": values[3],
+            "4.0-5.0": values[4],
+        }
+        total_scored = values[5]
+
+        return {
+            "average": float(avg_quality) if avg_quality is not None else None,
+            "distribution": buckets,
+            "total_scored": total_scored,
+        }
+
+    def get_quality_score_distribution(self, user_id: Optional[str] = None) -> Dict[str, Any]:
+        """Get quality score statistics and distribution in a single SQL query."""
+        try:
+            with self.db_manager.get_session() as session:
+                return self._query_quality_score_distribution(session, user_id=user_id)
+
+        except Exception as e:
+            logger.error(f"Error getting quality score distribution: {e}")
+            raise
