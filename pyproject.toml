@@ -20,11 +20,15 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "bandit>=1.8",
     "black>=25.1.0",
+    "coverage>=7.18",
+    "mypy>=2.4",
     "pillow>=8.0.0",
     "pytest>=8.0.0",
     "ruff>=0.12.0",
     "ty>=0.0.1a0",
+    "vulture>=2.16",
 ]
 
 [tool.uv]
@@ -39,7 +43,33 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "F", "N", "C90", "TID"]
+# Domain exceptions describe events such as GenerationLeaseLost.
+ignore = ["N818"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"dev".msg = "Production code must not depend on development tooling."
+"tests".msg = "Production code must not depend on test fixtures."
+
+[tool.ruff.lint.per-file-ignores]
+"dev/**" = ["TID251"]
+"tests/**" = ["TID251"]
+
+[tool.mypy]
+files = ["src/domain"]
+explicit_package_bases = true
+strict = true
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+include_namespace_packages = true
+precision = 2
+fail_under = 86
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

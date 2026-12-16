@@ -26,7 +26,6 @@ from src.storage.models import (
     ReportDispositionEvent,
     ReportRuntimeDispatch,
 )
-from src.storage.database import DatabaseManager
 
 
 def compile_sort(sort_by: str, sort_order: str) -> str:

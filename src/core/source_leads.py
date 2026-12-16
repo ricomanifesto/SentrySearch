@@ -553,7 +553,7 @@ def _extract_evidence_admissibility(report: Mapping[str, Any]) -> Mapping[str, A
     return None
 
 
-def build_failed_check_remediations(
+def build_failed_check_remediations(  # noqa: C901 - existing per-check remedies
     report: Mapping[str, Any],
     *,
     evaluation_status: str | None = None,

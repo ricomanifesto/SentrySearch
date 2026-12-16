@@ -144,13 +144,15 @@ simulation is included in the offline checks.
 
 ## Local validation
 
-These checks do not create, plan, refresh, or change live account resources:
+Run `make check-terraform` at the repository root for the CI checks with
+Terraform 1.9.8 and ShellCheck. The following commands start in `terraform/`
+and include additional script and workflow checks. They use no live account resources.
 
 ```bash
-terraform init -backend=false -input=false
-terraform fmt -check
+terraform init -backend=false -input=false -lockfile=readonly
+terraform fmt -check -recursive
 terraform validate
-terraform test # providers are mocked; plans do not call AWS
+terraform test -filter=tests/security.tftest.hcl
 shellcheck deploy.sh
 cd ..
 python3 -m unittest discover -s tests -p test_infrastructure_security.py -v

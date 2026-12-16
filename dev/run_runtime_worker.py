@@ -46,9 +46,8 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    # TODO(sentryruntime-cutover): Move this local process into the deployed worker
-    # service after report-write fencing, terminal reconciliation, authenticated
-    # transport, and the deployed canary are verified.
+    # TODO(sentryruntime-cutover): Deploy this worker after report-write fencing,
+    # terminal reconciliation, authenticated transport and the deployed canary are verified.
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:

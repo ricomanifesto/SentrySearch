@@ -22,7 +22,12 @@ wheels/
 *.egg
 MANIFEST
 
+.coverage
+.mypy_cache/
+.ruff_cache/
+
 # Virtual environments
+.venv/
 venv/
 env/
 ENV/
@@ -35,8 +40,7 @@ ENV/
 .env.staging
 
 # Terraform
-terraform/.terraform/
-terraform/.terraform.lock.hcl
+.terraform/
 terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
 terraform/terraform.tfvars
@@ -59,6 +63,8 @@ Thumbs.db
 /docs/*
 !/docs/generation-reliability-decision-*.md
 !/docs/evidence-admissibility-decision-*.md
+!/docs/architecture.md
+!/docs/decisions.md
 !/docs/runtime-consistency.md
 !/docs/runtime-admission.md
 !/docs/storage-release.md
@@ -99,6 +105,8 @@ CLAUDE.md
 claude.md
 GEMINI.md
 gemini.md
+.agents/
+.jj/
 .claude/
 .codex/
 .copilot/

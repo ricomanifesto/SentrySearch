@@ -1762,9 +1762,8 @@ class ReportStorageService:
         if report is None:
             raise GenerationLeaseLost("report is no longer generating")
         dispatch = self._locked_dispatch(session, report_id)
-        # TODO(sentryruntime-cutover): Require a runtime intent and lease after
-        # the deployed canary and rollback gates pass. Do not add new
-        # unfenced generation paths.
+        # TODO(sentryruntime-cutover): Require a runtime intent and lease after the deployed
+        # canary and rollback gates pass. Do not add new unfenced generation paths.
         validate_generation_fence(
             report_status=report.status,
             dispatch=(

@@ -1,0 +1,32 @@
+.PHONY: setup check check-backend check-frontend check-terraform
+
+setup:
+	uv sync --locked
+	cd frontend && npm ci
+
+check: check-backend check-frontend
+
+check-backend:
+	uv run --locked python dev/check_local_setup.py
+	uv run --locked ruff check scripts/evaluate_rules.py
+	uv run --locked mypy --cache-dir=/dev/null scripts/evaluate_rules.py
+	uv run --locked bandit -q scripts/evaluate_rules.py
+
+check-frontend:
+	cd frontend && npm run check:surface-coverage
+	cd frontend && npm test
+	cd frontend && ./node_modules/.bin/eslint .
+	cd frontend && npm run format:check
+	cd frontend && ./node_modules/.bin/tsc --noEmit
+	cd frontend && npm run deadcode
+	cd frontend && npm run duplicates
+	cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001 \
+		NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co \
+		NEXT_PUBLIC_SUPABASE_ANON_KEY=ci-placeholder-anon-key npm run build
+
+check-terraform:
+	shellcheck terraform/deploy.sh
+	cd terraform && terraform fmt -check -recursive
+	cd terraform && terraform init -backend=false -input=false -lockfile=readonly
+	cd terraform && terraform validate
+	cd terraform && terraform test -filter=tests/security.tftest.hcl

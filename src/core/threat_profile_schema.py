@@ -362,8 +362,8 @@ class EmbeddedEvidenceCorrection(StrictModel):
         return self
 
 
-# TODO(embedded-evidence-v1): Remove string-valued generation compatibility after
-# three successful production canaries persist schema-5 snapshot-verified evidence.
+# TODO(embedded-evidence-v1): Remove string compatibility after three successful
+# production canaries persist schema-5 snapshot-verified evidence.
 EvidenceClaimValue = EvidenceClaimItem | str
 
 

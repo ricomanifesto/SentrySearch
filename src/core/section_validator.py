@@ -385,7 +385,7 @@ class SectionValidator(RetryingModelRequests):
 
         try:
             return json.loads(json_text)
-        except json.JSONDecodeError as e:
+        except json.JSONDecodeError:
             # Try to fix common issues
             return self._fix_and_parse_json(json_text)
 
@@ -1232,7 +1232,7 @@ Your entire response must be valid JSON that can be directly parsed."""
 
                     if block_type == "web_search_tool_result":
                         found_tool_result = True
-                        logger.debug(f"Found web search tool result")
+                        logger.debug("Found web search tool result")
                     elif block_type == "text":
                         if hasattr(content_block, "text"):
                             text_content = content_block.text
@@ -1502,7 +1502,7 @@ END ATTESTED EVIDENCE"""
 
                 # Look for web_search_tool_result blocks (official API format)
                 if block_type == "web_search_tool_result":
-                    logger.debug(f"Found web_search_tool_result block")
+                    logger.debug("Found web_search_tool_result block")
 
                     # Extract content array from the tool result
                     if hasattr(content_block, "content"):
@@ -1773,7 +1773,7 @@ END ATTESTED EVIDENCE"""
                 "allSourcesDetailed": formatted_sources,
                 "researchNotes": {
                     "sourceReliability": "Sources include authoritative cybersecurity vendors, government advisories, academic papers, and technical blogs",
-                    "temporalCoverage": f"Sources span multiple years with focus on recent developments",
+                    "temporalCoverage": "Sources span multiple years with focus on recent developments",
                     "domainDiversity": f'Information gathered from {stats["uniqueDomains"]} unique domains',
                     "validationPhases": "Sources collected during automated section enhancement and validation processes",
                 },

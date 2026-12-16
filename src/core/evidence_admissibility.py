@@ -625,7 +625,7 @@ def _profile_strings(
         yield row.path, row.text
 
 
-def assess_tables(
+def assess_tables(  # noqa: C901 - existing evidence gate branches
     tables: ProfileTables,
     *,
     excluded_indicator_observations: Iterable[Mapping[str, Any]] | None = None,

@@ -29,7 +29,7 @@ Research and structured report synthesis default to `google/gemini-3.5-flash-lit
 
 New reports focus on observed behavior, protocols, artifacts, detection, and mitigation. The prompts exclude target-operation commands and offensive procedures and allow defensive detection rules and read-only hunting queries. The generator clears the legacy `commandAndControl.commonCommands` field in new reports. Ordinary product communications are described from evidence without inventing command-and-control activity.
 
-New reports attach evidence role and source identity directly to every generated high-risk item, then derive claim-attribution schema 4 and an application-owned evidence-admissibility record. Training and context-only sources remain named in the audit trail without becoming operational evidence; documentation and special-use indicators fail closed, while internal addressing remains visibly context-qualified. Incomplete generated coverage is recorded separately from unsafe evidence. Retained reports are never backfilled by inference.
+New reports attach evidence role and source identity directly to every generated high-risk item, then derive claim-attribution schema 5 with supporting excerpts from captured sources and an application-owned evidence-admissibility record. Training and context-only sources remain named in the audit trail without becoming operational evidence; documentation and special-use indicators fail closed, while internal addressing remains visibly context-qualified. Incomplete generated coverage is recorded separately from unsafe evidence. Retained reports are never backfilled by inference.
 
 Evaluation replaces 0–5 Likert ratings with a binary criterion evaluation gate (`pass`, `needs_enhancement`, or `fail`) combining deterministic pre-judge step checks with structured pass/fail rubric criteria per section and across cross-section consistency. When a section fails advisory or blocking checks, targeted enhancement is accepted only under monotonic check dominance—strictly increasing passed checks without introducing blocking regressions. On `/analytics`, automated review readiness is calibrated against append-only analyst dispositions (`accepted`, `needs_revision`, `rejected`) via a 2×2 judge–analyst calibration matrix reporting agreement rate intervals, false passes, false flags, and uncalibrated backlog, alongside `[0%, 100%]` Hoeffding pass-rate intervals per authoring route. Retained historical reports evaluated under the retired 0–5 scale remain honestly labeled as `legacy_likert` and can be upgraded to binary checks by re-running evaluation without repeating web research.
 
@@ -37,7 +37,7 @@ The generator can use OpenRouter's hosted web search. Its output must contain th
 
 ## Run It Locally
 
-You need Python 3.11, [`uv`](https://docs.astral.sh/uv/), Node.js 20.9 or newer, npm, PostgreSQL, and Supabase project credentials.
+You need Python 3.11, [`uv`](https://docs.astral.sh/uv/), Node.js 22.23.4 (see [`.nvmrc`](.nvmrc)), npm, PostgreSQL, and Supabase project credentials.
 
 Start the FastAPI backend:
 
@@ -135,24 +135,40 @@ for the proof command, exact ownership boundary, and remaining limitations.
 
 ## Validation Without Live Services
 
-```bash
-uv sync --locked
-uv run python dev/check_local_setup.py
-```
-
-This checks the environment contract, Python formatting, linting, types, tests, FastAPI imports, API documentation, health endpoints, and authentication boundaries. It does not call OpenRouter, Supabase, AWS, Railway, Vercel, Cloudflare, or a local PostgreSQL server.
-
-Run the frontend checks after installing its locked dependencies:
+Use Make, Python 3.11, uv, Node.js 22.23.4 and npm. From the repository root,
+install the locked dependencies and run the same application checks as CI.
 
 ```bash
-cd frontend
-npm run check:surface-coverage
-npm run test:experience
-npm run lint
-npm run build
+make setup
+make check
 ```
+
+Run `make setup` again after dependency changes. It needs package registry access
+or a populated cache. The checks use fixtures and local processes. You can leave
+the environment files unconfigured. The frontend build uses placeholder settings
+for validation only.
+
+- `make check-backend` runs the Python setup checks, API smoke tests, OpenAPI
+  comparison and standalone rule evaluator checks. Ruff, Black, ty, strict mypy
+  on the domain layer, Vulture and Bandit run alongside pytest. Statement
+  coverage across `src/` must reach 86%.
+- `make check-frontend` runs the [surface checks, experience tests and coverage](frontend/README.md#checks),
+  ESLint, formatting checks, TypeScript, dead code and duplication checks,
+  and the production build.
+
+For an intentional API change, run `uv run python -m dev.openapi --write`,
+review the [contract diff](contracts/openapi.json) and rerun `make check`.
+
+CI checks the canonical portfolio contracts, workflow syntax, Lean proofs and
+[Terraform configuration](terraform/README.md#local-validation) separately.
+Run `make check-terraform` with Terraform 1.9.8 and ShellCheck to install the
+locked providers and check mocked plans without AWS credentials.
 
 ## Architecture
+
+[Follow a report through the system](docs/architecture.md) or read the
+[architecture decisions](docs/decisions.md). For vulnerability reports, use
+the [private reporting instructions](SECURITY.md).
 
 - **Web app:** Next.js 16, React 19, TypeScript, and Tailwind CSS on Vercel.
 - **API:** FastAPI, SQLAlchemy, and Pydantic on Railway.

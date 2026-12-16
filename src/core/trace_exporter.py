@@ -124,7 +124,8 @@ class TraceExporter:
             }
             self.current_trace["warnings"].append(warning_entry)
 
-    def complete_trace(self, final_profile: Optional[Dict] = None) -> str:
+    # Keep the legacy keyword accepted without exporting the full profile.
+    def complete_trace(self, final_profile: Optional[Dict] = None) -> str:  # noqa: V107
         """Complete the current trace and export to file
 
         Args:

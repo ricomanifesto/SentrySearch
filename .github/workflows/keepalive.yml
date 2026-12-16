@@ -9,22 +9,23 @@ on:
     - cron: "0 12 */3 * *"
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   ping:
     name: Ping backend health
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Hit the health endpoint
         env:
           BACKEND_URL: ${{ vars.BACKEND_URL || 'https://sentrysearch-production.up.railway.app' }}
         run: |
           url="${BACKEND_URL%/}/api/health"
-          echo "Pinging $url"
           for attempt in 1 2 3 4 5; do
-            code=$(curl -sS -o /tmp/body.txt -w "%{http_code}" --max-time 60 "$url" || echo "000")
+            code=$(curl -q --silent --output /dev/null --write-out '%{http_code}' \
+              --proto '=https' --max-time 60 -- "$url") || code=000
             echo "Attempt $attempt: HTTP $code"
-            cat /tmp/body.txt || true
-            echo
             if [ "$code" = "200" ]; then
               echo "Backend healthy."
               exit 0

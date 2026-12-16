@@ -349,7 +349,7 @@ def claim_citations(data: Mapping[str, Any]) -> dict[tuple[str, int], str]:
     return citations
 
 
-def generate_markdown(data):
+def generate_markdown(data):  # noqa: C901 - existing report sections
     """Generate markdown report from threat intelligence data"""
 
     if not data or not isinstance(data, dict):

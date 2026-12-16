@@ -1016,7 +1016,7 @@ def _has_nonzero_failure_count(mapping: Mapping[str, Any], key: str) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def evaluate_prior_report_eligibility(
+def evaluate_prior_report_eligibility(  # noqa: C901 - existing eligibility rules
     row: Any,
     *,
     normalized_target: str | None = None,

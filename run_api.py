@@ -28,7 +28,8 @@ if __name__ == "__main__":
 
     uvicorn.run(
         app,
-        host="0.0.0.0",
+        # Railway routes traffic to the container interface.
+        host="0.0.0.0",  # nosec B104
         port=port,
         reload=False,  # Disable reload in production
         log_level="info",

@@ -17,7 +17,6 @@ from src.core.openrouter_client import (
     resolve_synthesis_model_name,
     synthesis_request_options,
 )
-from src.core.threat_profile_schema import ThreatProfile
 from src.domain.model_routes import ModelRoutePurpose
 
 

@@ -4,7 +4,7 @@ This directory contains the SentrySearch web app. Public pages explain the produ
 
 ## Run It
 
-You need Node.js 20.9 or newer and a SentrySearch API running on `http://localhost:8001`.
+You need Node.js 22.23.4 and a SentrySearch API running on `http://localhost:8001`.
 
 ```bash
 npm ci
@@ -39,12 +39,18 @@ Supabase provides sign-in and session handling. Cloudflare Turnstile protects ac
 
 ```bash
 npm run check:surface-coverage
-npm run test:experience
+npm test
 npm run lint
+npm run format:check
+npm run typecheck
+npm run deadcode
+npm run duplicates
 npm run build
 ```
 
-`check:surface-coverage` verifies that each product route keeps its required content and controls. `test:experience` covers authentication transitions, error messages, report rendering, and shared workspace behavior.
+`check:surface-coverage` verifies that each product route keeps its required content and controls. `npm test` runs `npm run test:experience` with c8. It discovers all `.test.ts` and `.test.tsx` files under `dev/`. The aggregate minimums across `src/` include unexecuted TypeScript and TSX files. Lines and statements must reach 65%, branches 75%, and functions 80%.
+
+Prettier checks `dev/regressions/`, the ESLint configuration, and the package manifest. Run `npm run format` to format that scope. Knip checks for unused files, dependency problems, and circular imports. jscpd checks `src/` for duplicated lines with a 1.25% limit.
 
 ## Stack
 

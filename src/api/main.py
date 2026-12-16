@@ -1838,8 +1838,8 @@ async def retry_report_evaluation(
                 runtime_managed = maybe_runtime
 
         if not runtime_managed:
-            # TODO(sentryruntime-cutover): Remove this in-process evaluator path
-            # after legacy reports are migrated and deployed rollback is proven.
+            # TODO(sentryruntime-cutover): Remove this evaluator after legacy reports
+            # are migrated and deployed rollback is proven.
             background_tasks.add_task(run_report_evaluation, report_id, owner_id)
         return {
             "report_id": report_id,
@@ -2658,4 +2658,5 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
 
 # Development server
 if __name__ == "__main__":
-    uvicorn.run("src.api.main:app", host="0.0.0.0", port=8000, reload=True)
+    # The development server supports access from other hosts on a trusted network.
+    uvicorn.run("src.api.main:app", host="0.0.0.0", port=8000, reload=True)  # nosec B104

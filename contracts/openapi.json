@@ -1,0 +1,2678 @@
+{
+  "components": {
+    "schemas": {
+      "AnalystDisposition": {
+        "description": "Latest analyst judgment for one evaluation vintage.",
+        "enum": [
+          "unreviewed",
+          "accepted",
+          "needs_revision",
+          "rejected"
+        ],
+        "title": "AnalystDisposition",
+        "type": "string"
+      },
+      "AnalystDispositionCreate": {
+        "properties": {
+          "disposition": {
+            "enum": [
+              "accepted",
+              "needs_revision",
+              "rejected"
+            ],
+            "title": "Disposition",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "disposition"
+        ],
+        "title": "AnalystDispositionCreate",
+        "type": "object"
+      },
+      "AnalystDispositionEvent": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "disposition": {
+            "enum": [
+              "accepted",
+              "needs_revision",
+              "rejected"
+            ],
+            "title": "Disposition",
+            "type": "string"
+          },
+          "evaluation_attempt": {
+            "minimum": 0.0,
+            "title": "Evaluation Attempt",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "id",
+          "disposition",
+          "evaluation_attempt",
+          "created_at",
+          "is_current"
+        ],
+        "title": "AnalystDispositionEvent",
+        "type": "object"
+      },
+      "ClaimAttributionEntry": {
+        "properties": {
+          "claim": {
+            "title": "Claim",
+            "type": "string"
+          },
+          "claim_class": {
+            "enum": [
+              "threat_activity",
+              "forensic_artifact",
+              "detection_indicator",
+              "mitigation_action"
+            ],
+            "title": "Claim Class",
+            "type": "string"
+          },
+          "evidence_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "direct_evidence",
+                  "general_practice"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Role"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "supporting_evidence": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Supporting Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "claim_class",
+          "claim"
+        ],
+        "title": "ClaimAttributionEntry",
+        "type": "object"
+      },
+      "ClaimAttributionStatus": {
+        "description": "Whether claim-level source identity exists for a saved report.",
+        "enum": [
+          "attributed",
+          "unattributed",
+          "legacy"
+        ],
+        "title": "ClaimAttributionStatus",
+        "type": "string"
+      },
+      "ClassificationStatus": {
+        "description": "Provenance of the reader-facing category and threat-family fields.",
+        "enum": [
+          "recorded",
+          "reconciled",
+          "unmapped",
+          "unrecorded"
+        ],
+        "title": "ClassificationStatus",
+        "type": "string"
+      },
+      "EvaluationStatus": {
+        "description": "Lifecycle states for the independently recoverable quality evaluation.",
+        "enum": [
+          "unrecorded",
+          "pending",
+          "completed",
+          "failed"
+        ],
+        "title": "EvaluationStatus",
+        "type": "string"
+      },
+      "EvaluationVerdict": {
+        "description": "Gate verdict derived from persisted v2 binary or retained v1 Likert evaluation.",
+        "enum": [
+          "pass",
+          "needs_enhancement",
+          "fail",
+          "legacy_likert",
+          "unrecorded"
+        ],
+        "title": "EvaluationVerdict",
+        "type": "string"
+      },
+      "EvidenceAdmissibility": {
+        "properties": {
+          "blocking_findings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Findings",
+            "type": "array"
+          },
+          "indicator_observations": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceIndicatorObservation"
+            },
+            "title": "Indicator Observations",
+            "type": "array"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_observations": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceSourceObservation"
+            },
+            "title": "Source Observations",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EvidenceAdmissibilityStatus"
+          },
+          "summary": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Summary",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema_version",
+          "status"
+        ],
+        "title": "EvidenceAdmissibility",
+        "type": "object"
+      },
+      "EvidenceAdmissibilityStatus": {
+        "description": "Deterministic safety posture for operational evidence in a saved report.",
+        "enum": [
+          "unassessed",
+          "passed",
+          "blocked"
+        ],
+        "title": "EvidenceAdmissibilityStatus",
+        "type": "string"
+      },
+      "EvidenceIndicatorObservation": {
+        "properties": {
+          "claim_field": {
+            "title": "Claim Field",
+            "type": "string"
+          },
+          "claim_index": {
+            "minimum": 0.0,
+            "title": "Claim Index",
+            "type": "integer"
+          },
+          "disposition": {
+            "enum": [
+              "admitted",
+              "context_required",
+              "excluded",
+              "rejected"
+            ],
+            "title": "Disposition",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claim_field",
+          "claim_index",
+          "value",
+          "disposition",
+          "reason",
+          "rule_id"
+        ],
+        "title": "EvidenceIndicatorObservation",
+        "type": "object"
+      },
+      "EvidenceSourceObservation": {
+        "properties": {
+          "disposition": {
+            "enum": [
+              "admitted",
+              "context_required",
+              "excluded",
+              "rejected"
+            ],
+            "title": "Disposition",
+            "type": "string"
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "page_age": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Age"
+          },
+          "purpose": {
+            "enum": [
+              "operational",
+              "context_only",
+              "excluded_non_operational"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "snapshot_captured_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Captured At"
+          },
+          "snapshot_final_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Final Url"
+          },
+          "snapshot_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Sha256"
+          },
+          "snapshot_status": {
+            "default": "unavailable",
+            "enum": [
+              "captured",
+              "unavailable"
+            ],
+            "title": "Snapshot Status",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "domain",
+          "purpose",
+          "disposition",
+          "reason",
+          "rule_id"
+        ],
+        "title": "EvidenceSourceObservation",
+        "type": "object"
+      },
+      "FailedCheckRemediationResponse": {
+        "properties": {
+          "check_id": {
+            "title": "Check Id",
+            "type": "string"
+          },
+          "remediation_hint": {
+            "title": "Remediation Hint",
+            "type": "string"
+          },
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "blocking",
+              "advisory"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "check_id",
+          "section",
+          "severity",
+          "remediation_hint"
+        ],
+        "title": "FailedCheckRemediationResponse",
+        "type": "object"
+      },
+      "GenerationErrorCode": {
+        "description": "Reader-safe, queryable reasons a generation run did not finish.",
+        "enum": [
+          "provider_rate_limited",
+          "provider_unavailable",
+          "provider_timeout",
+          "model_request_rejected",
+          "model_output_invalid",
+          "evidence_unavailable",
+          "evidence_unattested",
+          "evidence_incomplete",
+          "evidence_inadmissible",
+          "persistence_failed",
+          "unknown"
+        ],
+        "title": "GenerationErrorCode",
+        "type": "string"
+      },
+      "GenerationStage": {
+        "description": "Reader-visible stages emitted by the generation pipeline.",
+        "enum": [
+          "queued",
+          "researching",
+          "synthesizing",
+          "validating",
+          "finalizing",
+          "completed",
+          "failed"
+        ],
+        "title": "GenerationStage",
+        "type": "string"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ModelRouteProvenance": {
+        "properties": {
+          "actual_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Actual Models",
+            "type": "array"
+          },
+          "attempts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "request_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Request Count",
+            "type": "integer"
+          },
+          "requested_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Models",
+            "type": "array"
+          },
+          "requested_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Providers",
+            "type": "array"
+          },
+          "selected_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Selected Models",
+            "type": "array"
+          },
+          "used_fallback": {
+            "default": false,
+            "title": "Used Fallback",
+            "type": "boolean"
+          }
+        },
+        "title": "ModelRouteProvenance",
+        "type": "object"
+      },
+      "ReportBatchRequest": {
+        "properties": {
+          "include_content": {
+            "default": true,
+            "title": "Include Content",
+            "type": "boolean"
+          },
+          "report_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Report Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "report_ids"
+        ],
+        "title": "ReportBatchRequest",
+        "type": "object"
+      },
+      "ReportBatchResponse": {
+        "properties": {
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportDetail"
+            },
+            "title": "Reports",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reports"
+        ],
+        "title": "ReportBatchResponse",
+        "type": "object"
+      },
+      "ReportCreate": {
+        "properties": {
+          "analysis_type": {
+            "default": "comprehensive",
+            "description": "Analysis depth",
+            "enum": [
+              "comprehensive",
+              "quick",
+              "custom"
+            ],
+            "title": "Analysis Type",
+            "type": "string"
+          },
+          "seed_context": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SiblingSeedItemRequest"
+                },
+                "maxItems": 25,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional sibling-app orientation seeds validated fail-closed",
+            "title": "Seed Context"
+          },
+          "tool_name": {
+            "description": "Target for threat intelligence analysis",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Tool Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_name"
+        ],
+        "title": "ReportCreate",
+        "type": "object"
+      },
+      "ReportDetail": {
+        "properties": {
+          "advisory_failures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advisory Failures"
+          },
+          "analyst_disposition": {
+            "$ref": "#/components/schemas/AnalystDisposition",
+            "default": "unreviewed"
+          },
+          "blocking_failures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocking Failures"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "checks_passed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks Passed"
+          },
+          "checks_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks Total"
+          },
+          "claim_attribution_status": {
+            "$ref": "#/components/schemas/ClaimAttributionStatus",
+            "default": "legacy"
+          },
+          "claim_attribution_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Attribution Version"
+          },
+          "claim_attributions": {
+            "items": {
+              "$ref": "#/components/schemas/ClaimAttributionEntry"
+            },
+            "title": "Claim Attributions",
+            "type": "array"
+          },
+          "classification_status": {
+            "$ref": "#/components/schemas/ClassificationStatus",
+            "default": "unrecorded"
+          },
+          "content_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Preview"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_disposition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalystDispositionEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disposition_history": {
+            "items": {
+              "$ref": "#/components/schemas/AnalystDispositionEvent"
+            },
+            "title": "Disposition History",
+            "type": "array"
+          },
+          "eligible_for_acceptance": {
+            "default": false,
+            "title": "Eligible For Acceptance",
+            "type": "boolean"
+          },
+          "eligible_for_handoff": {
+            "default": false,
+            "title": "Eligible For Handoff",
+            "type": "boolean"
+          },
+          "eligible_for_judgment": {
+            "default": false,
+            "title": "Eligible For Judgment",
+            "type": "boolean"
+          },
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated At"
+          },
+          "evaluation_attempts": {
+            "default": 0,
+            "title": "Evaluation Attempts",
+            "type": "integer"
+          },
+          "evaluation_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Error Code"
+          },
+          "evaluation_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRouteProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evaluation_schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Schema Version"
+          },
+          "evaluation_status": {
+            "$ref": "#/components/schemas/EvaluationStatus",
+            "default": "unrecorded"
+          },
+          "evaluation_verdict": {
+            "$ref": "#/components/schemas/EvaluationVerdict",
+            "default": "unrecorded"
+          },
+          "evidence_admissibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceAdmissibility"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence_admissibility_status": {
+            "$ref": "#/components/schemas/EvidenceAdmissibilityStatus",
+            "default": "unassessed"
+          },
+          "evidence_admissibility_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Admissibility Version"
+          },
+          "generation_error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenerationErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation_failure": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Failure"
+          },
+          "generation_failure_stage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenerationStage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation_retryable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Retryable"
+          },
+          "generation_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRouteProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation_stage": {
+            "$ref": "#/components/schemas/GenerationStage",
+            "default": "completed"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "markdown_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown Content"
+          },
+          "processing_time_ms": {
+            "default": 0,
+            "title": "Processing Time Ms",
+            "type": "integer"
+          },
+          "quality_assessment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Assessment"
+          },
+          "quality_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Score"
+          },
+          "research_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRouteProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_status": {
+            "$ref": "#/components/schemas/ReviewStatus",
+            "default": "needs_evaluation"
+          },
+          "search_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Search Tags",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReportStatus",
+            "default": "completed"
+          },
+          "synthesis_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRouteProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threat_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threat Data"
+          },
+          "threat_type": {
+            "title": "Threat Type",
+            "type": "string"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "web_sources": {
+            "items": {
+              "$ref": "#/components/schemas/ReportSource"
+            },
+            "title": "Web Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "tool_name",
+          "category",
+          "threat_type",
+          "quality_score",
+          "created_at"
+        ],
+        "title": "ReportDetail",
+        "type": "object"
+      },
+      "ReportSource": {
+        "properties": {
+          "access_date": {
+            "title": "Access Date",
+            "type": "string"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "evidence_disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admitted",
+                  "context_required",
+                  "excluded",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Disposition"
+          },
+          "evidence_page_age": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Page Age"
+          },
+          "evidence_purpose": {
+            "anyOf": [
+              {
+                "enum": [
+                  "operational",
+                  "context_only",
+                  "excluded_non_operational"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Purpose"
+          },
+          "evidence_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Reason"
+          },
+          "evidence_rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Rule Id"
+          },
+          "evidence_snapshot_captured_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Snapshot Captured At"
+          },
+          "evidence_snapshot_final_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Snapshot Final Url"
+          },
+          "evidence_snapshot_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Snapshot Sha256"
+          },
+          "evidence_snapshot_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "captured",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Snapshot Status"
+          },
+          "key_findings": {
+            "title": "Key Findings",
+            "type": "string"
+          },
+          "relevance_score": {
+            "title": "Relevance Score",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "domain",
+          "access_date",
+          "relevance_score",
+          "content_type",
+          "key_findings"
+        ],
+        "title": "ReportSource",
+        "type": "object"
+      },
+      "ReportStatus": {
+        "description": "Lifecycle states persisted for a report.",
+        "enum": [
+          "generating",
+          "completed",
+          "failed"
+        ],
+        "title": "ReportStatus",
+        "type": "string"
+      },
+      "ReviewStatus": {
+        "description": "Reader-facing readiness derived from generation, evaluation, and evidence.",
+        "enum": [
+          "generating",
+          "generation_failed",
+          "evaluation_pending",
+          "needs_evaluation",
+          "needs_attention",
+          "reviewable"
+        ],
+        "title": "ReviewStatus",
+        "type": "string"
+      },
+      "SearchFilters": {
+        "properties": {
+          "analyst_dispositions": {
+            "items": {
+              "$ref": "#/components/schemas/AnalystDisposition"
+            },
+            "maxItems": 10,
+            "title": "Analyst Dispositions",
+            "type": "array"
+          },
+          "date_range_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Range Days"
+          },
+          "eligible_for_handoff": {
+            "default": false,
+            "title": "Eligible For Handoff",
+            "type": "boolean"
+          },
+          "evaluation_verdicts": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationVerdict"
+            },
+            "maxItems": 10,
+            "title": "Evaluation Verdicts",
+            "type": "array"
+          },
+          "min_quality_score": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Quality Score"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          },
+          "requires_action": {
+            "default": false,
+            "title": "Requires Action",
+            "type": "boolean"
+          },
+          "review_statuses": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewStatus"
+            },
+            "maxItems": 10,
+            "title": "Review Statuses",
+            "type": "array"
+          },
+          "statuses": {
+            "items": {
+              "$ref": "#/components/schemas/ReportStatus"
+            },
+            "maxItems": 10,
+            "title": "Statuses",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Tags",
+            "type": "array"
+          },
+          "threat_types": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Threat Types",
+            "type": "array"
+          }
+        },
+        "title": "SearchFilters",
+        "type": "object"
+      },
+      "SiblingSeedExploitationSignalModel": {
+        "additionalProperties": false,
+        "properties": {
+          "cisa_kev_listed": {
+            "default": false,
+            "title": "Cisa Kev Listed",
+            "type": "boolean"
+          },
+          "enisa_euvd_exploited": {
+            "default": false,
+            "title": "Enisa Euvd Exploited",
+            "type": "boolean"
+          },
+          "epss_percentile": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epss Percentile"
+          },
+          "frontline_mdr_count": {
+            "default": 0,
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Frontline Mdr Count",
+            "type": "integer"
+          },
+          "pre_auth_network": {
+            "default": false,
+            "title": "Pre Auth Network",
+            "type": "boolean"
+          },
+          "tier": {
+            "enum": [
+              "going_wild",
+              "confirmed_exploited",
+              "weaponization_watch",
+              "observed_in_reporting"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "waf_or_emergency_mitigation_cue": {
+            "default": false,
+            "title": "Waf Or Emergency Mitigation Cue",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tier"
+        ],
+        "title": "SiblingSeedExploitationSignalModel",
+        "type": "object"
+      },
+      "SiblingSeedItemRequest": {
+        "properties": {
+          "cves": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Cves",
+            "type": "array"
+          },
+          "exploitation_signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SiblingSeedExploitationSignalModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "referenced_urls": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Referenced Urls",
+            "type": "array"
+          },
+          "reporting_fragment": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reporting Fragment"
+          },
+          "source_app": {
+            "description": "Originating sibling application identifier",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source App",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "url": {
+            "description": "External source URL for candidate discovery orientation only",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_app",
+          "url"
+        ],
+        "title": "SiblingSeedItemRequest",
+        "type": "object"
+      },
+      "SourceLeadEntryResponse": {
+        "properties": {
+          "access_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Date"
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "evidence_role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Role"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "title",
+          "domain"
+        ],
+        "title": "SourceLeadEntryResponse",
+        "type": "object"
+      },
+      "SourceLeadsResponse": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "eligible_for_handoff": {
+            "title": "Eligible For Handoff",
+            "type": "boolean"
+          },
+          "epistemic_notice": {
+            "title": "Epistemic Notice",
+            "type": "string"
+          },
+          "evaluation_status": {
+            "title": "Evaluation Status",
+            "type": "string"
+          },
+          "evaluation_verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Verdict"
+          },
+          "failed_checks": {
+            "items": {
+              "$ref": "#/components/schemas/FailedCheckRemediationResponse"
+            },
+            "title": "Failed Checks",
+            "type": "array"
+          },
+          "report_id": {
+            "title": "Report Id",
+            "type": "string"
+          },
+          "review_status": {
+            "title": "Review Status",
+            "type": "string"
+          },
+          "schema": {
+            "default": "sentrysearch.source_leads",
+            "title": "Schema",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceLeadEntryResponse"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id",
+          "target",
+          "created_at",
+          "evaluation_status",
+          "review_status",
+          "eligible_for_handoff",
+          "epistemic_notice"
+        ],
+        "title": "SourceLeadsResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Threat Intelligence Platform API",
+    "title": "SentrySearch API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/": {
+      "get": {
+        "description": "Health check endpoint",
+        "operationId": "root__get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Root"
+      }
+    },
+    "/api/admin/update-categorizations": {
+      "post": {
+        "description": "Admin endpoint to update report categorizations",
+        "operationId": "update_categorizations_api_admin_update_categorizations_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Categorizations"
+      }
+    },
+    "/api/analytics": {
+      "get": {
+        "description": "Get comprehensive analytics data",
+        "operationId": "get_analytics_api_analytics_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "time_range",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "title": "Time Range",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Analytics"
+      }
+    },
+    "/api/analytics/dashboard": {
+      "get": {
+        "description": "Get dashboard analytics data",
+        "operationId": "get_dashboard_analytics_api_analytics_dashboard_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dashboard Analytics"
+      }
+    },
+    "/api/health": {
+      "get": {
+        "description": "Detailed health check for monitoring",
+        "operationId": "health_check_api_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Check"
+      }
+    },
+    "/api/ready": {
+      "get": {
+        "description": "Readiness check for deployment promotion.",
+        "operationId": "readiness_check_api_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Readiness Check"
+      }
+    },
+    "/api/reports": {
+      "get": {
+        "description": "List reports with pagination and filtering",
+        "operationId": "list_reports_api_reports_get",
+        "parameters": [
+          {
+            "description": "Search query",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search query",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Filter by threat type",
+            "in": "query",
+            "name": "threat_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by threat type",
+              "title": "Threat Type"
+            }
+          },
+          {
+            "description": "Minimum quality score",
+            "in": "query",
+            "name": "min_quality",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 5,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Minimum quality score",
+              "title": "Min Quality"
+            }
+          },
+          {
+            "description": "Filter by generation state",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportStatus"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by generation state",
+              "title": "Status"
+            }
+          },
+          {
+            "description": "Filter by reader-facing review state",
+            "in": "query",
+            "name": "review_status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewStatus"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by reader-facing review state",
+              "title": "Review Status"
+            }
+          },
+          {
+            "description": "Filter by the latest judgment for the current evaluation",
+            "in": "query",
+            "name": "analyst_disposition",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/AnalystDisposition"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by the latest judgment for the current evaluation",
+              "title": "Analyst Disposition"
+            }
+          },
+          {
+            "description": "Return unresolved analyst work",
+            "in": "query",
+            "name": "requires_action",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return unresolved analyst work",
+              "title": "Requires Action",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Return records safe to hand off",
+            "in": "query",
+            "name": "eligible_for_handoff",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return records safe to hand off",
+              "title": "Eligible For Handoff",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Filter by evaluation gate verdict",
+            "in": "query",
+            "name": "evaluation_verdict",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/EvaluationVerdict"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by evaluation gate verdict",
+              "title": "Evaluation Verdict"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "created_at",
+              "enum": [
+                "created_at",
+                "quality_score",
+                "evaluation_verdict",
+                "tool_name",
+                "processing_time_ms"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Reports Api Reports Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Reports"
+      },
+      "post": {
+        "description": "Schedule a threat intelligence report and return immediately.\n\nThe response carries the new report id with status \"generating\" so the client\ncan poll until the explicitly selected execution path completes.",
+        "operationId": "create_report_api_reports_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Create Report Api Reports Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Report"
+      }
+    },
+    "/api/reports/batch": {
+      "post": {
+        "description": "Fetch up to 100 reports in one authenticated, policy-checked batch.",
+        "operationId": "get_reports_batch_api_reports_batch_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reports Batch"
+      }
+    },
+    "/api/reports/{report_id}": {
+      "delete": {
+        "description": "Delete specific report",
+        "operationId": "delete_report_api_reports__report_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Report"
+      },
+      "get": {
+        "description": "Get specific report by ID",
+        "operationId": "get_report_api_reports__report_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_content",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Content",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Report"
+      }
+    },
+    "/api/reports/{report_id}/dispositions": {
+      "post": {
+        "description": "Append a judgment to the current evaluation vintage.",
+        "operationId": "append_report_disposition_api_reports__report_id__dispositions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalystDispositionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalystDispositionEvent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Append Report Disposition"
+      }
+    },
+    "/api/reports/{report_id}/evaluation": {
+      "post": {
+        "description": "Retry a failed or unrecorded evaluator without repeating report generation.",
+        "operationId": "retry_report_evaluation_api_reports__report_id__evaluation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Retry Report Evaluation Api Reports  Report Id  Evaluation Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry Report Evaluation"
+      }
+    },
+    "/api/reports/{report_id}/source-leads": {
+      "get": {
+        "description": "Export claims-free canonical discovery URLs and deterministic remediation hints.",
+        "operationId": "get_report_source_leads_api_reports__report_id__source_leads_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceLeadsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Report Source Leads"
+      }
+    },
+    "/api/search": {
+      "post": {
+        "description": "Advanced search across reports",
+        "operationId": "search_reports_api_search_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "created_at",
+              "enum": [
+                "created_at",
+                "quality_score",
+                "evaluation_verdict",
+                "tool_name",
+                "processing_time_ms"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchFilters"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Search Reports Api Search Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Reports"
+      }
+    },
+    "/api/search/filters": {
+      "get": {
+        "description": "Get available filter options for search",
+        "operationId": "get_search_filters_api_search_filters_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Search Filters"
+      }
+    }
+  }
+}

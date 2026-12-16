@@ -6,6 +6,7 @@
  */
 
 import axios, { type AxiosAdapter, type AxiosInstance } from 'axios';
+import log from 'loglevel';
 import { createClient, hasSupabaseConfig } from './supabase';
 import type {
   ActivityEvent,
@@ -147,21 +148,24 @@ export class SentrySearchAPI {
 
     // Request and error logging is intentionally development-only.
     if (process.env.NODE_ENV === 'development') {
-      this.client.interceptors.request.use(
-        (config) => {
-          console.log(`API Request: ${config.method?.toUpperCase()} ${config.url}`);
-          return config;
-        },
-        (error) => {
-          console.error('API Request Error:', error);
-          return Promise.reject(error);
+      const logger = log.getLogger('sentrysearch.api');
+      logger.setLevel('info', false);
+      this.client.interceptors.request.use((config) => {
+        const method = config.method?.toUpperCase();
+        if (method === 'GET' || method === 'POST' || method === 'DELETE') {
+          logger.info('API request', { method });
         }
-      );
+        return config;
+      });
       this.client.interceptors.response.use(
         (response) => response,
         (error) => {
-          const status = error.response?.status;
-          console.error(status ? `API request failed with status ${status}` : 'API request failed');
+          const status = error?.response?.status;
+          if (Number.isInteger(status) && status >= 100 && status <= 599) {
+            logger.error('API request failed', { status });
+          } else {
+            logger.error('API request failed');
+          }
           return Promise.reject(error);
         },
       );

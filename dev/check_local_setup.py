@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +38,7 @@ def require_not_contains(relative_path: str, unexpected: str) -> None:
 
 def validate_api_url_contract() -> None:
     checks = [
-        (".env.example", f"PORT=8001"),
+        (".env.example", "PORT=8001"),
         (".env.example", f"NEXT_PUBLIC_API_URL={LOCAL_API_URL}"),
         ("frontend/.env.example", f"NEXT_PUBLIC_API_URL={LOCAL_API_URL}"),
         ("frontend/src/lib/api.ts", f"'{LOCAL_API_URL}'"),
@@ -124,7 +125,7 @@ def validate_portfolio_primitives_contract() -> None:
 
 
 def run_command(command: list[str]) -> None:
-    print(f"Running: {' '.join(command)}")
+    print(f"Running: {' '.join(command)}", flush=True)
     subprocess.run(command, cwd=REPO_ROOT, check=True)
 
 
@@ -138,7 +139,12 @@ async def main() -> int:
     run_command(["ruff", "check", *PYTHON_VALIDATION_PATHS])
     run_command(["black", "--check", *PYTHON_VALIDATION_PATHS])
     run_command(["ty", "check", *PYTHON_VALIDATION_PATHS])
-    run_command([sys.executable, "-B", "-m", "pytest", "tests"])
+    run_command(["mypy", "--cache-dir", os.devnull])
+    run_command(["vulture", "run_api.py", "src", "dev", "--min-confidence", "90"])
+    run_command(["bandit", "-q", "-ll", "-r", "run_api.py", "src"])
+    run_command([sys.executable, "-B", "-m", "dev.openapi"])
+    run_command([sys.executable, "-B", "-m", "coverage", "run", "-m", "pytest", "tests"])
+    run_command([sys.executable, "-B", "-m", "coverage", "report"])
     sys.path.insert(0, str(REPO_ROOT))
     from dev.smoke_api import run_checks  # pylint: disable=import-outside-toplevel
 

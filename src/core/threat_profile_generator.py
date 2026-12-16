@@ -751,7 +751,8 @@ class ThreatProfileGenerator(RetryingModelRequests):
     def __enter__(self) -> "ThreatProfileGenerator":
         return self
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+    # The context manager protocol supplies all three arguments even on success.
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:  # noqa: V107
         self.close()
 
     def _begin_call_log(self) -> list[ModelCall]:

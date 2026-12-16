@@ -28,9 +28,8 @@ function stripLeadingTitleHeading(markdown: string): string {
   return markdown.replace(LEADING_TITLE_HEADING, '');
 }
 
-// TODO(retained-narrative-citations): Remove this compatibility path and
-// claim-attribution.ts once no retained report's Markdown lacks server-placed
-// source anchors.
+// TODO(retained-narrative-citations): Remove this fallback and claim-attribution.ts once all
+// retained reports have server-placed Markdown source anchors.
 export function narrativeMarkdown(
   markdown: string,
   claimAttributions?: ClaimAttributionEntry[],

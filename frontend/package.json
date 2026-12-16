@@ -18,10 +18,16 @@
     "check:search-surface": "node dev/check-search-surface.mjs",
     "check:settings-surface": "node dev/check-settings-surface.mjs",
     "check:surface-coverage": "node dev/run-surface-checks.mjs",
-    "test:experience": "node --import tsx --test dev/auth-next.test.ts dev/console-export-and-attribution.test.tsx dev/degraded-backend.test.tsx dev/generate-seed-handoff.test.ts dev/generation-errors.test.ts dev/interaction-redesign.test.tsx dev/portfolio-primitives.test.ts dev/public-context.test.ts dev/public-session-boundary.test.tsx dev/report-export.test.ts dev/report-render.test.tsx dev/state-machines-and-speed.test.tsx dev/theme-contrast.test.ts dev/workspace-experience.test.tsx",
+    "test:experience": "node --import tsx --test --test-concurrency=3 \"dev/**/*.test.{ts,tsx}\"",
     "test:render": "node --import tsx --test dev/report-render.test.tsx",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "c8 --all --include \"src/**/*.{ts,tsx}\" --check-coverage --lines 65 --statements 65 --branches 75 --functions 80 npm run test:experience",
+    "format": "prettier --write \"dev/regressions/**/*.ts\" eslint.config.mjs package.json",
+    "format:check": "prettier --check \"dev/regressions/**/*.ts\" eslint.config.mjs package.json",
+    "typecheck": "tsc --noEmit",
+    "deadcode": "knip --files --dependencies --cycles",
+    "duplicates": "jscpd src --threshold 1.25 --reporters console"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.4",
@@ -32,6 +38,7 @@
     "axios": "^1.10.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
+    "loglevel": "1.9.2",
     "next": "16.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -44,10 +51,25 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "c8": "12.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.0",
+    "jscpd": "5.4.3",
+    "knip": "6.56.0",
+    "prettier": "3.10.3",
     "tailwindcss": "^4",
     "tsx": "^4.20.6",
     "typescript": "^5"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "printWidth": 100
+  },
+  "knip": {
+    "entry": [
+      "dev/check-surface-coverage.mjs",
+      "dev/check-surface-coverage-regressions.mjs",
+      "dev/**/*.test.{ts,tsx}"
+    ]
   }
 }

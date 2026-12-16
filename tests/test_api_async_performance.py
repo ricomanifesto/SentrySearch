@@ -91,7 +91,9 @@ def _sample_report(*, with_s3: bool = False) -> dict[str, Any]:
         "get_dashboard_analytics",
     ],
 )
-def test_async_routes_offload_blocking_storage_work_concurrently(monkeypatch, endpoint):
+def test_async_routes_offload_blocking_storage_work_concurrently(  # noqa: C901 - endpoint matrix
+    monkeypatch, endpoint
+):
     """5 concurrent blocking storage calls must overlap on worker threads off the event loop."""
 
     delay_seconds = 0.06
