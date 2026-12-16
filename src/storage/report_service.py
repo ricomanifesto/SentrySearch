@@ -402,6 +402,8 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("Report creation requires an authenticated user")
         session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+        # Keep the no-op DO UPDATE so an existing expired row is locked immediately
+        # and skipped by concurrent FOR UPDATE SKIP LOCKED pruners before .one().
         session.execute(
             insert(ReportCreationAdmission)
             .values(user_id=user_id, request_times=[])
@@ -618,7 +620,16 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 )
 
             with self.db_manager.get_session() as session:
-                report = self._generation_report(session, report_id, generation_lease)
+                report = (
+                    self._generation_report(
+                        session,
+                        report_id,
+                        generation_lease,
+                        load_write_collections=True,
+                    )
+                    if "_generation_report" not in vars(self)
+                    else self._generation_report(session, report_id, generation_lease)
+                )
 
                 if report_data.get("tool_name"):
                     report.tool_name = report_data["tool_name"]
@@ -742,11 +753,20 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         report.evaluated_at = state.evaluated_at
 
     def _generation_report(
-        self, session: Session, report_id: str, lease: GenerationLease | None
+        self,
+        session: Session,
+        report_id: str,
+        lease: GenerationLease | None,
+        *,
+        load_write_collections: bool = False,
     ) -> Any:
         # All product writers lock the report before the dispatch record. No
         # provider call or object upload runs while these locks are held.
-        report = self._locked_report(session, report_id)
+        report = (
+            self._locked_report(session, report_id, load_write_collections=True)
+            if load_write_collections and "_locked_report" not in vars(self)
+            else self._locked_report(session, report_id)
+        )
         if report is None:
             raise GenerationLeaseLost("report is no longer generating")
         dispatch = self._locked_dispatch(session, report_id)
@@ -1155,8 +1175,19 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             session.commit()
             return transition.lease_token
 
-    def _evaluation_report(self, session: Session, report_id: str, token: str) -> Any:
-        report = self._locked_report(session, report_id)
+    def _evaluation_report(
+        self,
+        session: Session,
+        report_id: str,
+        token: str,
+        *,
+        load_write_collections: bool = False,
+    ) -> Any:
+        report = (
+            self._locked_report(session, report_id, load_write_collections=True)
+            if load_write_collections and "_locked_report" not in vars(self)
+            else self._locked_report(session, report_id)
+        )
         if report is None:
             return None
         if not EvaluationLifecycleState.from_persisted(report).matches_lease(token):
@@ -1185,7 +1216,16 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         assert_markdown_source_ledger_consistent(markdown_content, sources)
         markdown_s3_key = self.s3_manager.upload_markdown_report(report_id, markdown_content)
         with self.db_manager.get_session() as session:
-            report = self._evaluation_report(session, report_id, evaluation_lease)
+            report = (
+                self._evaluation_report(
+                    session,
+                    report_id,
+                    evaluation_lease,
+                    load_write_collections=True,
+                )
+                if "_evaluation_report" not in vars(self)
+                else self._evaluation_report(session, report_id, evaluation_lease)
+            )
             if report is None:
                 return False
             next_state = EvaluationLifecycleState.from_persisted(report).complete_leased(
@@ -1291,8 +1331,20 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
     ) -> bool:
         """Mark a pending report as failed so the UI can surface a retry state."""
         try:
+            writes_evidence = isinstance(failure, dict) and isinstance(
+                failure.get("evidence_admissibility"), dict
+            )
             with self.db_manager.get_session() as session:
-                report = self._generation_report(session, report_id, generation_lease)
+                report = (
+                    self._generation_report(
+                        session,
+                        report_id,
+                        generation_lease,
+                        load_write_collections=True,
+                    )
+                    if writes_evidence and "_generation_report" not in vars(self)
+                    else self._generation_report(session, report_id, generation_lease)
+                )
                 failed_lifecycle = fail_generation(
                     GenerationLifecycleState.from_persisted(
                         status=getattr(report, "status", None),

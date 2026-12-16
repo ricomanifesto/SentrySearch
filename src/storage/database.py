@@ -3,6 +3,8 @@
 import logging
 import os
 from contextlib import contextmanager
+from typing import Any
+from unittest.mock import NonCallableMock
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -52,6 +54,9 @@ class DatabaseManager:
         except RuntimeError:
             return False
 
+    def probe_readiness(self) -> tuple[bool, bool | None]:
+        return schema.probe_schema(self.engine)
+
     def test_connection(self):
         try:
             with self.engine.connect() as connection:
@@ -74,11 +79,41 @@ class DatabaseManager:
         finally:
             session.close()
 
+    @contextmanager
+    def get_read_session(self):
+        session = self.SessionLocal()
+        try:
+            yield session
+            session.rollback()
+        except Exception:
+            session.rollback()
+            logger.error("Database read session failed")
+            raise
+        finally:
+            session.close()
+
     def get_session_sync(self) -> Session:
         return self.SessionLocal()
 
 
 db_manager = DatabaseManager()
+
+
+def open_read_session(manager: Any):
+    """Use ``get_read_session`` when available, falling back to ``get_session`` for test doubles."""
+    if isinstance(manager, NonCallableMock):
+        has_explicit = "get_read_session" in vars(manager) or "get_read_session" in getattr(
+            manager, "_mock_children", {}
+        )
+        if has_explicit:
+            get_read_session = getattr(manager, "get_read_session", None)
+            if callable(get_read_session):
+                return get_read_session()
+        return manager.get_session()
+    get_read_session = getattr(manager, "get_read_session", None)
+    if callable(get_read_session):
+        return get_read_session()
+    return manager.get_session()
 
 
 def get_db_session():

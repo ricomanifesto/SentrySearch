@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
@@ -35,7 +36,7 @@ from src.domain.reports import (
     derive_generation_route_scope,
 )
 
-from .database import DatabaseManager
+from .database import DatabaseManager, open_read_session
 from .models import (
     Report,
     ReportArtifact,
@@ -52,6 +53,15 @@ class ReportQueries:
 
     db_manager: DatabaseManager
     s3_manager: S3StorageManager
+
+    def _read_session(self):
+        return open_read_session(self.db_manager)
+
+    @contextmanager
+    def read_session(self):
+        """Open one read-only session to share across multiple read queries."""
+        with self._read_session() as session:
+            yield session
 
     @staticmethod
     def _latest_disposition_expression():
@@ -399,7 +409,7 @@ class ReportQueries:
     ) -> Optional[Dict[str, Any]]:
         """Get report by ID with optional content loading"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 query = session.query(Report).filter(Report.id == report_id)
                 owner = require_report_owner(owner_user_id)
                 if owner is not None:
@@ -410,24 +420,27 @@ class ReportQueries:
                     return None
 
                 report_dict = self._attach_disposition_state(session, [report])[0]
-                # Load content from S3 if requested
-                if include_content:
-                    if report.markdown_s3_key:
-                        try:
-                            report_dict["markdown_content"] = self.s3_manager.download_content(
-                                report.markdown_s3_key
-                            )
-                        except Exception as e:
-                            logger.warning(f"Could not load markdown content: {e}")
+                markdown_key = cast(str | None, report.markdown_s3_key)
+                trace_key = cast(str | None, report.trace_s3_key)
 
-                    if report.trace_s3_key:
-                        try:
-                            trace_content = self.s3_manager.download_content(report.trace_s3_key)
-                            report_dict["trace_data"] = json.loads(trace_content)
-                        except Exception as e:
-                            logger.warning(f"Could not load trace data: {e}")
+            # Load content from S3 after closing the database session.
+            if include_content:
+                if markdown_key:
+                    try:
+                        report_dict["markdown_content"] = self.s3_manager.download_content(
+                            markdown_key
+                        )
+                    except Exception as e:
+                        logger.warning(f"Could not load markdown content: {e}")
 
-                return report_dict
+                if trace_key:
+                    try:
+                        trace_content = self.s3_manager.download_content(trace_key)
+                        report_dict["trace_data"] = json.loads(trace_content)
+                    except Exception as e:
+                        logger.warning(f"Could not load trace data: {e}")
+
+            return report_dict
 
         except Exception as e:
             logger.error(f"Error getting report: {e}")
@@ -446,7 +459,7 @@ class ReportQueries:
         if not unique_ids:
             return []
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 query = session.query(Report).filter(Report.id.in_(unique_ids))
                 if owner is not None:
                     query = query.filter(Report.user_id == owner)
@@ -474,30 +487,61 @@ class ReportQueries:
                     return []
 
                 projected = self._attach_disposition_state(session, ordered_reports)
-                if include_content:
-                    for report, report_dict in zip(ordered_reports, projected):
-                        markdown_key = cast(str | None, report.markdown_s3_key)
-                        if markdown_key:
-                            try:
-                                report_dict["markdown_content"] = self.s3_manager.download_content(
-                                    markdown_key
-                                )
-                            except Exception as e:
-                                logger.warning(f"Could not load markdown content: {e}")
+                content_keys = [
+                    (
+                        cast(str | None, report.markdown_s3_key),
+                        cast(str | None, report.trace_s3_key),
+                    )
+                    for report in ordered_reports
+                ]
 
-                        trace_key = cast(str | None, report.trace_s3_key)
-                        if trace_key:
-                            try:
-                                trace_content = self.s3_manager.download_content(trace_key)
-                                report_dict["trace_data"] = json.loads(trace_content)
-                            except Exception as e:
-                                logger.warning(f"Could not load trace data: {e}")
+            # Load content from S3 after closing the database session.
+            if include_content:
+                for (markdown_key, trace_key), report_dict in zip(content_keys, projected):
+                    if markdown_key:
+                        try:
+                            report_dict["markdown_content"] = self.s3_manager.download_content(
+                                markdown_key
+                            )
+                        except Exception as e:
+                            logger.warning(f"Could not load markdown content: {e}")
 
-                return projected
+                    if trace_key:
+                        try:
+                            trace_content = self.s3_manager.download_content(trace_key)
+                            report_dict["trace_data"] = json.loads(trace_content)
+                        except Exception as e:
+                            logger.warning(f"Could not load trace data: {e}")
+
+            return projected
 
         except Exception as e:
             logger.error(f"Error getting reports batch: {e}")
             raise
+
+    def _query_reports(
+        self,
+        session: Session,
+        filters: ReportFilters,
+        *,
+        limit: int,
+        offset: int,
+    ) -> List[Dict[str, Any]]:
+        query = session.query(Report)
+        query = query.filter(*self._report_filter_expressions(filters))
+
+        # Dynamic sorting
+        query = query.order_by(self._report_sort_expression(filters.sort_by, filters.sort_order))
+
+        # Apply pagination
+        query = query.offset(offset).limit(limit)
+
+        reports = query.all()
+        return self._attach_disposition_state(session, reports)
+
+    def _query_report_count(self, session: Session, filters: ReportFilters) -> int:
+        statement = select(func.count(Report.id)).where(*self._report_filter_expressions(filters))
+        return int(session.scalar(statement) or 0)
 
     def list_reports(
         self,
@@ -519,6 +563,8 @@ class ReportQueries:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         user_id: Optional[str] = None,
+        *,
+        session: Optional[Session] = None,
     ) -> List[Dict[str, Any]]:
         """List reports with filtering and pagination"""
         try:
@@ -540,30 +586,73 @@ class ReportQueries:
                 sort_by=sort_by,
                 sort_order=sort_order,
             )
-            with self.db_manager.get_session() as session:
-                query = session.query(Report)
-                query = query.filter(*self._report_filter_expressions(filters))
-
-                # Dynamic sorting
-                query = query.order_by(
-                    self._report_sort_expression(filters.sort_by, filters.sort_order)
+            session_ctx = nullcontext(session) if session is not None else self._read_session()
+            with session_ctx as active_session:
+                return self._query_reports(
+                    active_session,
+                    filters,
+                    limit=limit,
+                    offset=offset,
                 )
-
-                # Apply pagination
-                query = query.offset(offset).limit(limit)
-
-                reports = query.all()
-
-                return self._attach_disposition_state(session, reports)
 
         except Exception as e:
             logger.error(f"Error listing reports: {e}")
             raise
 
+    def list_reports_page(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        category: Optional[str] = None,
+        threat_type: Optional[str] = None,
+        threat_types: Optional[List[str]] = None,
+        min_quality_score: Optional[float] = None,
+        search_query: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        statuses: Optional[Sequence[ReportStatus | str]] = None,
+        review_statuses: Optional[Sequence[ReviewStatus | str]] = None,
+        evaluation_verdicts: Optional[Sequence[EvaluationVerdict | str]] = None,
+        analyst_dispositions: Optional[Sequence[AnalystDisposition | str]] = None,
+        requires_action: bool = False,
+        eligible_for_handoff: bool = False,
+        created_after: Optional[datetime] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        user_id: Optional[str] = None,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        """List one page of reports and its total count in a single read session."""
+        try:
+            filters = self._coerce_report_filters(
+                category=category,
+                threat_type=threat_type,
+                threat_types=threat_types,
+                min_quality_score=min_quality_score,
+                search_query=search_query,
+                tags=tags,
+                statuses=statuses,
+                review_statuses=review_statuses,
+                evaluation_verdicts=evaluation_verdicts,
+                analyst_dispositions=analyst_dispositions,
+                requires_action=requires_action,
+                eligible_for_handoff=eligible_for_handoff,
+                created_after=created_after,
+                user_id=user_id,
+                sort_by=sort_by,
+                sort_order=sort_order,
+            )
+            with self._read_session() as session:
+                reports = self._query_reports(session, filters, limit=limit, offset=offset)
+                total_count = self._query_report_count(session, filters)
+                return reports, total_count
+
+        except Exception as e:
+            logger.error(f"Error listing reports page: {e}")
+            raise
+
     def get_report_stats(self) -> Dict[str, Any]:
         """Get basic statistics about stored reports"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 from sqlalchemy import func
 
                 total_reports = session.query(Report).count()
@@ -605,7 +694,7 @@ class ReportQueries:
     ) -> Optional[str]:
         """Get presigned URL for downloading report content"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 query = session.query(Report).filter(Report.id == report_id)
                 owner = require_report_owner(owner_user_id)
                 if owner is not None:
@@ -654,11 +743,8 @@ class ReportQueries:
                 created_after=filters.get("created_after"),
                 user_id=filters.get("user_id"),
             )
-            statement = select(func.count(Report.id)).where(
-                *self._report_filter_expressions(report_filters)
-            )
-            with self.db_manager.get_session() as session:
-                return int(session.scalar(statement) or 0)
+            with self._read_session() as session:
+                return self._query_report_count(session, report_filters)
         except Exception as e:
             logger.error(f"Error counting reports: {e}")
             raise
@@ -776,7 +862,7 @@ class ReportQueries:
     def _finalize_dashboard_review_counts(
         self,
         session: Session,
-        counts: Mapping[str, Any],
+        counts: Mapping[Any, Any],
         *,
         where_clauses: Sequence[Any],
         unreconciled_predicate: Any,
@@ -828,6 +914,7 @@ class ReportQueries:
         *,
         user_id: str | None = None,
         windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+        session: Optional[Session] = None,
     ) -> dict[str, int]:
         """Compute multiple filtered report counts in a single SQL roundtrip."""
         if not windows:
@@ -843,8 +930,9 @@ class ReportQueries:
 
             columns = self._window_count_columns(normalized, hoist_user=hoist_user)
             statement = select(*columns).select_from(Report).where(*where_clauses)
-            with self.db_manager.get_session() as session:
-                row = session.execute(statement).mappings().one()
+            session_ctx = nullcontext(session) if session is not None else self._read_session()
+            with session_ctx as active_session:
+                row = active_session.execute(statement).mappings().one()
                 return {label: int(row[label] or 0) for label in normalized}
         except Exception as e:
             logger.error(f"Error counting report windows: {e}")
@@ -925,7 +1013,7 @@ class ReportQueries:
         review_columns, unreconciled_predicate = self._review_count_columns()
         statement = select(*review_columns).select_from(Report).where(*where_clauses)
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 counts = session.execute(statement).mappings().one()
                 return self._finalize_dashboard_review_counts(
                     session,
@@ -942,6 +1030,7 @@ class ReportQueries:
         *,
         user_id: str | None = None,
         windows: Mapping[str, ReportFilters | Mapping[str, Any]],
+        session: Optional[Session] = None,
     ) -> dict[str, Any]:
         """Fetch dashboard window counts, review counts, threat stats, and quality buckets in one DB session."""
 
@@ -973,21 +1062,22 @@ class ReportQueries:
             unreconciled_where.append(Report.user_id == user_id)
 
         try:
-            with self.db_manager.get_session() as session:
-                merged_row = session.execute(combined_statement).mappings().one()
+            session_ctx = nullcontext(session) if session is not None else self._read_session()
+            with session_ctx as active_session:
+                merged_row = active_session.execute(combined_statement).mappings().one()
                 window_counts = {
                     label: int(merged_row[f"win_{label}"] or 0) for label in normalized
                 }
                 review_counts = self._finalize_dashboard_review_counts(
-                    session,
+                    active_session,
                     merged_row,
                     where_clauses=unreconciled_where,
                     unreconciled_predicate=unreconciled_predicate,
                     label_prefix="rev_",
                 )
-                threat_type_stats = self._query_threat_type_stats(session, user_id=user_id)
+                threat_type_stats = self._query_threat_type_stats(active_session, user_id=user_id)
                 quality_score_distribution = self._query_quality_score_distribution(
-                    session, user_id=user_id
+                    active_session, user_id=user_id
                 )
                 return {
                     "window_counts": window_counts,
@@ -1000,15 +1090,20 @@ class ReportQueries:
             raise
 
     def list_analytics_records(
-        self, *, created_after: datetime, user_id: Optional[str] = None
+        self,
+        *,
+        created_after: datetime,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
     ) -> List[ReportAnalyticsRecord]:
         """Return only the persisted fields required by the analytics endpoint."""
 
         filters = ReportFilters(created_after=created_after, user_id=user_id)
         try:
-            with self.db_manager.get_session() as session:
+            session_ctx = nullcontext(session) if session is not None else self._read_session()
+            with session_ctx as active_session:
                 rows = (
-                    session.query(*self._analytics_columns())
+                    active_session.query(*self._analytics_columns())
                     .filter(*self._report_filter_expressions(filters))
                     .all()
                 )
@@ -1020,6 +1115,10 @@ class ReportQueries:
     def search_reports(self, **kwargs) -> List[Dict[str, Any]]:
         """Advanced search - currently uses same logic as list_reports"""
         return self.list_reports(**kwargs)
+
+    def search_reports_page(self, **kwargs) -> tuple[List[Dict[str, Any]], int]:
+        """Search reports and count matching results in a single read session."""
+        return self.list_reports_page(**kwargs)
 
     def count_search_results(self, **filters) -> int:
         """Count search results - currently uses same logic as count_reports"""
@@ -1080,7 +1179,7 @@ class ReportQueries:
     ) -> Dict[str, List[str]]:
         """Fetch unique threat types, categories, and popular tags in one DB session."""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return {
                     "threat_types": self._query_unique_threat_types(session, user_id=user_id),
                     "categories": self._query_unique_categories(session, user_id=user_id),
@@ -1095,7 +1194,7 @@ class ReportQueries:
     def get_unique_threat_types(self, user_id: Optional[str] = None) -> List[str]:
         """Get list of unique threat types"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return self._query_unique_threat_types(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting threat types: {e}")
@@ -1104,7 +1203,7 @@ class ReportQueries:
     def get_unique_categories(self, user_id: Optional[str] = None) -> List[str]:
         """Get list of unique categories"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return self._query_unique_categories(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting categories: {e}")
@@ -1113,7 +1212,7 @@ class ReportQueries:
     def get_popular_tags(self, limit: int = 50, user_id: Optional[str] = None) -> List[str]:
         """Most frequent tags, counted in SQL over ``report_tags``."""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return self._query_popular_tags(session, limit=limit, user_id=user_id)
 
         except Exception as e:
@@ -1137,7 +1236,7 @@ class ReportQueries:
     def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:
         """Get threat type distribution"""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return self._query_threat_type_stats(session, user_id=user_id)
         except Exception as e:
             logger.error(f"Error getting threat type stats: {e}")
@@ -1187,7 +1286,7 @@ class ReportQueries:
     def get_quality_score_distribution(self, user_id: Optional[str] = None) -> Dict[str, Any]:
         """Get quality score statistics and distribution in a single SQL query."""
         try:
-            with self.db_manager.get_session() as session:
+            with self._read_session() as session:
                 return self._query_quality_score_distribution(session, user_id=user_id)
 
         except Exception as e:

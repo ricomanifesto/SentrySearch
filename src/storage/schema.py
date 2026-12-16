@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine, literal, select, text
 from sqlalchemy.orm import Session
 
 from .models import Base
@@ -83,11 +83,22 @@ def _revision() -> tuple[int, str]:
     return REVISIONS[-1].version, REVISIONS[-1].checksum
 
 
+def _check_columns_statement():
+    subqueries = [
+        select(literal(1))
+        .select_from(table.select().limit(0).subquery(f"_check_{index}"))
+        .scalar_subquery()
+        for index, table in enumerate(Base.metadata.sorted_tables)
+    ]
+    return select(*subqueries)
+
+
 def _check_columns(connection: Connection) -> None:
-    # No row reads or ORM materialization. Checks the columns the running binary
-    # actually queries on every mapped table, not just a version marker.
-    for table in Base.metadata.sorted_tables:
-        connection.execute(table.select().limit(0))
+    # No row reads or ORM materialization. Checks every mapped column on every
+    # mapped table in one SQL statement, not just a version marker.
+    if not Base.metadata.sorted_tables:
+        return
+    connection.execute(_check_columns_statement())
 
 
 def _applied(connection: Connection) -> list[tuple[int, str]]:
@@ -106,19 +117,46 @@ def _check_revision(connection: Connection) -> None:
         raise RuntimeError("Unsupported storage schema")
 
 
+def _verify_schema_on_connection(connection: Connection) -> None:
+    connection.execute(text("SET TRANSACTION READ ONLY"))
+    connection.execute(
+        text(
+            "SELECT set_config('search_path', 'public', true), "
+            "set_config('statement_timeout', '2s', true), "
+            "set_config('lock_timeout', '250ms', true)"
+        )
+    )
+    _check_revision(connection)
+    _check_columns(connection)
+
+
 def require_schema(engine: Engine) -> None:
     try:
         with engine.begin() as connection:
-            connection.execute(text("SET TRANSACTION READ ONLY"))
-            connection.execute(text("SET LOCAL search_path = public"))
-            connection.execute(text("SET LOCAL statement_timeout = '2s'"))
-            connection.execute(text("SET LOCAL lock_timeout = '250ms'"))
-            _check_revision(connection)
-            _check_columns(connection)
+            _verify_schema_on_connection(connection)
     except Exception:
         raise RuntimeError(
             "Storage schema unavailable or incompatible; run the release check"
         ) from None
+
+
+def probe_schema(engine: Engine) -> tuple[bool, bool | None]:
+    """Check connectivity and schema compatibility in one read-only transaction."""
+    connected = False
+    try:
+        with engine.begin() as connection:
+            connected = True
+            try:
+                _verify_schema_on_connection(connection)
+            except Exception as exc:
+                if getattr(connection, "invalidated", False) or getattr(
+                    exc, "connection_invalidated", False
+                ):
+                    connected = False
+                raise
+        return True, True
+    except Exception:
+        return (True, False) if connected else (False, None)
 
 
 def _pending_revisions(applied: list[tuple[int, str]]) -> list[Revision]:

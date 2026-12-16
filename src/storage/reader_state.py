@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from psycopg.errors import LockNotAvailable
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_UNKNOWN,
@@ -31,7 +31,7 @@ from src.domain.reports import (
 )
 from src.domain.threat_classification import classify_category_text, classify_tool_name
 
-from .database import DatabaseManager
+from .database import DatabaseManager, open_read_session
 from .models import (
     Report,
     ReportArtifact,
@@ -54,6 +54,9 @@ class ReaderStateMaintenance:
 
     db_manager: DatabaseManager
     s3_manager: S3StorageManager
+
+    def _read_session(self):
+        return open_read_session(self.db_manager)
 
     @staticmethod
     def _evidence_admissibility_fields(
@@ -495,12 +498,17 @@ class ReaderStateMaintenance:
             return ARTIFACT_POLICY_UNKNOWN
 
     @staticmethod
-    def _stale_artifact_kinds(report: Any) -> List[tuple[str, str]]:
+    def _stale_artifact_kinds_from_values(
+        *,
+        markdown_s3_key: str | None,
+        trace_s3_key: str | None,
+        artifacts: Sequence[Any],
+    ) -> List[tuple[str, str]]:
         """Artifact kinds whose row is missing, outdated, or ``unknown`` for the current key."""
 
-        current = {artifact.kind: artifact for artifact in (report.artifacts or [])}
+        current = {artifact.kind: artifact for artifact in artifacts}
         stale = []
-        for kind, key in (("markdown", report.markdown_s3_key), ("trace", report.trace_s3_key)):
+        for kind, key in (("markdown", markdown_s3_key), ("trace", trace_s3_key)):
             if not key:
                 continue
             artifact = current.get(kind)
@@ -513,6 +521,16 @@ class ReaderStateMaintenance:
                 continue
             stale.append((kind, key))
         return stale
+
+    @classmethod
+    def _stale_artifact_kinds(cls, report: Any) -> List[tuple[str, str]]:
+        """Artifact kinds whose row is missing, outdated, or ``unknown`` for the current key."""
+
+        return cls._stale_artifact_kinds_from_values(
+            markdown_s3_key=report.markdown_s3_key,
+            trace_s3_key=report.trace_s3_key,
+            artifacts=report.artifacts or (),
+        )
 
     def _reconcile_artifacts(self, report: Any, artifact_policy: Dict[str, str]) -> int:
         """Bring artifact rows to the current policy version; returns rows changed.
@@ -664,27 +682,68 @@ class ReaderStateMaintenance:
                 session.flush()
         session.flush()
 
+    def _discover_reconcile_targets(
+        self, *, read_artifacts: bool
+    ) -> tuple[list[Any], dict[Any, list[str]]]:
+        """Discover report IDs and stale artifact keys in one unlocked read session."""
+
+        with self._read_session() as session:
+            if not read_artifacts:
+                report_ids = list(session.scalars(select(Report.id).order_by(Report.id)).all())
+                return report_ids, {}
+
+            rows = session.execute(
+                select(Report.id, Report.markdown_s3_key, Report.trace_s3_key).order_by(Report.id)
+            ).all()
+            report_ids = [row.id for row in rows]
+            if not report_ids:
+                return [], {}
+
+            ids_with_keys = [row.id for row in rows if row.markdown_s3_key or row.trace_s3_key]
+            artifacts_by_report: dict[Any, list[Any]] = {}
+            if ids_with_keys:
+                artifact_rows = session.execute(
+                    select(
+                        ReportArtifact.report_id,
+                        ReportArtifact.kind,
+                        ReportArtifact.s3_key,
+                        ReportArtifact.policy_status,
+                        ReportArtifact.policy_version,
+                    ).where(ReportArtifact.report_id.in_(ids_with_keys))
+                ).all()
+                for artifact in artifact_rows:
+                    artifacts_by_report.setdefault(artifact.report_id, []).append(artifact)
+
+            stale_keys_by_report: dict[Any, list[str]] = {}
+            for row in rows:
+                stale = self._stale_artifact_kinds_from_values(
+                    markdown_s3_key=row.markdown_s3_key,
+                    trace_s3_key=row.trace_s3_key,
+                    artifacts=artifacts_by_report.get(row.id, ()),
+                )
+                if stale:
+                    stale_keys_by_report[row.id] = [key for _, key in stale]
+            return report_ids, stale_keys_by_report
+
     def _reconcile_online(self, summary: Dict[str, int], *, read_artifacts: bool) -> None:
-        with self.db_manager.get_session() as session:
-            report_ids = session.scalars(select(Report.id).order_by(Report.id)).all()
+        # 1. Discover report IDs and stale artifact keys in one unlocked read session.
+        report_ids, stale_keys_by_report = self._discover_reconcile_targets(
+            read_artifacts=read_artifacts
+        )
 
         for report_id in report_ids:
-            # 1. Find stale artifact objects, then read them with no session open.
-            with self.db_manager.get_session() as session:
-                report = session.get(Report, report_id)
-                if report is None:
-                    continue
-                stale_keys = (
-                    [key for _, key in self._stale_artifact_kinds(cast(Any, report))]
-                    if read_artifacts
-                    else []
-                )
+            # Read stale artifact objects with no database session open.
+            stale_keys = stale_keys_by_report.get(report_id, [])
             artifact_policy = {key: self._artifact_policy_from_storage(key) for key in stale_keys}
 
             # 2. Under the row lock: reread and recompute from committed data.
             try:
                 with self.db_manager.get_session() as session:
-                    report = self._locked_report(session, str(report_id))
+                    report = (
+                        self._locked_report(session, str(report_id), load_write_collections=True)
+                        if "_locked_report" not in vars(self)
+                        else self._locked_report(session, str(report_id))
+                    )
                     if report is None:
                         continue
                     self._reconcile_report(report, summary)
@@ -704,6 +763,22 @@ class ReaderStateMaintenance:
         return self.reconcile_reader_state()["classification_updates"]
 
     @staticmethod
-    def _locked_report(session: Session, report_id: str) -> Any:
+    def _locked_report(
+        session: Session,
+        report_id: str,
+        *,
+        load_write_collections: bool = False,
+    ) -> Any:
         # Legacy Column-based models are dynamically typed at the ORM boundary.
-        return session.query(Report).filter(Report.id == report_id).with_for_update().first()
+        query = session.query(Report)
+        if load_write_collections and callable(getattr(query, "options", None)):
+            query = query.options(
+                selectinload(Report.profile_sources),
+                selectinload(Report.profile_claims),
+                selectinload(Report.claim_support),
+                selectinload(Report.indicator_observations),
+                selectinload(Report.source_observations),
+                selectinload(Report.findings),
+                selectinload(Report.tags),
+            )
+        return query.filter(Report.id == report_id).with_for_update().first()

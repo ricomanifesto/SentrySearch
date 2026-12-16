@@ -344,7 +344,12 @@ class ReportAnalytics:
         self.project_collection = project_collection
 
     def recent_report_fields(
-        self, *, limit: int, stored_total: int, user_id: Optional[str]
+        self,
+        *,
+        limit: int,
+        stored_total: int,
+        user_id: Optional[str],
+        session: Any = None,
     ) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int, bool]:
         """Fill a feed from at most 100 stored rows; disclose an incomplete scan."""
         visible: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
@@ -353,13 +358,16 @@ class ReportAnalytics:
         scan_limit = min(stored_total, RECENT_ACTIVITY_SCAN_LIMIT)
         while len(visible) < limit and offset < scan_limit:
             remaining = min(limit - len(visible), scan_limit - offset)
-            rows = self.reports.list_reports(
-                limit=remaining,
-                offset=offset,
-                sort_by="created_at",
-                sort_order="desc",
-                user_id=user_id,
-            )
+            list_kwargs: Dict[str, Any] = {
+                "limit": remaining,
+                "offset": offset,
+                "sort_by": "created_at",
+                "sort_order": "desc",
+                "user_id": user_id,
+            }
+            if session is not None:
+                list_kwargs["session"] = session
+            rows = self.reports.list_reports(**list_kwargs)
             if not rows:
                 return visible, excluded_count, False
             projected, excluded = self.project_collection(rows)
@@ -407,6 +415,36 @@ class ReportAnalytics:
         if any(name in vars(self.reports) for name in patched_methods):
             return False
         return callable(getattr(self.reports, "get_dashboard_aggregates", None))
+
+    def _use_shared_dashboard_session(self) -> bool:
+        """Share one read session across dashboard aggregates and recent activity when unpatched."""
+
+        return (
+            self._use_batched_dashboard_aggregates()
+            and "list_reports" not in vars(self.reports)
+            and "get_dashboard_aggregates" not in vars(self.reports)
+            and getattr(self.reports, "db_manager", None) is not None
+            and callable(getattr(self.reports, "read_session", None))
+        )
+
+    def _use_shared_overview_session(self) -> bool:
+        """Share one read session across overview windows, analytics records, and recent activity."""
+
+        if type(self.reports) is not ReportStorageService:
+            return False
+        patched_methods = {
+            "count_reports",
+            "count_report_windows",
+            "list_analytics_records",
+            "list_reports",
+        }
+        if any(name in vars(self.reports) for name in patched_methods):
+            return False
+        return (
+            getattr(self.reports, "db_manager", None) is not None
+            and callable(getattr(self.reports, "read_session", None))
+            and callable(getattr(self.reports, "count_report_windows", None))
+        )
 
     def _dashboard_review_counts(self, *, user_id: Optional[str]) -> Dict[str, Any]:
         """Compute dashboard scored, attention, and v2 verdict totals in SQL when available."""
@@ -464,26 +502,51 @@ class ReportAnalytics:
         start_date = now - timedelta(days=days)
         yesterday = now - timedelta(days=1)
         week_ago = now - timedelta(days=7)
-        counts = self._count_report_windows(
-            user_id=user_id,
-            windows={
-                "total_reports": {},
-                "reports_last_24h": {"created_after": yesterday},
-                "reports_last_7d": {"created_after": week_ago},
-                "reports_in_period": {"created_after": start_date},
-                "unresolved_reports": {
-                    "created_after": start_date,
-                    "requires_action": True,
-                },
-                "accepted_reports": {
-                    "created_after": start_date,
-                    "analyst_dispositions": [AnalystDisposition.ACCEPTED],
-                },
+        overview_windows: Dict[str, Dict[str, Any]] = {
+            "total_reports": {},
+            "reports_last_24h": {"created_after": yesterday},
+            "reports_last_7d": {"created_after": week_ago},
+            "reports_in_period": {"created_after": start_date},
+            "unresolved_reports": {
+                "created_after": start_date,
+                "requires_action": True,
             },
-        )
-        total_reports = counts["total_reports"]
+            "accepted_reports": {
+                "created_after": start_date,
+                "analyst_dispositions": [AnalystDisposition.ACCEPTED],
+            },
+        }
+        if self._use_shared_overview_session():
+            with self.reports.read_session() as session:
+                raw_counts = self.reports.count_report_windows(
+                    user_id=user_id,
+                    windows=overview_windows,
+                    session=session,
+                )
+                counts = {name: int(raw_counts[name]) for name in overview_windows}
+                total_reports = counts["total_reports"]
+                records = self.reports.list_analytics_records(
+                    created_after=start_date,
+                    user_id=user_id,
+                    session=session,
+                )
+                projected, excluded_count, scan_limited = self.recent_report_fields(
+                    limit=10,
+                    stored_total=total_reports,
+                    user_id=user_id,
+                    session=session,
+                )
+        else:
+            counts = self._count_report_windows(
+                user_id=user_id,
+                windows=overview_windows,
+            )
+            total_reports = counts["total_reports"]
+            records = self.reports.list_analytics_records(created_after=start_date, user_id=user_id)
+            projected, excluded_count, scan_limited = self.recent_report_fields(
+                limit=10, stored_total=total_reports, user_id=user_id
+            )
 
-        records = self.reports.list_analytics_records(created_after=start_date, user_id=user_id)
         quality_scores = [
             record.quality_score for record in records if record.quality_score is not None
         ]
@@ -513,9 +576,6 @@ class ReportAnalytics:
         review_states = [analytics_review_status(record) for record in records]
         verdict_overview = _verdict_overview_counts(records)
 
-        projected, excluded_count, scan_limited = self.recent_report_fields(
-            limit=10, stored_total=total_reports, user_id=user_id
-        )
         recent_activity = [
             {
                 "id": report["id"],
@@ -604,7 +664,25 @@ class ReportAnalytics:
             },
             "unresolved_reports": {"requires_action": True},
         }
-        if self._use_batched_dashboard_aggregates():
+        if self._use_shared_dashboard_session():
+            with self.reports.read_session() as session:
+                aggregates = self.reports.get_dashboard_aggregates(
+                    user_id=user_id,
+                    windows=dashboard_windows,
+                    session=session,
+                )
+                counts = aggregates["window_counts"]
+                threat_stats = _filter_reader_threat_distribution(aggregates["threat_type_stats"])
+                quality_stats = aggregates["quality_score_distribution"]
+                review_counts = aggregates["review_counts"]
+                total_reports = counts["total_reports"]
+                projected, excluded_count, scan_limited = self.recent_report_fields(
+                    limit=5,
+                    stored_total=total_reports,
+                    user_id=user_id,
+                    session=session,
+                )
+        elif self._use_batched_dashboard_aggregates():
             aggregates = self.reports.get_dashboard_aggregates(
                 user_id=user_id,
                 windows=dashboard_windows,
@@ -613,6 +691,10 @@ class ReportAnalytics:
             threat_stats = _filter_reader_threat_distribution(aggregates["threat_type_stats"])
             quality_stats = aggregates["quality_score_distribution"]
             review_counts = aggregates["review_counts"]
+            total_reports = counts["total_reports"]
+            projected, excluded_count, scan_limited = self.recent_report_fields(
+                limit=5, stored_total=total_reports, user_id=user_id
+            )
         else:
             counts = self._count_report_windows(
                 user_id=user_id,
@@ -621,11 +703,10 @@ class ReportAnalytics:
             threat_stats = scoped_threat_distribution(self.reports, user_id=user_id)
             quality_stats = self.reports.get_quality_score_distribution(user_id=user_id)
             review_counts = self._dashboard_review_counts(user_id=user_id)
-        total_reports = counts["total_reports"]
-
-        projected, excluded_count, scan_limited = self.recent_report_fields(
-            limit=5, stored_total=total_reports, user_id=user_id
-        )
+            total_reports = counts["total_reports"]
+            projected, excluded_count, scan_limited = self.recent_report_fields(
+                limit=5, stored_total=total_reports, user_id=user_id
+            )
 
         return {
             "summary": {

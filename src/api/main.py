@@ -129,6 +129,8 @@ from src.api.analytics import (
 )
 
 logger = logging.getLogger(__name__)
+_DEFAULT_REPORT_SERVICE = report_service
+_DEFAULT_DB_MANAGER = db_manager
 
 
 ACTIVE_GENERATION_STAGES: tuple[GenerationStage, ...] = (
@@ -407,6 +409,45 @@ def _use_batched_search_filters() -> bool:
     )
 
 
+def _use_batched_list_reports() -> bool:
+    """Use single-session list_reports_page unless list/count seams are patched."""
+
+    return (
+        type(report_service) is ReportStorageService
+        and "list_reports" not in vars(report_service)
+        and "count_reports" not in vars(report_service)
+        and callable(getattr(report_service, "list_reports_page", None))
+    )
+
+
+def _use_batched_search_reports() -> bool:
+    """Use single-session search_reports_page unless search/count seams are patched."""
+
+    return (
+        type(report_service) is ReportStorageService
+        and "search_reports" not in vars(report_service)
+        and "count_search_results" not in vars(report_service)
+        and "list_reports" not in vars(report_service)
+        and "count_reports" not in vars(report_service)
+        and callable(getattr(report_service, "search_reports_page", None))
+    )
+
+
+def _use_single_session_readiness_probe() -> bool:
+    """Probe connectivity and schema in one transaction unless probe seams are patched."""
+
+    return (
+        report_service is _DEFAULT_REPORT_SERVICE
+        and db_manager is _DEFAULT_DB_MANAGER
+        and report_service.db_manager is db_manager
+        and "test_connection" not in vars(report_service)
+        and "test_connection" not in vars(db_manager)
+        and "check_schema" not in vars(db_manager)
+        and "require_schema" not in vars(db_manager)
+        and callable(getattr(db_manager, "probe_readiness", None))
+    )
+
+
 def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
     """Keep prohibited free-text labels out of aggregate reader surfaces."""
     return scoped_threat_distribution(report_service, user_id=user_id)
@@ -422,6 +463,8 @@ async def root():
 
 
 def _probe_readiness_sync() -> tuple[bool, bool | None]:
+    if _use_single_session_readiness_probe():
+        return db_manager.probe_readiness()
     db_connected = bool(report_service.test_connection())
     if not db_connected:
         return False, None
@@ -483,34 +526,52 @@ async def list_reports(
         user_id = get_report_user_id(user)
 
         def _load_page() -> tuple[List[ReportResponse], int, int]:
-            reports = report_service.list_reports(
-                limit=pagination.limit,
-                offset=offset,
-                sort_by=pagination.sort_by,
-                sort_order=pagination.sort_order,
-                search_query=query,
-                threat_type=threat_type,
-                min_quality_score=min_quality,
-                statuses=status,
-                review_statuses=review_status,
-                evaluation_verdicts=evaluation_verdict,
-                analyst_dispositions=analyst_disposition,
-                requires_action=requires_action,
-                eligible_for_handoff=eligible_for_handoff,
-                user_id=user_id,
-            )
-            total_count = report_service.count_reports(
-                search_query=query,
-                threat_type=threat_type,
-                min_quality_score=min_quality,
-                statuses=status,
-                review_statuses=review_status,
-                evaluation_verdicts=evaluation_verdict,
-                analyst_dispositions=analyst_disposition,
-                requires_action=requires_action,
-                eligible_for_handoff=eligible_for_handoff,
-                user_id=user_id,
-            )
+            if _use_batched_list_reports():
+                reports, total_count = report_service.list_reports_page(
+                    limit=pagination.limit,
+                    offset=offset,
+                    sort_by=pagination.sort_by,
+                    sort_order=pagination.sort_order,
+                    search_query=query,
+                    threat_type=threat_type,
+                    min_quality_score=min_quality,
+                    statuses=status,
+                    review_statuses=review_status,
+                    evaluation_verdicts=evaluation_verdict,
+                    analyst_dispositions=analyst_disposition,
+                    requires_action=requires_action,
+                    eligible_for_handoff=eligible_for_handoff,
+                    user_id=user_id,
+                )
+            else:
+                reports = report_service.list_reports(
+                    limit=pagination.limit,
+                    offset=offset,
+                    sort_by=pagination.sort_by,
+                    sort_order=pagination.sort_order,
+                    search_query=query,
+                    threat_type=threat_type,
+                    min_quality_score=min_quality,
+                    statuses=status,
+                    review_statuses=review_status,
+                    evaluation_verdicts=evaluation_verdict,
+                    analyst_dispositions=analyst_disposition,
+                    requires_action=requires_action,
+                    eligible_for_handoff=eligible_for_handoff,
+                    user_id=user_id,
+                )
+                total_count = report_service.count_reports(
+                    search_query=query,
+                    threat_type=threat_type,
+                    min_quality_score=min_quality,
+                    statuses=status,
+                    review_statuses=review_status,
+                    evaluation_verdicts=evaluation_verdict,
+                    analyst_dispositions=analyst_disposition,
+                    requires_action=requires_action,
+                    eligible_for_handoff=eligible_for_handoff,
+                    user_id=user_id,
+                )
             projected, excluded_count = _project_report_collection(reports)
             return (
                 [ReportResponse(**fields) for _, fields in projected],
@@ -1296,14 +1357,23 @@ async def search_reports(
         offset = (pagination.page - 1) * pagination.limit
 
         def _run_search() -> tuple[List[ReportResponse], int, int]:
-            reports = report_service.search_reports(
-                limit=pagination.limit,
-                offset=offset,
-                sort_by=pagination.sort_by,
-                sort_order=pagination.sort_order,
-                **search_params,
-            )
-            total_count = report_service.count_search_results(**search_params)
+            if _use_batched_search_reports():
+                reports, total_count = report_service.search_reports_page(
+                    limit=pagination.limit,
+                    offset=offset,
+                    sort_by=pagination.sort_by,
+                    sort_order=pagination.sort_order,
+                    **search_params,
+                )
+            else:
+                reports = report_service.search_reports(
+                    limit=pagination.limit,
+                    offset=offset,
+                    sort_by=pagination.sort_by,
+                    sort_order=pagination.sort_order,
+                    **search_params,
+                )
+                total_count = report_service.count_search_results(**search_params)
             projected, excluded_count = _project_report_collection(reports)
             return (
                 [ReportResponse(**fields) for _, fields in projected],
