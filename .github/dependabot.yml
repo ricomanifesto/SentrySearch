@@ -1,0 +1,47 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      workflow-actions:
+        patterns: ["*"]
+      workflow-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Regenerate requirements.txt from uv.lock using the command in its header.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    groups:
+      node-dependencies:
+        patterns: ["*"]
+      node-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Review provider checksums in .terraform.lock.hcl with make check-terraform.
+  - package-ecosystem: terraform
+    directory: /terraform
+    schedule:
+      interval: weekly
+    groups:
+      terraform-providers:
+        patterns: ["*"]
+      terraform-security:
+        applies-to: security-updates
+        patterns: ["*"]
