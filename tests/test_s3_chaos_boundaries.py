@@ -306,7 +306,7 @@ def test_delete_report_files_batches_across_multiple_paginator_pages():
         stubber.assert_no_pending_responses()
 
 
-@pytest.mark.parametrize("page2_failure_mode", ["partial_errors", "client_error"])
+@pytest.mark.parametrize("page2_failure_mode", ["partial_errors", "client_error", "list_error"])
 def test_delete_report_fails_closed_on_page_2_fault_and_preserves_row_until_retry(
     page2_failure_mode: str,
 ):
@@ -337,18 +337,25 @@ def test_delete_report_fails_closed_on_page_2_fault_and_preserves_row_until_retr
                 "Delete": {"Objects": [{"Key": key} for key in page1_keys]},
             },
         )
-        stubber.add_response(
-            "list_objects_v2",
-            {
-                "IsTruncated": False,
-                "Contents": [{"Key": key} for key in page2_keys],
-            },
-            expected_params={
-                "Bucket": store.bucket_name,
-                "Prefix": f"reports/{report_id}/",
-                "ContinuationToken": "page-2-token",
-            },
-        )
+        next_page = {
+            "Bucket": store.bucket_name,
+            "Prefix": f"reports/{report_id}/",
+            "ContinuationToken": "page-2-token",
+        }
+        if page2_failure_mode == "list_error":
+            stubber.add_client_error(
+                "list_objects_v2",
+                service_error_code="SlowDown",
+                http_status_code=503,
+                expected_params=next_page,
+            )
+        else:
+            stubber.add_response(
+                "list_objects_v2",
+                {"IsTruncated": False, "Contents": [{"Key": key} for key in page2_keys]},
+                expected_params=next_page,
+            )
+
         if page2_failure_mode == "partial_errors":
             stubber.add_response(
                 "delete_objects",
@@ -369,7 +376,7 @@ def test_delete_report_fails_closed_on_page_2_fault_and_preserves_row_until_retr
             )
             with pytest.raises(RuntimeError, match="cleanup incomplete"):
                 service.delete_report(report_id, owner_user_id="owner")
-        else:
+        elif page2_failure_mode == "client_error":
             stubber.add_client_error(
                 "delete_objects",
                 service_error_code="SlowDown",
@@ -380,6 +387,7 @@ def test_delete_report_fails_closed_on_page_2_fault_and_preserves_row_until_retr
                     "Delete": {"Objects": [{"Key": key} for key in page2_keys]},
                 },
             )
+        if page2_failure_mode != "partial_errors":
             with pytest.raises(ClientError) as exc_info:
                 service.delete_report(report_id, owner_user_id="owner")
             assert exc_info.value.response["Error"]["Code"] == "SlowDown"

@@ -50,12 +50,13 @@ export function subscribeToAuthSession(
   }
 ) {
   let active = true
+  let receivedAuthEvent = false
 
   // Get initial session safely so storage or network failures cannot strand loading=true.
   const getInitialSession = async () => {
     try {
       const result = await supabase.auth.getSession()
-      if (!active) {
+      if (!active || receivedAuthEvent) {
         return
       }
       if (result?.error) {
@@ -64,11 +65,11 @@ export function subscribeToAuthSession(
       }
       handlers.onUserChange(result?.data?.session?.user ?? null)
     } catch {
-      if (active) {
+      if (active && !receivedAuthEvent) {
         handlers.onUserChange(null)
       }
     } finally {
-      if (active) {
+      if (active && !receivedAuthEvent) {
         handlers.onLoadingChange(false)
       }
     }
@@ -82,6 +83,7 @@ export function subscribeToAuthSession(
       if (!active) {
         return
       }
+      receivedAuthEvent = true
       handlers.onUserChange(session?.user ?? null)
       handlers.onLoadingChange(false)
     }
@@ -112,8 +114,7 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
     previousUserId = null
     apiClient.setActiveUserId(null)
     options.queryClient?.clear()
-    await options.onPurge?.()
-    await replica.clearAll()
+    await Promise.all([replica.clearAll(), options.onPurge?.()])
   }
 
   const handleUserChange = async (nextUserId: string | null): Promise<boolean> => {
@@ -123,17 +124,15 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
         : null
     const switchedOrSignedOut = previousUserId !== null && previousUserId !== normalizedNext
     previousUserId = normalizedNext
+    apiClient.setActiveUserId(normalizedNext)
 
     if (switchedOrSignedOut) {
       options.queryClient?.clear()
-      await options.onPurge?.()
       const clearPromise = replica.clearAll()
-      apiClient.setActiveUserId(normalizedNext)
-      await clearPromise
+      await Promise.all([clearPromise, options.onPurge?.()])
       return true
     }
 
-    apiClient.setActiveUserId(normalizedNext)
     return false
   }
 

@@ -53,10 +53,13 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "c8": "12.0.0",
+    "esbuild": "0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "jscpd": "5.4.3",
     "knip": "6.56.0",
+    "playwright-core": "1.65.1",
+    "postcss": "8.5.26",
     "prettier": "3.10.3",
     "tailwindcss": "^4.1.18",
     "tsx": "^4.20.6",
@@ -70,6 +73,7 @@
     "entry": [
       "dev/check-surface-coverage.mjs",
       "dev/check-surface-coverage-regressions.mjs",
+      "dev/workspace-browser.tsx",
       "dev/**/*.test.{ts,tsx}"
     ]
   }

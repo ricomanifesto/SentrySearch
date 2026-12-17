@@ -54,6 +54,14 @@ function buildEntryKey(userId: string, reportId: string): string {
   return `${userId}:${reportId}`;
 }
 
+function matchesIdentity(entry: LocalReportCacheEntry, userId: string, reportId: string): boolean {
+  return entry.key === buildEntryKey(userId, reportId)
+    && entry.userId === userId
+    && entry.reportId === reportId
+    && entry.report?.id === reportId
+    && entry.report.status === 'completed';
+}
+
 function normalizeVintageStatus(status: Report['status']): string {
   return status ?? 'completed';
 }
@@ -106,6 +114,7 @@ export class LocalReportCache {
   private readonly maxAgeMs: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
+  private generation = 0;
   private pendingClear: Promise<void> | null = null;
 
   constructor(options: LocalReportCacheOptions = {}) {
@@ -207,20 +216,17 @@ export class LocalReportCache {
       return null;
     }
 
+    const generation = this.generation;
     await this.awaitPendingClear();
     const key = buildEntryKey(normalizedUserId, reportId);
     const factory = resolveIndexedDbFactory(this.idbFactory);
     let entry = this.memory.get(key);
 
     if (!entry && factory) {
-      const stored = await this.readOneFromIdb(factory, key);
-      if (stored) {
-        entry = stored;
-        this.memory.set(key, stored);
-      }
+      entry = await this.readOneFromIdb(factory, key) ?? undefined;
     }
 
-    if (!entry || entry.userId !== normalizedUserId || entry.reportId !== reportId) {
+    if (generation !== this.generation || !entry || !matchesIdentity(entry, normalizedUserId, reportId)) {
       return null;
     }
 
@@ -232,6 +238,7 @@ export class LocalReportCache {
       return null;
     }
 
+    this.memory.set(key, entry);
     return structuredClone(entry);
   }
 
@@ -269,7 +276,9 @@ export class LocalReportCache {
       return 0;
     }
 
+    const generation = this.generation;
     await this.awaitPendingClear();
+    if (generation !== this.generation) return 0;
     const nowMs = this.now();
     const incoming: LocalReportCacheEntry[] = [];
 
@@ -302,6 +311,7 @@ export class LocalReportCache {
     const factory = resolveIndexedDbFactory(this.idbFactory);
     if (factory) {
       const persisted = await this.readAllFromIdb(factory);
+      if (generation !== this.generation) return 0;
       if (persisted !== null) {
         const merged = new Map<string, LocalReportCacheEntry>();
         for (const existing of persisted) {
@@ -321,6 +331,7 @@ export class LocalReportCache {
         if (survivingIncoming.length > 0 || removedKeys.length > 0) {
           try {
             await writeIndexedDbStore(factory, REPLICA_STORE_CONFIG, 'putMany', (store) => {
+              if (generation !== this.generation) return;
               for (const entry of survivingIncoming) {
                 store.put(entry);
               }
@@ -425,6 +436,7 @@ export class LocalReportCache {
     summaries: readonly Report[],
     options: { includeContent: boolean },
   ): Promise<{ hits: Map<string, ReportDetail>; misses: Report[] }> {
+    const generation = this.generation;
     const hits = new Map<string, ReportDetail>();
     const misses: Report[] = [];
     const normalizedUserId = normalizeUserId(userId);
@@ -452,13 +464,14 @@ export class LocalReportCache {
       }
     }
 
+    if (generation !== this.generation) return { hits, misses: [...summaries] };
     const staleKeys: string[] = [];
 
     for (const summary of summaries) {
       const key = buildEntryKey(normalizedUserId, summary.id);
       const entry = this.memory.get(key) ?? idbByKey.get(key);
 
-      if (!entry || entry.userId !== normalizedUserId || entry.reportId !== summary.id) {
+      if (!entry || !matchesIdentity(entry, normalizedUserId, summary.id)) {
         misses.push(summary);
         continue;
       }
@@ -515,6 +528,7 @@ export class LocalReportCache {
   }
 
   async clearAll(): Promise<void> {
+    this.generation += 1;
     this.memory.clear();
     const factory = resolveIndexedDbFactory(this.idbFactory);
     if (!factory) {

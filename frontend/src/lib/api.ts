@@ -160,12 +160,14 @@ export class SentrySearchAPI {
   private inflightSessionPromise: Promise<string | null> | null = null;
   private replica: LocalReportCache;
   private activeUserId: string | null = null;
+  private session = new AbortController();
 
   constructor(options: SentrySearchAPIOptions = {}) {
     this.supabaseFactory = options.supabaseFactory ?? createClient;
     this.replica = options.replica ?? localReportCache;
     this.client = axios.create({
       baseURL: API_BASE_URL,
+      signal: this.session.signal,
       timeout: 30000, // 30 second timeout
       headers: {
         'Content-Type': 'application/json',
@@ -233,12 +235,18 @@ export class SentrySearchAPI {
     }
 
     if (!this.inflightSessionPromise) {
-      this.inflightSessionPromise = supabase.auth
+      const pending = supabase.auth
         .getSession()
-        .then(({ data: { session } }) => session?.access_token ?? null)
+        .then(({ data: { session } }) => {
+          if (this.activeUserId && session && session.user?.id !== this.activeUserId) {
+            throw new axios.CanceledError('Account changed');
+          }
+          return session?.access_token ?? null;
+        })
         .finally(() => {
-          this.inflightSessionPromise = null;
+          if (this.inflightSessionPromise === pending) this.inflightSessionPromise = null;
         });
+      this.inflightSessionPromise = pending;
     }
 
     return this.inflightSessionPromise;
@@ -246,6 +254,12 @@ export class SentrySearchAPI {
 
   setActiveUserId(userId: string | null): void {
     const normalized = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
+    if (this.activeUserId === normalized) return;
+    // Rotate even when a sign-out is followed by the same account signing back in.
+    this.session.abort();
+    this.session = new AbortController();
+    this.client.defaults.signal = this.session.signal;
+    this.inflightSessionPromise = null;
     this.activeUserId = normalized;
   }
 
@@ -255,9 +269,12 @@ export class SentrySearchAPI {
 
   private async reconcilePaginatedSummaries(
     data: PaginatedResponse<Report>,
+    signal: AbortSignal,
   ): Promise<PaginatedResponse<Report>> {
+    signal.throwIfAborted();
     if (this.activeUserId && Array.isArray(data?.reports)) {
       await this.replica.reconcileWithSummaries(this.activeUserId, data.reports);
+      signal.throwIfAborted();
     }
     return data;
   }
@@ -274,6 +291,7 @@ export class SentrySearchAPI {
     limit: number = 20,
     filters?: ListReportFilters
   ): Promise<PaginatedResponse<Report>> {
+    const { signal } = this.session;
     const params = new URLSearchParams();
     params.append('page', page.toString());
     params.append('limit', limit.toString());
@@ -291,24 +309,29 @@ export class SentrySearchAPI {
     if (filters?.sort_order) params.append('sort_order', filters.sort_order);
 
     const response = await this.client.get(`/api/reports?${params.toString()}`);
-    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>);
+    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>, signal);
   }
 
   async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
+    const { signal } = this.session;
     try {
       const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
+      signal.throwIfAborted();
       const detail = normalizeReportDetail(response.data as ReportDetail);
       if (this.activeUserId) {
         await this.replica.put(this.activeUserId, detail, includeContent);
       }
+      signal.throwIfAborted();
       return detail;
     } catch (error) {
+      signal.throwIfAborted();
       if (this.activeUserId) {
         const status = getHttpErrorStatus(error);
         if (status === 403 || status === 404) {
           await this.replica.evict(this.activeUserId, reportId);
         } else if (isOfflineTransportError(error)) {
           const cached = await this.replica.get(this.activeUserId, reportId, { includeContent });
+          signal.throwIfAborted();
           if (cached) {
             return cached;
           }
@@ -327,20 +350,24 @@ export class SentrySearchAPI {
     if (reportIds.length === 0) {
       return [];
     }
+    const { signal } = this.session;
     const response = await this.client.post<ReportBatchResponse>('/api/reports/batch', {
       report_ids: reportIds,
       include_content: includeContent,
     });
+    signal.throwIfAborted();
     const reports = Array.isArray(response.data?.reports) ? response.data.reports : [];
     const normalized = reports.map(normalizeReportDetail);
     if (this.activeUserId) {
       if (normalized.length > 0) {
         await this.replica.putMany(this.activeUserId, normalized, includeContent);
+        signal.throwIfAborted();
       }
       const returnedIds = new Set(normalized.map((report) => report.id));
       const omittedIds = reportIds.filter((id) => !returnedIds.has(id));
       if (omittedIds.length > 0) {
         await this.replica.evictMany(this.activeUserId, omittedIds);
+        signal.throwIfAborted();
       }
     }
     return normalized;
@@ -349,24 +376,31 @@ export class SentrySearchAPI {
   async createReport(request: ReportCreateRequest): Promise<{ report_id: string; status: string; message: string }> {
     // Returns immediately: the backend runs generation in the background and the
     // client polls the report until its status leaves "generating".
+    const { signal } = this.session;
     const response = await this.client.post('/api/reports', request);
+    signal.throwIfAborted();
     return response.data;
+  }
+
+  private async afterReportMutation<T>(signal: AbortSignal, reportId: string, data: T): Promise<T> {
+    signal.throwIfAborted();
+    if (this.activeUserId) {
+      await this.replica.evict(this.activeUserId, reportId);
+      signal.throwIfAborted();
+    }
+    return data;
   }
 
   async deleteReport(reportId: string): Promise<{ message: string }> {
+    const { signal } = this.session;
     const response = await this.client.delete(`/api/reports/${reportId}`);
-    if (this.activeUserId) {
-      await this.replica.evict(this.activeUserId, reportId);
-    }
-    return response.data;
+    return this.afterReportMutation(signal, reportId, response.data);
   }
 
   async retryReportEvaluation(reportId: string): Promise<{ report_id: string; evaluation_status: string; message: string }> {
+    const { signal } = this.session;
     const response = await this.client.post(`/api/reports/${reportId}/evaluation`);
-    if (this.activeUserId) {
-      await this.replica.evict(this.activeUserId, reportId);
-    }
-    return response.data;
+    return this.afterReportMutation(signal, reportId, response.data);
   }
 
   async appendReportDisposition(
@@ -374,14 +408,12 @@ export class SentrySearchAPI {
     disposition: StoredAnalystDisposition,
     note?: string,
   ) {
+    const { signal } = this.session;
     const response = await this.client.post(`/api/reports/${reportId}/dispositions`, {
       disposition,
       note: note?.trim() || null,
     });
-    if (this.activeUserId) {
-      await this.replica.evict(this.activeUserId, reportId);
-    }
-    return response.data;
+    return this.afterReportMutation(signal, reportId, response.data);
   }
 
   // Search
@@ -391,6 +423,7 @@ export class SentrySearchAPI {
     limit: number = 20,
     sort?: ReportSort
   ): Promise<PaginatedResponse<Report>> {
+    const { signal } = this.session;
     const params = new URLSearchParams();
     params.append('page', page.toString());
     params.append('limit', limit.toString());
@@ -398,7 +431,7 @@ export class SentrySearchAPI {
     if (sort?.sort_order) params.append('sort_order', sort.sort_order);
 
     const response = await this.client.post(`/api/search?${params.toString()}`, filters);
-    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>);
+    return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>, signal);
   }
 
   async getSearchFilters(): Promise<SearchFilterOptions> {
@@ -418,6 +451,7 @@ export class SentrySearchAPI {
   }
 
   async exportReports(config: ExportConfig): Promise<string> {
+    const { signal } = this.session;
     const selectedIds = [...new Set(config.selected_reports ?? [])];
     const configuredMaximum = typeof config.max_reports === 'number' && Number.isFinite(config.max_reports)
       ? Math.trunc(config.max_reports)
@@ -439,6 +473,7 @@ export class SentrySearchAPI {
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
           while (nextChunkIndex < chunks.length) {
+            signal.throwIfAborted();
             const chunkIndex = nextChunkIndex;
             nextChunkIndex += 1;
             orderedBatches[chunkIndex] = await this.getReportsBatch(
@@ -478,6 +513,7 @@ export class SentrySearchAPI {
           pageSize,
           { sort_by: 'created_at', sort_order: 'desc' },
         );
+        signal.throwIfAborted();
         const remaining = maxReports - summaries.length;
         summaries.push(...response.reports.slice(0, remaining));
         if (page >= response.pagination.pages
@@ -517,6 +553,7 @@ export class SentrySearchAPI {
       }
     }
 
+    signal.throwIfAborted();
     return buildReportExport(reports, config);
   }
 

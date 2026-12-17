@@ -37,6 +37,8 @@ Supabase provides sign-in and session handling. Cloudflare Turnstile protects ac
 
 ## Checks
 
+The browser tests in `npm test` use a local installation of Google Chrome. Set `CHROME_PATH` to use a different Chromium executable. They run with synthetic data and require no API server or credentials.
+
 ```bash
 npm run check:surface-coverage
 npm test

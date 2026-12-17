@@ -55,7 +55,7 @@ test('CSV literal protection preserves ordinary text and CSV escaping', () => {
 
 test('JSON exports preserve report text verbatim', () => {
   const result = JSON.parse(buildReportExport([{ ...SAMPLE_REPORT, tool_name: '+Example' }], { ...config, format: 'json' }));
-  assert.equal(result.reports[0].tool_name, '+Example');
+  assert.deepEqual(result.reports, [{ id: SAMPLE_REPORT.id, tool_name: '+Example' }]);
 });
 
 test('metadata exports include binary evaluation verdict and check counts in JSON and CSV', () => {

@@ -1,0 +1,60 @@
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
+import { api } from '../src/lib/api';
+import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import ReportsPage from '../src/app/reports/page';
+import ExportPage from '../src/app/export/page';
+import { ReportNarrative } from '../src/components/report/report-narrative';
+
+const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const pending = new Map<string, (failed: boolean) => void>();
+const auth = { user: { id: 'reader' }, loading: false } as AuthContextType;
+
+api.getSearchFilters = async () => ({
+  threat_types: [], categories: [], tags: [], quality_range: { min: 0, max: 5 }, date_range_options: [],
+});
+api.searchReports = async (filters, page = 1) => {
+  const name = filters.query ?? String(filters.date_range_days ?? 'Original');
+  if (name !== 'Original' && page === 1) {
+    const failed = await new Promise<boolean>((resolve) => pending.set(name, resolve));
+    if (failed) throw new Error('Scope unavailable');
+  }
+  return {
+    reports: [{ ...SAMPLE_REPORT, id: name, tool_name: name + ' report' }],
+    pagination: { page, total: 42, pages: 3, limit: 20 },
+  };
+};
+
+// Release each request independently so the tests can exercise out-of-order responses.
+Object.assign(window, { pending });
+function Workspace() {
+  const [params, setParams] = useState(new URLSearchParams(location.search));
+  const [router] = useState(() => ({
+    back() {}, forward() {}, refresh() {}, push() {}, prefetch() {},
+    replace(url: string) { setParams(new URL(url, location.href).searchParams); },
+    bfcacheId: 'test',
+  }));
+  return (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value={location.pathname}>
+        <SearchParamsContext.Provider value={params}>
+          <AuthContext.Provider value={auth}>
+            <QueryClientProvider client={client}>
+              {location.pathname === '/reports' ? <ReportsPage /> : <ExportPage />}
+            </QueryClientProvider>
+          </AuthContext.Provider>
+        </SearchParamsContext.Provider>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  location.pathname === '/detail'
+    ? <ReportNarrative markdown={'~~~text\n' + 'item-'.repeat(50) + 'END\n~~~\n\n[Source](https://example.org)'} />
+    : <Workspace />,
+);

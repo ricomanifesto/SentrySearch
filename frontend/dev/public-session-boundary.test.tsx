@@ -72,6 +72,14 @@ test('public entry routes classify landing, sample, and auth paths without match
   for (const route of ['/', '/sample', '/auth/signin', '/auth/signup', '/auth/forgot-password', '/auth/reset-password']) {
     assert.equal(isPublicEntryRoute(route), true, `Expected ${route} to be a public entry route`);
   }
+  for (const pathname of ['/sampled', '/sample-extra', '/sample/extra', '/authentic']) {
+    assert.equal(isPublicEntryRoute(pathname), false);
+    const { desktopHtml, mobileHtml } = renderNavigation({ pathname, loading: true, user: null });
+    for (const html of [desktopHtml, mobileHtml]) {
+      assert.match(html, /Resolving account session/);
+      assert.doesNotMatch(html, />Sign in<\/a>/);
+    }
+  }
   for (const route of ['/dashboard', '/reports', '/reports/abc', '/analytics', '/export', '/generate', '/settings', '/search', null, undefined]) {
     assert.equal(isPublicEntryRoute(route), false, `Expected ${String(route)} to be a workspace route`);
   }

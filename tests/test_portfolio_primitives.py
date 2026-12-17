@@ -365,12 +365,14 @@ def test_fetch_with_fallback_primary_secondary_pinned_and_tampered(
     missing_secondary = (tmp_path / "missing-secondary.json").resolve().as_uri()
     valid_uri = CONTRACT_PATH.resolve().as_uri()
 
-    # 1. Primary file:// URL succeeds -> 0
+    # A successful primary must reach drift comparison, even when it differs from the pin.
+    primary = tmp_path / "primary.json"
+    primary.write_bytes(expected_bytes + b"\n")
     primary_out = tmp_path / "primary-out.json"
     rc_primary = fetch_with_fallback(
         artifact="contract",
         canonical_output=primary_out,
-        canonical_url=valid_uri,
+        canonical_url=primary.as_uri(),
         secondary_url=missing_secondary,
         rounds=1,
         backoff_seconds=0.0,
@@ -378,7 +380,7 @@ def test_fetch_with_fallback_primary_secondary_pinned_and_tampered(
         timeout_seconds=1.0,
     )
     assert rc_primary == 0
-    assert primary_out.read_bytes() == expected_bytes
+    assert primary_out.read_bytes() == primary.read_bytes()
 
     # 2. Unavailable primary + valid secondary file:// URL succeeds -> 0
     secondary_out = tmp_path / "secondary-out.json"

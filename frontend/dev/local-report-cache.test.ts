@@ -792,3 +792,106 @@ test('auth lifecycle purges LocalReportCache and QueryClient on sign-out and use
     queryClient.clear();
   }
 });
+
+test('private report requests cannot cross an account switch or sign-out and return', async () => {
+  for (const mode of ['detail', 'batch', 'export', 'return', 'offline']) {
+    const idb = createMockReplicaIndexedDB();
+    const replica = new LocalReportCache({ idbFactory: idb.factory });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const report = makeReport({ tool_name: 'Private to A' });
+    let offline = mode === 'offline';
+    const apiClient = new SentrySearchAPI({
+      replica,
+      adapter: async (config) => {
+        started.resolve();
+        await finish.promise;
+        if (offline) throw new AxiosError('Network Error', 'ERR_NETWORK');
+        const data = config.method === 'post' ? { reports: [report] } : report;
+        return { data, status: 200, statusText: 'OK', headers: {}, config };
+      },
+    });
+    const lifecycle = createAuthSessionLifecycleSync({ apiClient, replica });
+    await lifecycle.handleUserChange('a');
+    const request = mode === 'export'
+      ? apiClient.exportReports({ ...baseExportConfig, selected_reports: [report.id] })
+      : mode === 'batch' ? apiClient.getReportsBatch([report.id]) : apiClient.getReport(report.id);
+    await started.promise;
+    const rejected = assert.rejects(request, /cancel|abort/i, mode);
+    if (mode === 'return') await lifecycle.handleUserChange(null);
+    const next = mode === 'return' ? 'a' : 'b';
+    await lifecycle.handleUserChange(next);
+    if (mode === 'offline') await replica.put(next, makeReport({ tool_name: 'Private to B' }), true);
+    finish.resolve();
+    await rejected;
+    offline = true;
+    const reopened = new LocalReportCache({ idbFactory: idb.factory });
+    if (mode === 'offline') {
+      assert.equal((await apiClient.getReport(report.id)).tool_name, 'Private to B');
+    } else {
+      await assert.rejects(apiClient.getReport(report.id), /Network Error/);
+      assert.equal(await reopened.get(next, report.id), null);
+      assert.equal(await reopened.get('a', report.id), null);
+    }
+  }
+});
+
+test('restored detail and matching export reject a different nested report identity', async () => {
+  const idb = createMockReplicaIndexedDB();
+  const replica = new LocalReportCache({ idbFactory: idb.factory });
+  const expected = makeReport();
+  await replica.put('user', expected, true);
+  const records = idb.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  const key = 'user:' + expected.id;
+  const entry = records.get(key) as object;
+  records.set(key, { ...entry, report: makeReport({ id: 'other' }) });
+  const reopened = new LocalReportCache({ idbFactory: idb.factory });
+  assert.equal(await reopened.get('user', expected.id), null);
+  const summary = toSummary(expected);
+  const result = await reopened.resolveMatchingSummaries('user', [summary], { includeContent: true });
+  assert.equal(result.hits.size, 0);
+  assert.deepEqual(result.misses, [summary]);
+});
+
+test('a purge during replica persistence cannot resurrect an old account on reload', async () => {
+  const idb = createMockReplicaIndexedDB();
+  const replica = new LocalReportCache({ idbFactory: idb.factory });
+  const write = replica.put('user', makeReport(), true);
+  await replica.clearAll();
+  await write;
+  assert.equal(await replica.get('user', 'rep-1'), null);
+  const reopened = new LocalReportCache({ idbFactory: idb.factory });
+  assert.equal(await reopened.get('user', 'rep-1'), null);
+});
+
+test('a slow initial session or purge cannot overwrite a newer account', async () => {
+  const initial = Promise.withResolvers<{ data: { session: { user: User } } }>();
+  const purge = Promise.withResolvers<void>();
+  const apiClient = new SentrySearchAPI();
+  const lifecycle = createAuthSessionLifecycleSync({
+    apiClient, replica: new LocalReportCache({ idbFactory: null }), onPurge: () => purge.promise,
+  });
+  const subscription = subscribeToAuthSession({
+    auth: {
+      getSession: () => initial.promise,
+      onAuthStateChange(emit) {
+        void emit('SIGNED_IN', { user: { id: 'b' } as User });
+        return { data: { subscription: { unsubscribe() {} } } };
+      },
+    },
+  }, {
+    onUserChange(user) { void lifecycle.handleUserChange(user?.id ?? null); },
+    onLoadingChange() {},
+  });
+  initial.resolve({ data: { session: { user: { id: 'a' } as User } } });
+  await subscription.initialSession;
+  assert.equal(apiClient.getActiveUserId(), 'b');
+  const switching = lifecycle.handleUserChange('c');
+  assert.equal(apiClient.getActiveUserId(), 'c');
+  const signingOut = lifecycle.handleUserChange(null);
+  assert.equal(apiClient.getActiveUserId(), null);
+  purge.resolve();
+  await Promise.all([switching, signingOut]);
+  assert.equal(apiClient.getActiveUserId(), null);
+  subscription.unsubscribe();
+});

@@ -567,7 +567,7 @@ function ReportsWorkspace() {
             {!isLoading && !error && reportsData && reportsData.pagination.pages > 1 && (
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <span className="text-sm text-zinc-600">
-                  Page {currentPage} of {reportsData.pagination.pages}
+                  Page {reportsData.pagination.page} of {reportsData.pagination.pages}
                 </span>
                 <div className="flex gap-2">
                   <button

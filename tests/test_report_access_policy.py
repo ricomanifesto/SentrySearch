@@ -154,6 +154,7 @@ def test_http_report_id_reads_pass_the_verified_owner(monkeypatch, operation):
     reports.get_report.assert_called_once_with(
         "report-id", include_content=False, owner_user_id="owner"
     )
+    reports.delete_report.assert_not_called()
 
 
 def test_http_delete_passes_owner_into_the_mutating_operation(monkeypatch):

@@ -565,7 +565,8 @@ test('IndexedDB persistence survives reloads, enforces fail-closed rehydration, 
   assert.equal(afterReset.eligible_for_handoff, false);
 });
 
-test('in-memory fallback activates gracefully when IndexedDB is unavailable or throws', async () => {
+test('in-memory fallback activates gracefully when IndexedDB is unavailable or throws', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response());
   await resetSandboxDispositions(null);
 
   const loadedNull = await loadSandboxReports(null);
@@ -586,6 +587,7 @@ test('in-memory fallback activates gracefully when IndexedDB is unavailable or t
   assert.equal(recorded.updated.eligible_for_handoff, true);
 
   const reloaded = await loadSandboxReports(null);
+  assert.equal(fetch.mock.callCount(), 0, 'sandbox decisions must stay in this browser');
   assert.equal(reloaded.storageMode, 'memory');
   assert.equal(
     reloaded.reports.find((r) => r.id === unreviewedPass.id)?.analyst_disposition,
