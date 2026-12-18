@@ -15,7 +15,7 @@ import {
   type SiblingSeedSourceApp,
 } from '@/lib/api';
 import { getGenerationErrorMessage } from '@/lib/generation-errors';
-import { seedCreatedReportCache } from '@/lib/report-cache';
+import { invalidateReportSummaryQueries, seedCreatedReportCache } from '@/lib/report-cache';
 import {
   buildGenerateCreateRequest,
   createGenerateSubmissionState,
@@ -23,6 +23,7 @@ import {
   getExploitationSignalPresentation,
   getGenerateSubmissionPresentation,
   parseSeedQueryParams,
+  submitGenerateReport,
 } from '@/lib/generate-submission-machine';
 import { AuthGuard } from '@/components/auth-guard';
 
@@ -101,12 +102,26 @@ function GenerateWorkspace() {
   );
 
   const generateMutation = useMutation({
-    mutationFn: (data: ReportCreateRequest) => api.createReport(data),
+    mutationFn: (data: ReportCreateRequest) =>
+      submitGenerateReport({
+        userId: api.getActiveUserId(),
+        request: data,
+        apiClient: {
+          getActiveUserId: () => api.getActiveUserId(),
+          createReport: (request, options) => api.createReport(request, options),
+          lookupReportSubmission: (key) => api.lookupReportSubmission(key),
+        },
+      }),
     onSuccess: (result, variables) => {
-      seedCreatedReportCache(queryClient, {
-        reportId: result.report_id,
-        toolName: variables.tool_name,
-      });
+      if (result.status === 'generating') {
+        seedCreatedReportCache(queryClient, {
+          reportId: result.report_id,
+          toolName: variables.tool_name,
+        });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ['report', result.report_id] });
+        invalidateReportSummaryQueries(queryClient);
+      }
       dispatch({ type: 'SUBMIT_SUCCEEDED', reportId: result.report_id });
       router.push(`/reports/${result.report_id}`);
     },

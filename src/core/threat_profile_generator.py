@@ -57,6 +57,7 @@ from src.core.evidence_admissibility import (
     quarantine_indicators,
     research_source_observations,
 )
+from src.core.evidence_grounding import enforce_grounded_report_content
 from src.core.profile_tables import flatten, render, write_back
 from src.core.source_ledger import (
     SourceLedgerError,
@@ -296,10 +297,101 @@ def _operational_synthesis_sources(
     return eligible
 
 
+def _snapshot_texts_by_source_id(
+    research_sources: list[dict[str, Any]] | None,
+) -> dict[str, str] | None:
+    if not research_sources:
+        return None
+    mapping: dict[str, str] = {}
+    for source in research_sources:
+        source_id = str(source.get("sourceId") or "").strip()
+        snapshot = source.get("contentSnapshot")
+        if (
+            source_id
+            and isinstance(snapshot, dict)
+            and snapshot.get("status") == "captured"
+            and isinstance(snapshot.get("text"), str)
+            and snapshot["text"].strip()
+        ):
+            mapping[source_id] = snapshot["text"]
+    return mapping or None
+
+
+def _preserve_valid_embedded_items(
+    raw_items: Any,
+    *,
+    allow_general_practice: bool = False,
+    snapshots_by_id: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Retain snapshot-verified embedded evidence objects from a pre-repair list."""
+
+    if not isinstance(raw_items, list):
+        return []
+    kept: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        value = str(item.get("value") or "").strip()
+        role = item.get("evidenceRole")
+        source_ids = item.get("sourceIds")
+        support = item.get("supportingEvidence")
+        if not value:
+            continue
+        if role == "direct_evidence":
+            if not (
+                isinstance(source_ids, list)
+                and source_ids
+                and isinstance(support, list)
+                and [entry.get("sourceId") for entry in support if isinstance(entry, dict)]
+                == source_ids
+                and all(
+                    isinstance(entry, dict) and str(entry.get("excerpt") or "").strip()
+                    for entry in support
+                )
+            ):
+                continue
+            if snapshots_by_id is not None:
+                verified = True
+                for entry in support:
+                    sid = str(entry.get("sourceId") or "").strip()
+                    excerpt = str(entry.get("excerpt") or "").strip()
+                    snap_text = snapshots_by_id.get(sid)
+                    if not snap_text or excerpt not in snap_text:
+                        verified = False
+                        break
+                if not verified:
+                    continue
+            kept.append(deepcopy(item))
+        elif (
+            role == "general_practice" and allow_general_practice and not source_ids and not support
+        ):
+            kept.append(deepcopy(item))
+    return kept
+
+
+def _merge_embedded_item(
+    existing: list[dict[str, Any]],
+    addition: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Append a repaired embedded item unless an equivalent value is already retained."""
+
+    candidate_key = str(addition.get("value") or "").strip().casefold()
+    seen = {str(item.get("value") or "").strip().casefold() for item in existing}
+    if candidate_key and candidate_key not in seen:
+        return [*existing, addition]
+    return existing
+
+
 def _apply_embedded_evidence_correction(
-    profile: dict[str, Any], correction: dict[str, Any]
+    profile: dict[str, Any],
+    correction: dict[str, Any],
+    *,
+    replace_existing_indicators: bool = False,
+    research_sources: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Replace only high-risk generated arrays with one bounded correction."""
+    """Merge one bounded correction into high-risk arrays without wiping valid items."""
+
+    snapshots_by_id = _snapshot_texts_by_source_id(research_sources)
 
     def complete_item(raw_item: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         item = dict(raw_item)
@@ -312,10 +404,29 @@ def _apply_embedded_evidence_correction(
         return item, claim_field
 
     risk_factor, _ = complete_item(correction["riskFactor"])
-    profile["threatIntelligence"]["riskAssessment"]["riskFactors"] = [risk_factor]
+    existing_risks = _preserve_valid_embedded_items(
+        profile.get("threatIntelligence", {}).get("riskAssessment", {}).get("riskFactors"),
+        snapshots_by_id=snapshots_by_id,
+    )
+    profile["threatIntelligence"]["riskAssessment"]["riskFactors"] = _merge_embedded_item(
+        existing_risks, risk_factor
+    )
+
     forensic, forensic_field = complete_item(correction["forensicArtifact"])
+    existing_forensics = profile.get("forensicArtifacts") or {}
     profile["forensicArtifacts"] = {
-        field: [forensic] if field == forensic_field else []
+        field: (
+            _merge_embedded_item(
+                _preserve_valid_embedded_items(
+                    existing_forensics.get(field), snapshots_by_id=snapshots_by_id
+                ),
+                forensic,
+            )
+            if field == forensic_field
+            else _preserve_valid_embedded_items(
+                existing_forensics.get(field), snapshots_by_id=snapshots_by_id
+            )
+        )
         for field in (
             "fileSystemArtifacts",
             "registryArtifacts",
@@ -324,17 +435,72 @@ def _apply_embedded_evidence_correction(
             "logArtifacts",
         )
     }
+
     indicator, indicator_field = complete_item(correction["detectionIndicator"])
-    profile["detectionAndMitigation"] = {
-        "iocs": {
-            field: [indicator] if field == indicator_field else []
-            for field in ("hashes", "domains", "ips", "urls", "filenames")
-        },
-        "behavioralIndicators": ([indicator] if indicator_field == "behavioralIndicators" else []),
-    }
+    existing_detection = profile.get("detectionAndMitigation") or {}
+    existing_iocs = existing_detection.get("iocs") or {}
+    if replace_existing_indicators:
+        profile["detectionAndMitigation"] = {
+            "iocs": {
+                field: [indicator] if field == indicator_field else []
+                for field in ("hashes", "domains", "ips", "urls", "filenames")
+            },
+            "behavioralIndicators": (
+                [indicator] if indicator_field == "behavioralIndicators" else []
+            ),
+        }
+    else:
+        profile["detectionAndMitigation"] = {
+            "iocs": {
+                field: (
+                    _merge_embedded_item(
+                        _preserve_valid_embedded_items(
+                            existing_iocs.get(field), snapshots_by_id=snapshots_by_id
+                        ),
+                        indicator,
+                    )
+                    if field == indicator_field
+                    else _preserve_valid_embedded_items(
+                        existing_iocs.get(field), snapshots_by_id=snapshots_by_id
+                    )
+                )
+                for field in ("hashes", "domains", "ips", "urls", "filenames")
+            },
+            "behavioralIndicators": (
+                _merge_embedded_item(
+                    _preserve_valid_embedded_items(
+                        existing_detection.get("behavioralIndicators"),
+                        snapshots_by_id=snapshots_by_id,
+                    ),
+                    indicator,
+                )
+                if indicator_field == "behavioralIndicators"
+                else _preserve_valid_embedded_items(
+                    existing_detection.get("behavioralIndicators"),
+                    snapshots_by_id=snapshots_by_id,
+                )
+            ),
+        }
+
     mitigation, mitigation_field = complete_item(correction["mitigationAction"])
+    existing_mitigation = profile.get("mitigationAndResponse") or {}
     profile["mitigationAndResponse"] = {
-        field: [mitigation] if field == mitigation_field else []
+        field: (
+            _merge_embedded_item(
+                _preserve_valid_embedded_items(
+                    existing_mitigation.get(field),
+                    allow_general_practice=True,
+                    snapshots_by_id=snapshots_by_id,
+                ),
+                mitigation,
+            )
+            if field == mitigation_field
+            else _preserve_valid_embedded_items(
+                existing_mitigation.get(field),
+                allow_general_practice=True,
+                snapshots_by_id=snapshots_by_id,
+            )
+        )
         for field in (
             "preventiveMeasures",
             "detectionMethods",
@@ -635,7 +801,7 @@ Today's date is {today}.
 You MUST use web search to investigate this focus area comprehensively. Use several specific queries, prefer authoritative and current sources, retain useful historical technical sources, and cross-check important claims. Do not invent facts or URLs.
 
 FOCUS AREA:
-{focus.format(tool_name='<tool_name>')}
+{focus.format(tool_name="<tool_name>")}
 
 Return a compact but technically dense evidence dossier. Include concrete findings, uncertainty, publication dates when known, and inline citations. Do not produce the final JSON profile.{orientation_suffix}"""
             for focus in RESEARCH_FOCUSES
@@ -898,7 +1064,14 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     ) from correction_error
                 repaired_json_data = deepcopy(unvalidated_json_data)
                 repaired_json_data.pop("claimAttribution", None)
-                _apply_embedded_evidence_correction(repaired_json_data, correction)
+                _apply_embedded_evidence_correction(
+                    repaired_json_data,
+                    correction,
+                    replace_existing_indicators=(
+                        failure_kind is SynthesisFailureKind.EVIDENCE_INADMISSIBLE
+                    ),
+                    research_sources=response.web_search_sources,
+                )
                 try:
                     _materialize_and_validate_evidence(
                         repaired_json_data,
@@ -939,6 +1112,14 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
         if response is None or json_data is None:  # pragma: no cover - loop invariant
             raise ProfileOutputError("Structured profile output was unavailable")
+        grounding_report = enforce_grounded_report_content(
+            json_data, _operational_synthesis_sources(research_sources)
+        )
+        if grounding_report.removed_technical_claims:
+            logger.warning(
+                "Removed %d unattested technical claim(s) before persistence",
+                len(grounding_report.removed_technical_claims),
+            )
         return response, json_data, synthesis_responses
 
     def get_threat_intelligence(
@@ -1222,6 +1403,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 # application-owned safety gate over that final reader-visible
                 # profile so post-gate model edits cannot introduce unsafe
                 # infrastructure or invalidate the source contract.
+                enforce_grounded_report_content(
+                    json_data, _operational_synthesis_sources(research_sources)
+                )
                 assess_profile_evidence(json_data, response.web_search_sources)
                 assert_claim_attribution_consistent(json_data)
 

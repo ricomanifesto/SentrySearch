@@ -13,6 +13,15 @@ import type {
   SiblingSeedItem,
   SiblingSeedSourceApp,
 } from './api-contracts';
+import {
+  classifyRequestFailure,
+  createSessionAbortReason,
+  isAuthSessionAbortError,
+  type CreateReportOptions,
+  type CreateReportResult,
+  type ReportSubmissionLookupResult,
+} from './api';
+import { UncertainSubmissionError, UnverifiedLegacySubmissionError } from './generation-errors';
 
 export type GenerateAnalysisType = 'comprehensive' | 'quick' | 'custom';
 
@@ -474,5 +483,336 @@ export function generateSubmissionReducer(
         reportId: null,
       };
     }
+  }
+}
+
+export const PENDING_GENERATE_STORAGE_KEY = 'sentrysearch.pending_generate.v1';
+const PENDING_GENERATE_TTL_MS = 15 * 60 * 1000;
+
+export type PendingSubmissionStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export type PendingGenerateSubmission = {
+  userId: string;
+  idempotencyKey: string;
+  payloadHash: string;
+  startedAt: number;
+};
+
+export type GenerateSubmissionGateway = {
+  getActiveUserId?: () => string | null;
+  createReport: (
+    request: ReportCreateRequest,
+    options?: CreateReportOptions,
+  ) => Promise<CreateReportResult>;
+  lookupReportSubmission: (idempotencyKey: string) => Promise<ReportSubmissionLookupResult>;
+};
+
+export type SubmitGenerateReportResult = CreateReportResult & {
+  recovered: boolean;
+};
+
+let inMemoryPendingSubmission: PendingGenerateSubmission | null = null;
+
+function resolvePendingStorage(
+  storage?: PendingSubmissionStorage | null,
+): PendingSubmissionStorage | null {
+  if (storage !== undefined) {
+    return storage;
+  }
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeUserId(userId: string | null | undefined): string | null {
+  return typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
+}
+
+function defaultGenerateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+}
+
+function canonicalPayloadText(request: ReportCreateRequest): string {
+  const canonicalSeeds = (request.seed_context ?? []).map((seed) => ({
+    source_app: seed.source_app,
+    url: seed.url,
+    title: seed.title ?? null,
+    summary: seed.summary ?? null,
+    reporting_fragment: seed.reporting_fragment ?? null,
+    cves: seed.cves ? [...seed.cves].sort() : [],
+    published_at: seed.published_at ?? null,
+    exploitation_signal: seed.exploitation_signal ?? null,
+  }));
+  return JSON.stringify({
+    tool_name: request.tool_name.trim(),
+    analysis_type: request.analysis_type,
+    seed_context: canonicalSeeds,
+  });
+}
+
+async function computeGeneratePayloadHash(request: ReportCreateRequest): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalPayloadText(request));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function clearPendingGenerateSubmission(
+  storage?: PendingSubmissionStorage | null,
+): void {
+  inMemoryPendingSubmission = null;
+  const target = resolvePendingStorage(storage);
+  if (!target) {
+    return;
+  }
+  try {
+    target.removeItem(PENDING_GENERATE_STORAGE_KEY);
+  } catch {
+    // Storage access can fail in restricted browser contexts.
+  }
+}
+
+function validatePendingRecord(
+  candidate: Partial<PendingGenerateSubmission> | null,
+  expectedUserId: string | null,
+  now: () => number,
+): PendingGenerateSubmission | null {
+  if (!candidate || !expectedUserId) {
+    return null;
+  }
+  const valid =
+    typeof candidate.userId === 'string'
+    && candidate.userId === expectedUserId
+    && typeof candidate.idempotencyKey === 'string'
+    && candidate.idempotencyKey.trim().length >= 16
+    && typeof candidate.payloadHash === 'string'
+    && /^[0-9a-f]{64}$/.test(candidate.payloadHash)
+    && typeof candidate.startedAt === 'number'
+    && Number.isFinite(candidate.startedAt)
+    && now() - candidate.startedAt <= PENDING_GENERATE_TTL_MS;
+  return valid ? (candidate as PendingGenerateSubmission) : null;
+}
+
+export function readPendingGenerateSubmission(
+  userId: string | null | undefined,
+  storage?: PendingSubmissionStorage | null,
+  now: () => number = () => Date.now(),
+): PendingGenerateSubmission | null {
+  const target = resolvePendingStorage(storage);
+  const expectedUserId = normalizeUserId(userId);
+  if (!expectedUserId) {
+    clearPendingGenerateSubmission(target);
+    return null;
+  }
+  if (target) {
+    try {
+      const raw = target.getItem(PENDING_GENERATE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PendingGenerateSubmission>;
+        const valid = validatePendingRecord(parsed, expectedUserId, now);
+        if (!valid) {
+          clearPendingGenerateSubmission(target);
+          return null;
+        }
+        return valid;
+      }
+      // Storage is readable and empty: drop any stale in-memory copy from a different user.
+      if (inMemoryPendingSubmission && inMemoryPendingSubmission.userId !== expectedUserId) {
+        inMemoryPendingSubmission = null;
+      }
+      return validatePendingRecord(inMemoryPendingSubmission, expectedUserId, now);
+    } catch {
+      // Fall through to in-memory fallback when sessionStorage is blocked.
+    }
+  }
+  const memValid = validatePendingRecord(inMemoryPendingSubmission, expectedUserId, now);
+  if (!memValid && inMemoryPendingSubmission !== null) {
+    inMemoryPendingSubmission = null;
+  }
+  return memValid;
+}
+
+function writePendingGenerateSubmission(
+  record: PendingGenerateSubmission,
+  storage?: PendingSubmissionStorage | null,
+): void {
+  inMemoryPendingSubmission = record;
+  const target = resolvePendingStorage(storage);
+  if (!target) {
+    return;
+  }
+  try {
+    target.setItem(PENDING_GENERATE_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // Keep in-memory fallback when sessionStorage is blocked or full.
+  }
+}
+
+function getHttpStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const response = (error as { response?: { status?: unknown } }).response;
+  return typeof response?.status === 'number' ? response.status : null;
+}
+
+function getDiagnosticCode(error: unknown): string {
+  const status = getHttpStatus(error);
+  if (status !== null) {
+    return `HTTP_${status}`;
+  }
+  if (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code;
+  }
+  return classifyRequestFailure(error).toUpperCase();
+}
+
+function isAmbiguousSubmissionFailure(error: unknown): boolean {
+  if (isAuthSessionAbortError(error)) {
+    return false;
+  }
+  const kind = classifyRequestFailure(error);
+  if (kind === 'timeout' || kind === 'network' || kind === 'canceled') {
+    return true;
+  }
+  const status = getHttpStatus(error);
+  return status === 500 || status === 502 || status === 504;
+}
+
+function assertActiveUserUnchanged(
+  apiClient: GenerateSubmissionGateway,
+  expectedUserId: string | null,
+  storage?: PendingSubmissionStorage | null,
+): void {
+  if (!expectedUserId || typeof apiClient.getActiveUserId !== 'function') {
+    return;
+  }
+  const current = normalizeUserId(apiClient.getActiveUserId());
+  if (current !== expectedUserId) {
+    if (inMemoryPendingSubmission?.userId === expectedUserId) {
+      inMemoryPendingSubmission = null;
+    }
+    const existing = resolvePendingStorage(storage);
+    if (existing) {
+      try {
+        const raw = existing.getItem(PENDING_GENERATE_STORAGE_KEY);
+        if (raw && (JSON.parse(raw) as Partial<PendingGenerateSubmission>).userId === expectedUserId) {
+          existing.removeItem(PENDING_GENERATE_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage failures during session change cleanup.
+      }
+    }
+    throw createSessionAbortReason(current === null ? 'signed_out' : 'account_changed');
+  }
+}
+
+function recoveredFromLookup(
+  request: ReportCreateRequest,
+  lookup: Extract<ReportSubmissionLookupResult, { supported: true; found: true }>,
+  storage?: PendingSubmissionStorage | null,
+): SubmitGenerateReportResult {
+  // A confirmed read-only lookup IS success: never issue a second POST after found.
+  clearPendingGenerateSubmission(storage);
+  return {
+    report_id: lookup.report_id,
+    status: lookup.status,
+    message: `Recovered existing report for ${request.tool_name.trim()}`,
+    idempotency_replayed: true,
+    recovered: true,
+  };
+}
+
+export async function submitGenerateReport({
+  userId,
+  request,
+  apiClient,
+  storage,
+  generateKey = defaultGenerateIdempotencyKey,
+  now = () => Date.now(),
+}: {
+  userId: string | null | undefined;
+  request: ReportCreateRequest;
+  apiClient: GenerateSubmissionGateway;
+  storage?: PendingSubmissionStorage | null;
+  generateKey?: () => string;
+  now?: () => number;
+}): Promise<SubmitGenerateReportResult> {
+  const normalizedUser = normalizeUserId(userId);
+  if (!normalizedUser) {
+    throw createSessionAbortReason('signed_out');
+  }
+  assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+  const payloadHash = await computeGeneratePayloadHash(request);
+  assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+
+  const existing = readPendingGenerateSubmission(normalizedUser, storage, now);
+  let idempotencyKey: string;
+  if (existing && existing.payloadHash === payloadHash) {
+    const lookup = await apiClient.lookupReportSubmission(existing.idempotencyKey);
+    assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+    if (!lookup.supported) {
+      throw new UnverifiedLegacySubmissionError();
+    }
+    if (lookup.found) {
+      return recoveredFromLookup(request, lookup, storage);
+    }
+    idempotencyKey = existing.idempotencyKey;
+  } else {
+    if (existing) {
+      clearPendingGenerateSubmission(storage);
+    }
+    idempotencyKey = generateKey();
+    writePendingGenerateSubmission(
+      {
+        userId: normalizedUser,
+        idempotencyKey,
+        payloadHash,
+        startedAt: now(),
+      },
+      storage,
+    );
+  }
+
+  try {
+    const created = await apiClient.createReport(request, { idempotencyKey });
+    assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+    clearPendingGenerateSubmission(storage);
+    return {
+      ...created,
+      recovered: Boolean(created.idempotency_replayed),
+    };
+  } catch (error) {
+    assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+    const status = getHttpStatus(error);
+    if (status === 404 || status === 405) {
+      clearPendingGenerateSubmission(storage);
+      throw new UnverifiedLegacySubmissionError();
+    }
+    if (isAmbiguousSubmissionFailure(error)) {
+      try {
+        const lookup = await apiClient.lookupReportSubmission(idempotencyKey);
+        assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+        if (lookup.supported && lookup.found) {
+          return recoveredFromLookup(request, lookup, storage);
+        }
+      } catch (lookupError) {
+        assertActiveUserUnchanged(apiClient, normalizedUser, storage);
+        if (isAuthSessionAbortError(lookupError)) {
+          clearPendingGenerateSubmission(storage);
+          throw lookupError;
+        }
+      }
+      throw new UncertainSubmissionError(getDiagnosticCode(error));
+    }
+    clearPendingGenerateSubmission(storage);
+    throw error;
   }
 }

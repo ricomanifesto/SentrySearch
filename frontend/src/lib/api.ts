@@ -108,6 +108,130 @@ export function mapDashboardAnalyticsToActivities(
   return { events, scanLimited: analytics.recent_activity_scan_limited === true };
 }
 
+export type SessionAbortReason = 'signed_out' | 'account_changed' | 'session_bound';
+
+export type RequestFailureKind =
+  | 'auth_session_changed'
+  | 'canceled'
+  | 'timeout'
+  | 'network'
+  | 'http'
+  | 'unknown';
+
+export type CreateReportOptions = {
+  idempotencyKey?: string;
+};
+
+export type CreateReportResult = {
+  report_id: string;
+  status: string;
+  message: string;
+  idempotency_replayed?: boolean;
+};
+
+export type ReportSubmissionLookupResult =
+  | {
+      supported: true;
+      found: true;
+      report_id: string;
+      status: string;
+    }
+  | {
+      supported: true;
+      found: false;
+      report_id: null;
+      status: null;
+    }
+  | {
+      supported: false;
+      found: false;
+      report_id: null;
+      status: null;
+    };
+
+const SESSION_ABORT_PREFIX = 'Session aborted: ';
+
+export function createSessionAbortReason(reason: SessionAbortReason): Error {
+  const message = `${SESSION_ABORT_PREFIX}${reason}`;
+  if (typeof DOMException === 'function') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export function getSessionAbortReason(value: unknown): SessionAbortReason | null {
+  if (value === 'signed_out' || value === 'account_changed' || value === 'session_bound') {
+    return value;
+  }
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const candidate = value as {
+    message?: unknown;
+    code?: unknown;
+    name?: unknown;
+    config?: { signal?: { reason?: unknown } };
+  };
+  if (typeof candidate.message === 'string' && candidate.message.startsWith(SESSION_ABORT_PREFIX)) {
+    const suffix = candidate.message.slice(SESSION_ABORT_PREFIX.length);
+    if (suffix === 'signed_out' || suffix === 'account_changed' || suffix === 'session_bound') {
+      return suffix;
+    }
+  }
+  const nested = candidate.config?.signal?.reason;
+  if (nested !== undefined && nested !== value) {
+    const nestedReason = getSessionAbortReason(nested);
+    if (nestedReason !== null) {
+      return nestedReason;
+    }
+  }
+  if (
+    (candidate.code === 'ERR_CANCELED' || candidate.name === 'CanceledError')
+    && candidate.message === 'Account changed'
+  ) {
+    return 'account_changed';
+  }
+  return null;
+}
+
+export function isAuthSessionAbortError(error: unknown): boolean {
+  return getSessionAbortReason(error) !== null;
+}
+
+export function classifyRequestFailure(error: unknown): RequestFailureKind {
+  if (isAuthSessionAbortError(error)) {
+    return 'auth_session_changed';
+  }
+  if (!error || typeof error !== 'object') {
+    return 'unknown';
+  }
+  const candidate = error as {
+    code?: unknown;
+    name?: unknown;
+    response?: { status?: unknown };
+    request?: unknown;
+  };
+  if (
+    candidate.code === 'ERR_CANCELED'
+    || candidate.name === 'CanceledError'
+    || candidate.name === 'AbortError'
+  ) {
+    return 'canceled';
+  }
+  if (candidate.code === 'ECONNABORTED' || candidate.code === 'ETIMEDOUT') {
+    return 'timeout';
+  }
+  if (typeof candidate.response?.status === 'number') {
+    return 'http';
+  }
+  if (candidate.code === 'ERR_NETWORK' || (candidate.request && !candidate.response)) {
+    return 'network';
+  }
+  return 'unknown';
+}
+
 function getHttpErrorStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object') {
     return null;
@@ -255,8 +379,15 @@ export class SentrySearchAPI {
   setActiveUserId(userId: string | null): void {
     const normalized = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
     if (this.activeUserId === normalized) return;
-    // Rotate even when a sign-out is followed by the same account signing back in.
-    this.session.abort();
+    // Rotate on every boundary transition (including null -> user) so stale reads
+    // cannot settle across sessions or leak cache.
+    const reason: SessionAbortReason =
+      this.activeUserId === null
+        ? 'session_bound'
+        : normalized === null
+          ? 'signed_out'
+          : 'account_changed';
+    this.session.abort(createSessionAbortReason(reason));
     this.session = new AbortController();
     this.client.defaults.signal = this.session.signal;
     this.inflightSessionPromise = null;
@@ -373,13 +504,91 @@ export class SentrySearchAPI {
     return normalized;
   }
 
-  async createReport(request: ReportCreateRequest): Promise<{ report_id: string; status: string; message: string }> {
+  async lookupReportSubmission(idempotencyKey: string): Promise<ReportSubmissionLookupResult> {
+    const { signal } = this.session;
+    try {
+      const response = await this.client.get<{
+        supported?: boolean;
+        found?: boolean;
+        report_id?: string | null;
+        status?: string | null;
+      }>(`/api/reports/idempotency/${encodeURIComponent(idempotencyKey)}`, {
+        signal,
+        headers: {
+          'Cache-Control': 'no-cache',
+        },
+      });
+      signal.throwIfAborted();
+      if (response.data?.supported !== true) {
+        return { supported: false, found: false, report_id: null, status: null };
+      }
+      if (response.data.found === true && typeof response.data.report_id === 'string') {
+        return {
+          supported: true,
+          found: true,
+          report_id: response.data.report_id,
+          status: typeof response.data.status === 'string' ? response.data.status : 'generating',
+        };
+      }
+      return { supported: true, found: false, report_id: null, status: null };
+    } catch (error) {
+      signal.throwIfAborted();
+      const status = getHttpErrorStatus(error);
+      if (status === 404 || status === 405) {
+        return { supported: false, found: false, report_id: null, status: null };
+      }
+      throw error;
+    }
+  }
+
+  async createReport(
+    request: ReportCreateRequest,
+    options?: CreateReportOptions,
+  ): Promise<CreateReportResult> {
     // Returns immediately: the backend runs generation in the background and the
     // client polls the report until its status leaves "generating".
     const { signal } = this.session;
-    const response = await this.client.post('/api/reports', request);
-    signal.throwIfAborted();
-    return response.data;
+    const idempotencyKey = options?.idempotencyKey?.trim();
+    const endpoint = idempotencyKey
+      ? `/api/reports/idempotency/${encodeURIComponent(idempotencyKey)}`
+      : '/api/reports';
+    const startedAt = Date.now();
+    try {
+      const response = await this.client.post(endpoint, request, { signal });
+      signal.throwIfAborted();
+      const replayedHeader = response.headers?.['idempotency-replayed'];
+      return {
+        ...(response.data as { report_id: string; status: string; message: string }),
+        ...(replayedHeader !== undefined
+          ? { idempotency_replayed: String(replayedHeader).toLowerCase() === 'true' }
+          : {}),
+      };
+    } catch (error) {
+      const category = classifyRequestFailure(error);
+      const status = getHttpErrorStatus(error);
+      if (
+        category === 'auth_session_changed'
+        || category === 'canceled'
+        || category === 'timeout'
+        || category === 'network'
+        || (status !== null && status >= 500)
+      ) {
+        const rawCode =
+          error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+            ? (error as { code: string }).code
+            : status !== null
+              ? `HTTP_${status}`
+              : 'UNKNOWN';
+        const sessionReason = getSessionAbortReason(error);
+        console.warn('SentrySearch generate submission interrupted', {
+          category,
+          code: rawCode,
+          ...(sessionReason ? { sessionReason } : {}),
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+        });
+      }
+      throw error;
+    }
   }
 
   private async afterReportMutation<T>(signal: AbortSignal, reportId: string, data: T): Promise<T> {

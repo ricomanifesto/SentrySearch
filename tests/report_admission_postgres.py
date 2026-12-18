@@ -13,6 +13,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.report_admission import ReportAdmissionLimitError
+from src.domain.report_idempotency import (
+    IdempotencyConflictError,
+    compute_create_request_fingerprint,
+)
 from src.storage import schema
 from src.storage.database import DatabaseManager
 from src.storage.models import Report, ReportCreationAdmission, ReportRuntimeDispatch
@@ -166,3 +170,75 @@ def test_revision_three_backfills_recent_budget_and_checks_readiness(database):
         assert len(session.get(ReportCreationAdmission, "owner").request_times) == 6
         assert session.get(ReportCreationAdmission, "older-owner") is None
     database.migrate_schema()  # Repeated release does not rerun the backfill.
+
+
+def test_concurrent_keyed_reservations_deduplicate_and_enforce_conflicts_in_postgres(
+    service, database
+):
+    key = "pg-concurrent-idempotency-0001"
+    fp = compute_create_request_fingerprint(
+        tool_name="Fictional ERP",
+        analysis_type="comprehensive",
+        seed_context=None,
+    )
+    other_fp = compute_create_request_fingerprint(
+        tool_name="Different Target",
+        analysis_type="comprehensive",
+        seed_context=None,
+    )
+    ready = threading.Barrier(8)
+
+    def attempt(_):
+        ready.wait(timeout=10)
+        return service.reserve_pending_report(
+            str(uuid.uuid4()),
+            "Fictional ERP",
+            user_id="owner",
+            runtime_dispatch=True,
+            idempotency_key=key,
+            request_fingerprint=fp,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(attempt, range(8)))
+
+    assert len({item.report_id for item in results}) == 1
+    assert sum(1 for item in results if item.created) == 1
+    assert sum(1 for item in results if not item.created) == 7
+
+    with database.get_session() as session:
+        assert session.query(Report).count() == 1
+        assert session.query(ReportRuntimeDispatch).count() == 1
+        admission = session.get(ReportCreationAdmission, "owner")
+        assert admission is not None
+        assert len(admission.request_times) == 1
+
+    with pytest.raises(IdempotencyConflictError):
+        service.reserve_pending_report(
+            str(uuid.uuid4()),
+            "Different Target",
+            user_id="owner",
+            runtime_dispatch=True,
+            idempotency_key=key,
+            request_fingerprint=other_fp,
+        )
+
+    # Read-only lookup is strictly scoped to owner.
+    found = service.lookup_idempotent_report(user_id="owner", idempotency_key=key)
+    assert found is not None and found["report_id"] == results[0].report_id
+    assert service.lookup_idempotent_report(user_id="other-owner", idempotency_key=key) is None
+
+    # Another account using the exact same key creates its own independent row.
+    other = service.reserve_pending_report(
+        str(uuid.uuid4()),
+        "Fictional ERP",
+        user_id="other-owner",
+        runtime_dispatch=True,
+        idempotency_key=key,
+        request_fingerprint=fp,
+    )
+    assert other.created is True
+    assert other.report_id != results[0].report_id
+    with database.get_session() as session:
+        assert session.query(Report).count() == 2
+        assert session.query(ReportRuntimeDispatch).count() == 2

@@ -14,6 +14,10 @@ from threading import Lock
 from typing import Any, Callable, List, Optional
 
 from src.core.defender_reports import clear_generated_commands
+from src.core.evidence_grounding import (
+    _expand_tokens,
+    rewrite_introduces_unattested_claims,
+)
 from src.core.model_retry import RetryingModelRequests
 from src.core.section_sources import SectionSources
 from src.core.openrouter_client import (
@@ -605,6 +609,34 @@ class SectionValidator(RetryingModelRequests, SectionSources):
 
         return checks
 
+    def _derived_attested_evidence_excerpt(self) -> str:
+        """Return explicit evidence_text or a bounded digest of attested claim excerpts."""
+
+        if self.profile_evidence_text and self.profile_evidence_text.strip():
+            return self.profile_evidence_text[:MAX_EVALUATION_EVIDENCE_CHARS]
+        chunks: list[str] = []
+        seen: set[str] = set()
+        claims = self.profile_claim_attribution.get("claims")
+        if isinstance(claims, list):
+            for claim in claims:
+                if not isinstance(claim, Mapping):
+                    continue
+                support = claim.get("supportingEvidence")
+                if not isinstance(support, list):
+                    continue
+                for entry in support:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    source_id = str(entry.get("sourceId") or "").strip()
+                    excerpt = str(entry.get("excerpt") or "").strip()
+                    if not excerpt:
+                        continue
+                    line = f"[{source_id}] {excerpt}" if source_id else excerpt
+                    if line not in seen:
+                        seen.add(line)
+                        chunks.append(line)
+        return "\n".join(chunks)[:MAX_EVALUATION_EVIDENCE_CHARS]
+
     def _build_serialized_source_context(self, *, include_claim_evidence: bool) -> str:
         """Serialize shared profile source context once for reuse across section validations."""
 
@@ -612,11 +644,12 @@ class SectionValidator(RetryingModelRequests, SectionSources):
             "sourceLedger": self.profile_source_context,
             "deterministicEvidenceAdmissibility": self.profile_evidence_admissibility,
         }
+        derived_excerpt = self._derived_attested_evidence_excerpt()
         if include_claim_evidence:
             source_context["claimAttribution"] = self.profile_claim_attribution
-            source_context["attestedEvidenceExcerpt"] = self.profile_evidence_text[
-                :MAX_EVALUATION_EVIDENCE_CHARS
-            ]
+            source_context["attestedEvidenceExcerpt"] = derived_excerpt
+        elif derived_excerpt:
+            source_context["attestedEvidenceExcerpt"] = derived_excerpt
         return json.dumps(source_context, indent=2)
 
     def _prepare_serialized_source_contexts(self, section_names: Iterable[str]) -> dict[bool, str]:
@@ -703,6 +736,38 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         except Exception as e:
             logger.warning("Validation failed for %s: %s", section_name, e)
             return self._create_error_validation(section_name, criteria.is_critical)
+
+    def _rewrite_is_grounded(
+        self,
+        section_name: str,
+        original_content: Mapping[str, Any],
+        enhanced_content: Mapping[str, Any],
+        profile: Mapping[str, Any],
+    ) -> bool:
+        """Reject section rewrites that introduce unattested product or stack claims."""
+
+        core = profile.get("coreMetadata")
+        target_name = core.get("name") if isinstance(core, Mapping) else None
+        target_tokens = (
+            frozenset(_expand_tokens(target_name))
+            if isinstance(target_name, str) and target_name.strip()
+            else frozenset()
+        )
+        findings = rewrite_introduces_unattested_claims(
+            section_name,
+            original_content,
+            enhanced_content,
+            evidence_text=self._derived_attested_evidence_excerpt(),
+            target_tokens=target_tokens,
+        )
+        if findings:
+            logger.warning(
+                "Rejected ungrounded rewrite for %s (%d unattested claim(s))",
+                section_name,
+                len(findings),
+            )
+            return False
+        return True
 
     def validate_complete_profile(
         self,
@@ -793,6 +858,11 @@ class SectionValidator(RetryingModelRequests, SectionSources):
                             )
 
                             if enhanced_content and enhanced_content != profile[section_name]:
+                                if not self._rewrite_is_grounded(
+                                    section_name, profile[section_name], enhanced_content, profile
+                                ):
+                                    finished_sections.append(section_name)
+                                    continue
                                 old_validation = results["section_validations"][section_name]
                                 new_validation = self.validate_section(
                                     section_name, enhanced_content

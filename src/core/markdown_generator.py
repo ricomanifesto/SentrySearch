@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping
 from src.core.evidence_admissibility import reader_evidence_admissibility
+from src.core.evidence_grounding import summarize_evidence_gaps
 from src.core.profile_tables import flatten
 from src.core.source_ledger import attribution_status
 from src.domain.reports import ClaimAttributionStatus
@@ -406,6 +407,14 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         md.append(f"| **Profile Version** | {core.get('profileVersion', 'Unknown')} |")
         md.append("")
 
+        evidence_gaps = summarize_evidence_gaps(data)
+        if evidence_gaps:
+            md.append("## Evidence Coverage and Gaps")
+            md.append("")
+            for gap in evidence_gaps:
+                md.append(f"- {gap}")
+            md.append("")
+
         # [All existing section generation code remains the same...]
         # Web Search Sources
         logger.debug("Starting web search sources section...")
@@ -753,13 +762,20 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     ("filenames", "Malicious Filenames"),
                 ]
 
+                has_any_ioc = False
                 for key, title in ioc_types:
                     ioc_list = iocs.get(key, [])
                     if ioc_list and isinstance(ioc_list, list):
+                        has_any_ioc = True
                         md.append(f"**{title}**:")
                         for index, ioc in enumerate(ioc_list):
                             md.append(f"- `{ioc}`{cite(key, index)}")
                         md.append("")
+                if not has_any_ioc:
+                    md.append(
+                        "- This report did not verify atomic indicators of compromise from captured sources."
+                    )
+                    md.append("")
 
             # Behavioral Indicators
             behavioral = detection.get("behavioralIndicators", [])
@@ -786,6 +802,11 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                 ("recoveryGuidance", "Recovery Guidance"),
             ]
 
+            required_mitigation_absence = {
+                "preventiveMeasures": "This report did not verify preventive measures from captured sources.",
+                "detectionMethods": "This report did not verify detection methods from captured sources.",
+                "responseActions": "This report did not verify incident response actions from captured sources.",
+            }
             for key, title in section_types:
                 items = mitigation.get(key, [])
                 if items and isinstance(items, list):
@@ -793,6 +814,11 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append("")
                     for index, item in enumerate(items):
                         md.append(f"- {item}{cite(key, index)}")
+                    md.append("")
+                elif key in required_mitigation_absence:
+                    md.append(f"### {title}")
+                    md.append("")
+                    md.append(f"- {required_mitigation_absence[key]}")
                     md.append("")
 
         # References and Intelligence Sharing

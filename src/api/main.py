@@ -5,7 +5,7 @@ import logging
 import time
 from unittest.mock import NonCallableMock
 import uuid
-from fastapi import FastAPI, HTTPException, Query, Depends, BackgroundTasks
+from fastapi import FastAPI, Header, HTTPException, Query, Depends, BackgroundTasks, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from typing import Annotated, List, Optional, Dict, Any
@@ -35,6 +35,7 @@ from src.core.evidence_admissibility import (
     assert_no_virtual_event_promotions,
     contains_virtual_event_promotion,
 )
+from src.core.evidence_grounding import format_report_content_preview
 from src.core.generation_failures import (
     PersistenceFailureError,
     ProfileOutputError,
@@ -71,6 +72,15 @@ from src.execution.config import ExecutionMode, execution_mode_from_environment
 from src.domain.execution import GenerationLease, GenerationLeaseLost
 from src.domain.report_access import ReportAccessScope
 from src.domain.report_admission import ReportAdmissionLimitError
+from src.domain.report_idempotency import (
+    IDEMPOTENCY_HEADER,
+    IDEMPOTENCY_REPLAYED_HEADER,
+    IDEMPOTENCY_SUPPORTED_HEADER,
+    IdempotencyConflictError,
+    PendingReportReservation,
+    compute_create_request_fingerprint,
+    normalize_idempotency_key,
+)
 from src.domain.versioning import resolve_source_revision
 from src.domain.reports import (
     AnalystDisposition,
@@ -213,6 +223,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        IDEMPOTENCY_REPLAYED_HEADER,
+        IDEMPOTENCY_SUPPORTED_HEADER,
+        "Retry-After",
+    ],
 )
 
 
@@ -408,6 +423,12 @@ def _use_single_session_readiness_probe() -> bool:
         and "require_schema" not in vars(db_manager)
         and callable(getattr(db_manager, "probe_readiness", None))
     )
+
+
+def _optional_response(response: Response) -> Response:
+    """Inject the Starlette Response in HTTP calls while keeping 3-arg direct test calls valid."""
+
+    return response
 
 
 def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
@@ -680,6 +701,39 @@ async def get_reports_batch(
         raise
     except Exception as e:
         raise internal_server_error("Failed to get reports", e)
+
+
+@app.get("/api/reports/idempotency/{idempotency_key}", response_model=Dict[str, Any])
+async def lookup_report_submission(
+    idempotency_key: str,
+    response: Response,
+    user: AuthenticatedUser = Depends(verify_jwt_token),
+):
+    """Read-only lookup for an authenticated account's keyed submission."""
+    try:
+        normalized_key = normalize_idempotency_key(idempotency_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if normalized_key is None:
+        raise HTTPException(status_code=422, detail="Idempotency-Key is required")
+
+    try:
+        match = await run_in_threadpool(
+            report_service.lookup_idempotent_report,
+            user_id=user.id,
+            idempotency_key=normalized_key,
+        )
+    except Exception as e:
+        raise internal_server_error("Failed to look up report submission", e)
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers[IDEMPOTENCY_SUPPORTED_HEADER] = "1"
+    return {
+        "supported": True,
+        "found": match is not None,
+        "report_id": match["report_id"] if match is not None else None,
+        "status": match["status"] if match is not None else None,
+    }
 
 
 @app.get("/api/reports/{report_id}", response_model=ReportDetail)
@@ -1076,10 +1130,7 @@ def generate_report_artifact(
             for key, value in profile.items()
             if not key.startswith("_") and key != "comprehensiveWebSearchSources"
         }
-        preview = str(threat_data.get("toolOverview", {}).get("description") or "").strip()
-        preview = " ".join(preview.split())
-        if len(preview) > 240:
-            preview = f"{preview[:237].rstrip()}..."
+        preview = format_report_content_preview(threat_data)
         rendered_profile = dict(threat_data)
         rendered_profile["_quality_assessment"] = quality_data
         report_data = {
@@ -1186,17 +1237,43 @@ def run_report_evaluation(report_id: str, user_id: str) -> None:
     )
 
 
-@app.post("/api/reports", response_model=Dict[str, str])
-async def create_report(
+@app.post("/api/reports/idempotency/{idempotency_key}", response_model=Dict[str, str])
+async def create_idempotent_report(
+    idempotency_key: str,
     report_request: ReportCreate,
     background_tasks: BackgroundTasks,
+    response: Response,
     user: AuthenticatedUser = Depends(verify_jwt_token),
 ):
-    """Schedule a threat intelligence report and return immediately.
+    """Create or replay an account-scoped keyed report submission.
 
-    The response carries the new report id with status "generating" so the client
-    can poll until the explicitly selected execution path completes.
+    Using a distinct keyed route prevents older deployments from silently
+    ignoring an Idempotency-Key header and writing an unkeyed duplicate.
     """
+    try:
+        normalized_key = normalize_idempotency_key(idempotency_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if normalized_key is None:
+        raise HTTPException(status_code=422, detail="Idempotency-Key is required")
+    return await _admit_report_creation(
+        report_request,
+        background_tasks,
+        user,
+        normalized_key=normalized_key,
+        response=response,
+    )
+
+
+async def _admit_report_creation(
+    report_request: ReportCreate,
+    background_tasks: BackgroundTasks,
+    user: AuthenticatedUser,
+    *,
+    normalized_key: str | None,
+    response: Optional[Response],
+) -> Dict[str, str]:
+    """Validate, reserve (keyed or unkeyed), and optionally enqueue report generation."""
     try:
         await run_in_threadpool(assert_no_virtual_event_promotions, report_request.tool_name)
     except ContentPolicyExclusion as error:
@@ -1205,6 +1282,7 @@ async def create_report(
         ) from error
 
     seed_threat_data: Dict[str, Any] | None = None
+    canonical_seed_payload: list[Dict[str, Any]] | None = None
     if report_request.seed_context:
         seed_bundle = await run_in_threadpool(
             validate_sibling_seed_context,
@@ -1215,7 +1293,8 @@ async def create_report(
                 status_code=422,
                 detail="Seed context failed safety validation",
             )
-        seed_threat_data = {"_seed_context": serialize_sibling_seed_bundle(seed_bundle)}
+        canonical_seed_payload = serialize_sibling_seed_bundle(seed_bundle)
+        seed_threat_data = {"_seed_context": canonical_seed_payload}
 
     mode = require_execution_admission()
     try:
@@ -1229,10 +1308,30 @@ async def create_report(
             pending_kwargs["runtime_dispatch"] = True
         if seed_threat_data is not None:
             pending_kwargs["initial_threat_data"] = seed_threat_data
-        await run_in_threadpool(
-            report_service.create_pending_report,
-            **pending_kwargs,
-        )
+
+        if normalized_key is not None:
+            pending_kwargs["idempotency_key"] = normalized_key
+            pending_kwargs["request_fingerprint"] = compute_create_request_fingerprint(
+                tool_name=report_request.tool_name,
+                analysis_type=report_request.analysis_type,
+                seed_context=canonical_seed_payload,
+            )
+            reservation: PendingReportReservation = await run_in_threadpool(
+                report_service.reserve_pending_report,
+                **pending_kwargs,
+            )
+            report_id = reservation.report_id
+            report_status = reservation.status
+            created = reservation.created
+        else:
+            await run_in_threadpool(
+                report_service.create_pending_report,
+                **pending_kwargs,
+            )
+            report_status = "generating"
+            created = True
+    except IdempotencyConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except ReportAdmissionLimitError as error:
         raise HTTPException(
             status_code=429,
@@ -1242,7 +1341,7 @@ async def create_report(
     except Exception as e:
         raise internal_server_error("Failed to start report generation", e)
 
-    if mode == "legacy":
+    if created and mode == "legacy":
         # TODO(sentryruntime-cutover): Remove explicit legacy generation after an
         # authenticated runtime deployment and worker canary are both verified.
         background_tasks.add_task(
@@ -1252,11 +1351,46 @@ async def create_report(
             user.id,
         )
 
+    if isinstance(response, Response):
+        response.headers[IDEMPOTENCY_SUPPORTED_HEADER] = "1"
+        response.headers[IDEMPOTENCY_REPLAYED_HEADER] = "false" if created else "true"
+
     return {
         "report_id": report_id,
-        "status": "generating",
-        "message": f"Generating report for {report_request.tool_name}",
+        "status": report_status,
+        "message": (
+            f"Generating report for {report_request.tool_name}"
+            if created
+            else f"Recovered existing report for {report_request.tool_name}"
+        ),
     }
+
+
+@app.post("/api/reports", response_model=Dict[str, str])
+async def create_report(
+    report_request: ReportCreate,
+    background_tasks: BackgroundTasks,
+    user: AuthenticatedUser = Depends(verify_jwt_token),
+    idempotency_key: Optional[str] = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    response: Optional[Response] = Depends(_optional_response),
+):
+    """Schedule a threat intelligence report and return immediately.
+
+    The response carries the new report id with status "generating" so the client
+    can poll until the explicitly selected execution path completes.
+    """
+    raw_idempotency_key = idempotency_key if isinstance(idempotency_key, str) else None
+    try:
+        normalized_key = normalize_idempotency_key(raw_idempotency_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return await _admit_report_creation(
+        report_request,
+        background_tasks,
+        user,
+        normalized_key=normalized_key,
+        response=response,
+    )
 
 
 @app.delete("/api/reports/{report_id}")

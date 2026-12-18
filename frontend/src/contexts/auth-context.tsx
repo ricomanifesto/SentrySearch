@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { User } from '@supabase/supabase-js'
 import { api, type SentrySearchAPI } from '@/lib/api'
+import { clearPendingGenerateSubmission } from '@/lib/generate-submission-machine'
 import { localReportCache, type LocalReportCache } from '@/lib/local-report-cache'
 import { createClient, hasSupabaseConfig } from '@/lib/supabase'
 
@@ -113,6 +114,7 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
   const purgeSessionCaches = async (): Promise<void> => {
     previousUserId = null
     apiClient.setActiveUserId(null)
+    clearPendingGenerateSubmission()
     options.queryClient?.clear()
     await Promise.all([replica.clearAll(), options.onPurge?.()])
   }
@@ -127,6 +129,7 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
     apiClient.setActiveUserId(normalizedNext)
 
     if (switchedOrSignedOut) {
+      clearPendingGenerateSubmission()
       options.queryClient?.clear()
       const clearPromise = replica.clearAll()
       await Promise.all([clearPromise, options.onPurge?.()])

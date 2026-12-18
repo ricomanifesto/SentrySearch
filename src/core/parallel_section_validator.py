@@ -254,6 +254,10 @@ class ParallelSectionValidator(SectionValidator):
                     )
                 if not enhanced_content or enhanced_content == original_content:
                     return section_name, None
+                if not self._rewrite_is_grounded(
+                    section_name, original_content, enhanced_content, profile
+                ):
+                    return section_name, None
 
                 validation = self.validate_section(section_name, enhanced_content)
                 previous_validation = validation_results["section_validations"][section_name]

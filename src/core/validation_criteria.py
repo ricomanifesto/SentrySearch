@@ -160,8 +160,10 @@ SECTION_CRITERIA: Mapping[str, SectionCriteria] = MappingProxyType(
                     check_id="factual_grounding",
                     label="Claims supported by evidence",
                     question=(
-                        "Are technical claims consistent with the attested profile source context "
-                        "and free of unsupported fabrication?"
+                        "Are technical claims—including any stated technology stack, operating "
+                        "systems, languages, frameworks, databases, or dependencies—explicitly "
+                        "supported by the attested profile source context without unsupported "
+                        "inference or fabrication?"
                     ),
                     severity="blocking",
                 ),

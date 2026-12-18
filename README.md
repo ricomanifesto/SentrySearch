@@ -89,7 +89,14 @@ uv run python -m dev.run_runtime_worker --health-port 8081
 ```
 
 With runtime admission selected, creating a report commits the pending report and its
-runtime-dispatch intent together. The worker retries runtime submission using the
+runtime-dispatch intent together. Authenticated clients can also submit keyed report
+creations through `POST /api/reports/idempotency/{idempotency_key}` (or an optional
+`Idempotency-Key` header on `POST /api/reports`) and reconcile interrupted responses
+read-only via `GET /api/reports/idempotency/{idempotency_key}` (`Cache-Control: no-store`).
+Keyed reservations are account-scoped, serialized under the per-user admission lock,
+replay the retained report without a second quota charge or worker, and reject payload
+mismatches with `409`; unkeyed `POST /api/reports` requests remain supported and never
+deduplicate by target name. The worker retries runtime submission using the
 report ID as its idempotency key, claims only `sentrysearch/generate_report/v1`,
 heartbeats the lease while generation runs, and keeps report artifacts in
 SentrySearch storage. Each attempt registers a product-side write fence; uploads

@@ -6,6 +6,10 @@ from copy import deepcopy
 from typing import Any, Dict
 
 from src.core.evidence_admissibility import ContentPolicyExclusion
+from src.core.evidence_grounding import (
+    _expand_tokens,
+    rewrite_introduces_unattested_claims,
+)
 from src.core.markdown_generator import generate_markdown
 from src.core.report_content_policy import load_checked_report
 from src.core.report_evaluator import SavedReportEvaluation
@@ -160,6 +164,43 @@ def run_report_evaluation(
                 source.get("url") for source in web_sources
             ]:
                 raise ValueError("Evaluator retry changed the source ledger")
+            core = persisted_profile.get("coreMetadata")
+            target_name = core.get("name") if isinstance(core, Mapping) else None
+            target_tokens = (
+                frozenset(_expand_tokens(target_name))
+                if isinstance(target_name, str) and target_name.strip()
+                else frozenset()
+            )
+            excerpt_lines: list[str] = []
+            attribution = safe_profile.get("claimAttribution")
+            if isinstance(attribution, Mapping) and isinstance(attribution.get("claims"), list):
+                for claim in attribution["claims"]:
+                    if isinstance(claim, Mapping) and isinstance(
+                        claim.get("supportingEvidence"), list
+                    ):
+                        for entry in claim["supportingEvidence"]:
+                            if isinstance(entry, Mapping) and entry.get("excerpt"):
+                                excerpt_lines.append(str(entry["excerpt"]))
+            attested_text = "\n".join(excerpt_lines)
+            for guarded_section in ("technicalDetails", "toolOverview"):
+                orig_sec = safe_profile.get(guarded_section)
+                new_sec = persisted_profile.get(guarded_section)
+                if (
+                    isinstance(orig_sec, Mapping)
+                    and isinstance(new_sec, Mapping)
+                    and orig_sec != new_sec
+                ):
+                    unattested = rewrite_introduces_unattested_claims(
+                        guarded_section,
+                        orig_sec,
+                        new_sec,
+                        evidence_text=attested_text,
+                        target_tokens=target_tokens,
+                    )
+                    if unattested:
+                        raise ValueError(
+                            f"Evaluator rewrite introduced unattested claims in {guarded_section}"
+                        )
         rendered_profile = dict(persisted_profile)
         rendered_profile["_quality_assessment"] = assessment
         private_audit = (report.get("threat_data") or {}).get("evidenceAdmissibility")

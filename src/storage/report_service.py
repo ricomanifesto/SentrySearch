@@ -30,6 +30,15 @@ from src.domain.execution import (
     validate_generation_fence,
 )
 from src.domain.report_access import ReportAccessScope, require_report_owner
+from src.domain.report_idempotency import (
+    INTERNAL_IDEMPOTENCY_KEY,
+    IdempotencyConflictError,
+    PendingReportReservation,
+    derive_idempotent_report_id,
+    extract_stored_idempotency_fingerprint,
+    normalize_idempotency_key,
+    preserve_internal_idempotency_metadata,
+)
 from src.domain.report_admission import (
     ADMISSION_PRUNE_BATCH,
     LEGACY_GENERATION_STALE_SECONDS,
@@ -393,13 +402,17 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             logger.error(f"Error storing report: {e}")
             raise
 
-    def _reserve_report_creation(self, session: Session, user_id: str | None) -> None:
-        """Reserve one creation in the same transaction as its report and outbox.
+    @staticmethod
+    def _preserve_internal_threat_data(
+        existing_threat_data: Mapping[str, Any] | None,
+        next_threat_data: Dict[str, Any] | None,
+    ) -> Dict[str, Any] | None:
+        """Preserve internal _idempotency metadata across storage rewrites."""
 
-        READ COMMITTED gives the row-lock waiter a fresh snapshot after the
-        preceding admission commits. The upsert also serializes a user's first
-        two admissions without relying on an in-process lock or a missing row.
-        """
+        return preserve_internal_idempotency_metadata(existing_threat_data, next_threat_data)
+
+    def _lock_report_creation_admission(self, session: Session, user_id: str | None) -> Any:
+        """Acquire the per-user READ COMMITTED row lock for report creation."""
 
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("Report creation requires an authenticated user")
@@ -413,7 +426,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 index_elements=[ReportCreationAdmission.user_id], set_={"user_id": user_id}
             )
         )
-        admission = cast(
+        return cast(
             Any,
             (
                 session.query(ReportCreationAdmission)
@@ -422,6 +435,12 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 .one()
             ),
         )
+
+    def _enforce_report_creation_budget(
+        self, session: Session, user_id: str, admission: Any
+    ) -> None:
+        """Enforce rolling rate and concurrency caps using the locked admission row."""
+
         # Read the database clock after acquiring the lock, never the start of a
         # transaction that may have waited for a different API process.
         now = session.execute(select(func.clock_timestamp())).scalar_one()
@@ -506,6 +525,123 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             )
         )
 
+    def _reserve_report_creation(self, session: Session, user_id: str | None) -> None:
+        """Reserve one creation in the same transaction as its report and outbox.
+
+        READ COMMITTED gives the row-lock waiter a fresh snapshot after the
+        preceding admission commits. The upsert also serializes a user's first
+        two admissions without relying on an in-process lock or a missing row.
+        """
+
+        admission = self._lock_report_creation_admission(session, user_id)
+        assert user_id is not None
+        self._enforce_report_creation_budget(session, user_id, admission)
+
+    def lookup_idempotent_report(
+        self,
+        *,
+        user_id: str,
+        idempotency_key: str,
+    ) -> Dict[str, str] | None:
+        """Read-only lookup of a retained report bound to an account and submission key."""
+
+        normalized_key = normalize_idempotency_key(idempotency_key)
+        if normalized_key is None:
+            return None
+        target_report_id = derive_idempotent_report_id(user_id, normalized_key)
+        with self._read_session() as session:
+            report = (
+                session.query(Report)
+                .filter(Report.id == target_report_id, Report.user_id == user_id)
+                .first()
+            )
+            if report is None:
+                return None
+            return {
+                "report_id": str(report.id),
+                "status": str(report.status or ReportStatus.GENERATING.value),
+            }
+
+    def reserve_pending_report(
+        self,
+        report_id: str,
+        tool_name: str,
+        user_id: Optional[str] = None,
+        *,
+        runtime_dispatch: bool = False,
+        initial_threat_data: Optional[Dict[str, Any]] = None,
+        idempotency_key: str,
+        request_fingerprint: str,
+    ) -> PendingReportReservation:
+        """Atomically create or replay a keyed pending report under the per-user lock."""
+        try:
+            normalized_key = normalize_idempotency_key(idempotency_key)
+            if normalized_key is None or not request_fingerprint:
+                raise ValueError("idempotency_key and request_fingerprint are required")
+            category, threat_type, classification_status = self.resolve_classification(
+                tool_name=tool_name,
+                threat_data=None,
+            )
+            with self.db_manager.get_session() as session:
+                admission = self._lock_report_creation_admission(session, user_id)
+                assert user_id is not None
+                target_report_id = derive_idempotent_report_id(user_id, normalized_key)
+                existing = (
+                    session.query(Report)
+                    .filter(Report.id == target_report_id, Report.user_id == user_id)
+                    .first()
+                )
+                if existing is not None:
+                    stored_fingerprint = extract_stored_idempotency_fingerprint(
+                        existing.threat_data
+                    )
+                    if stored_fingerprint != request_fingerprint:
+                        raise IdempotencyConflictError(
+                            "Idempotency-Key was already used with a different request payload"
+                        )
+                    return PendingReportReservation(
+                        report_id=str(existing.id),
+                        status=str(existing.status or ReportStatus.GENERATING.value),
+                        created=False,
+                    )
+                self._enforce_report_creation_budget(session, user_id, admission)
+
+                stored_threat_data = (
+                    dict(initial_threat_data) if isinstance(initial_threat_data, dict) else {}
+                )
+                stored_threat_data[INTERNAL_IDEMPOTENCY_KEY] = {
+                    "fingerprint": request_fingerprint,
+                }
+
+                initial_lifecycle = GenerationLifecycleState.initial()
+                report = Report(
+                    id=target_report_id,
+                    tool_name=tool_name,
+                    category=category,
+                    threat_type=threat_type,
+                    classification_status=classification_status.value,
+                    status=initial_lifecycle.status.value,
+                    generation_stage=initial_lifecycle.stage.value,
+                    review_status=ReviewStatus.GENERATING.value,
+                    user_id=user_id,
+                    version="1.0",
+                    search_tags=[],
+                    threat_data=stored_threat_data,
+                )
+                session.add(report)
+                if runtime_dispatch:
+                    session.add(ReportRuntimeDispatch(report_id=target_report_id))
+                session.commit()
+                logger.info(f"Pending report created: {target_report_id}")
+                return PendingReportReservation(
+                    report_id=str(report.id),
+                    status=initial_lifecycle.status.value,
+                    created=True,
+                )
+        except Exception as e:
+            logger.error(f"Error creating pending report: {e}")
+            raise
+
     def create_pending_report(
         self,
         report_id: str,
@@ -515,7 +651,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         runtime_dispatch: bool = False,
         initial_threat_data: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Create a placeholder report row marked 'generating' for a background job.
+        """Create an unkeyed placeholder report row marked 'generating' for a background job.
 
         The row is pre-categorized from the tool name so the review queue shows a
         meaningful target while generation runs. The background job later calls
@@ -656,7 +792,10 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 report.trust_score = report_data.get("trust_score")
                 report.processing_time_ms = report_data.get("processing_time_ms")
                 report.api_calls_count = report_data.get("api_calls_count")
-                report.threat_data = report_data.get("threat_data")
+                report.threat_data = self._preserve_internal_threat_data(
+                    getattr(report, "threat_data", None),
+                    report_data.get("threat_data"),
+                )
                 report.ml_techniques = report_data.get("ml_techniques")
                 report.quality_assessment = report_data.get("quality_assessment")
                 report.web_sources = report_data.get("web_sources")
@@ -1245,7 +1384,10 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             report.quality_score = quality_assessment.get("overall_score")
             report.evaluation_route = evaluation_route
             self._apply_evaluation_state(report, next_state)
-            report.threat_data = threat_data
+            report.threat_data = self._preserve_internal_threat_data(
+                getattr(report, "threat_data", None),
+                threat_data,
+            )
             report.markdown_s3_key = markdown_s3_key
             self._refresh_review_status(report)
             self._write_profile_rows(

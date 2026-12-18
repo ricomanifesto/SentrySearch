@@ -1,0 +1,639 @@
+"""Positive-evidence technical grounding, post-rewrite guards, and honest gap disclosure."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any, Mapping, Sequence
+
+# Sentence and contrast-clause splitters for affirmative vs negated evidence extraction.
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*")
+_CONTRAST_NEGATION_SPLIT_RE = re.compile(
+    r",?\s+\b(?:but\s+not|and\s+not|rather\s+than|instead\s+of|without|unlike|nor|not)\b",
+    re.IGNORECASE,
+)
+_NEGATION_MARKER_RE = re.compile(
+    r"\b(?:not|no|never|neither|nor|without|doesn't|does\s+not|don't|do\s+not|"
+    r"didn't|did\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|"
+    r"weren't|were\s+not|cannot|can't|unsupported|unrelated\s+to|unlike|excludes?|excluding)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9.+#_-]*", re.IGNORECASE)
+_WINDOWS_EXECUTABLE_RE = re.compile(r"\b[a-z0-9_.-]+\.(?:exe|dll|sys|ps1|bat)\b", re.IGNORECASE)
+
+# Explicit technology/stack assertion predicates in prose (catches arbitrary/unknown frameworks).
+_STRONG_STACK_PREDICATE_RE = re.compile(
+    r"\b(?:runs?\s+on|built\s+(?:on|with|in|using)|powered\s+by|written\s+in|"
+    r"developed\s+(?:in|with|using)|implemented\s+(?:in|with|using)|"
+    r"backed\s+by|hosted\s+on|deployed\s+on)\s+([^.,;!?()]{2,120})",
+    re.IGNORECASE,
+)
+_GENERAL_STACK_PREDICATE_RE = re.compile(
+    r"\b(?:uses?|using|requires?|depends?\s+on|leverag(?:es?|ing))\s+([^.,;!?()]{2,120})",
+    re.IGNORECASE,
+)
+_SUBJECT_STACK_PREDICATE_RE = re.compile(
+    r"^([A-Za-z0-9.+#_-]+(?:\s+[A-Za-z0-9.+#_-]+){0,2})\s+"
+    r"(?:powers?\b|backs?\s+the\b|drives?\s+the\b|"
+    r"(?:is\s+used\s+(?:for|as|in)|serves?\s+as)\s+(?:the\s+|a\s+|an\s+)?"
+    r"(?:backend|frontend|server|database|datastore|runtime|framework|"
+    r"application|platform|web|api|service|stack|hosting|deployment)\b)",
+    re.IGNORECASE,
+)
+
+# Generic non-identifying words excluded when checking list-item technology tokens.
+_GENERIC_LIST_TOKENS: frozenset[str] = frozenset(
+    (
+        "a all an and any api app application architecture based client cloud component "
+        "components container core data database db default dependency dependencies edition "
+        "endpoint endpoints engine enterprise environment for framework from generic host "
+        "hosts in interface latest library libraries modern module modules native network "
+        "of on operating optional or orm os package platform platforms process product "
+        "protocol required runtime server servers service services software stack standard "
+        "support supported system systems technology the to tool version versions web with "
+        "x64 x86 64-bit 32-bit"
+    ).split()
+)
+
+# Ordinary prose/security vocabulary never treated as an unattested product/framework name.
+_ORDINARY_PROSE_WORDS: frozenset[str] = _GENERIC_LIST_TOKENS | frozenset(
+    (
+        "access account accounting accounts action actions active activity admin "
+        "administrative adversary advisory agent alert algorithm analysis analyst attack "
+        "attacker attackers attested audit auth authenticated authentication authorization "
+        "automated available backdoor backend beacon beaconing behavior behavioral binary "
+        "browser built bypass callback callbacks campaign campaigns capabilities capability "
+        "captured certificate channel cipher code command commands communication "
+        "communications compromise compromised configuration connection connections control "
+        "controls credential credentials custom cybersecurity defender defenders defensive "
+        "deployment description detail details detect detection device devices direct domain "
+        "domains dual-use encryption encrypted event events evidence example execution "
+        "exploit exploitation exposed exposes external file files filesystem forensic "
+        "forwarded forwarding frontend general guidance header headers host-based hosting "
+        "http https identity impact incident indicator indicators information infrastructure "
+        "injection internal intrusion invoice invoices it json key keys known lateral "
+        "legitimate loader local log logging logs malicious malware management mechanism "
+        "mechanisms memory method methods mitigation mitigations monitoring movement "
+        "multi-stage network-based none normal obfuscation observed operation operational "
+        "operations ordinary outbound overview packet packets parameter parameters parses "
+        "password passwords patch path paths payload payloads persistence persistent "
+        "placeholder policy port ports post-exploitation practice preventive primary "
+        "privilege privileges proxy public purpose query queries ransomware rat record "
+        "records recovery registry remote repeated report reporting reports request requests "
+        "research response responses reuse reverse reverse-proxy review risk role rule rules "
+        "safe script scripts search secret secrets sector sectors security session sessions "
+        "shell signature signatures snapshot snapshots source sources specific stage staging "
+        "state status storage strict stripping target targets tbd tcp technical technique "
+        "techniques telemetry that their these this threat threats tls token tokens traffic "
+        "transport trojan udp unauthorized unknown untrusted update updates url urls usage "
+        "user users validation value values variant variants vendor verified verify "
+        "vulnerability vulnerabilities workaround workflow workspace xml"
+    ).split()
+)
+
+# Unambiguous technology/runtime/framework/DB/OS/cloud tokens checked case-insensitively
+# by exact positive match only (never family-grouped).
+_EXACT_TECH_TOKENS: frozenset[str] = frozenset(
+    (
+        "python java javascript typescript golang php perl kotlin scala elixir erlang "
+        "haskell clojure nodejs deno bun jvm django flask fastapi tornado aiohttp springboot "
+        "rails laravel symfony nestjs nextjs nuxtjs angular vue svelte quarkus micronaut "
+        "struts hibernate actix aspnet blazor postgres postgresql mysql mariadb sqlite mssql "
+        "mongodb redis memcached cassandra clickhouse elasticsearch opensearch dynamodb "
+        "snowflake bigquery cockroachdb neo4j kafka rabbitmq nginx apache tomcat jetty iis "
+        "caddy haproxy envoy gunicorn uvicorn kubernetes docker podman linux ubuntu debian "
+        "centos rhel fedora alpine windows macos freebsd openbsd android ios aws azure gcp "
+        "cloudflare heroku vercel railway"
+    ).split()
+)
+# Homograph-sensitive tech names checked case-insensitively only inside stack predicates.
+_PREDICATE_TECH_TOKENS: frozenset[str] = _EXACT_TECH_TOKENS | frozenset(
+    "rust ruby swift react spring express oracle".split()
+)
+
+_CAPITALIZED_OR_TECH_TOKEN_RE = re.compile(
+    r"(?<!\w)(?:\.NET|C#|C\+\+|[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+|"
+    r"[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z][A-Za-z0-9+#_-]{1,})(?!\w)"
+)
+_CVE_OR_MITRE_RE = re.compile(r"^(?:cve-\d{4}-\d+|t\d{4}(?:\.\d{3})?)$", re.IGNORECASE)
+_PURE_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+@dataclass(frozen=True, slots=True)
+class AffirmativeEvidenceIndex:
+    """Positive token index built exclusively from raw captured operational snapshots."""
+
+    has_snapshots: bool
+    tokens: frozenset[str]
+    has_windows_binary: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ContentGroundingReport:
+    """Audit summary of unattested technical or product claims removed."""
+
+    removed_technical_claims: tuple[str, ...]
+
+
+def _expand_tokens(text: str) -> set[str]:
+    found: set[str] = set()
+    for match in _TOKEN_RE.findall(text.casefold()):
+        cleaned = match.strip("._-")
+        if not cleaned:
+            continue
+        found.add(cleaned)
+        if "-" in cleaned or "/" in cleaned:
+            for part in re.split(r"[-/]+", cleaned):
+                if part:
+                    found.add(part)
+    # Preserve explicit symbols like .net, c#, c++
+    lowered = text.casefold()
+    for symbol in (".net", "c#", "c++"):
+        if symbol in lowered:
+            found.add(symbol)
+    return found
+
+
+def build_affirmative_evidence_index(
+    operational_sources: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    evidence_text: str | None = None,
+) -> AffirmativeEvidenceIndex:
+    """Index tokens that appear affirmatively in raw captured operational snapshot text only.
+
+    Never reads generated metadata (coreMetadata, knownAliases, keyFindings, titles, or URLs)
+    so generated fields can never self-attest. Clauses carrying negation markers do not
+    positively attest the negated product or technology terms.
+    """
+
+    raw_texts: list[str] = []
+    if operational_sources:
+        for source in operational_sources:
+            purpose = source.get("evidencePurpose")
+            if purpose is not None and purpose != "operational":
+                continue
+            snapshot = source.get("contentSnapshot")
+            if not isinstance(snapshot, Mapping):
+                continue
+            if snapshot.get("status") != "captured":
+                continue
+            text = snapshot.get("text")
+            if isinstance(text, str) and text.strip():
+                raw_texts.append(text)
+    if isinstance(evidence_text, str) and evidence_text.strip():
+        raw_texts.append(evidence_text)
+
+    if not raw_texts:
+        return AffirmativeEvidenceIndex(
+            has_snapshots=False, tokens=frozenset(), has_windows_binary=False
+        )
+
+    affirmative_tokens: set[str] = set()
+    has_windows_binary = False
+    for text in raw_texts:
+        for clause in _CLAUSE_SPLIT_RE.split(text):
+            clause = clause.strip()
+            if not clause:
+                continue
+            # Split contrast clauses ("uses SQLite, not PostgreSQL"): only the leading
+            # segment before an explicit contrast negation can affirmatively attest terms.
+            parts = _CONTRAST_NEGATION_SPLIT_RE.split(clause)
+            lead = parts[0].strip()
+            if not lead or _NEGATION_MARKER_RE.search(lead):
+                continue
+            affirmative_tokens.update(_expand_tokens(lead))
+            if _WINDOWS_EXECUTABLE_RE.search(lead):
+                has_windows_binary = True
+
+    return AffirmativeEvidenceIndex(
+        has_snapshots=True,
+        tokens=frozenset(affirmative_tokens),
+        has_windows_binary=has_windows_binary,
+    )
+
+
+def _is_token_attested(token: str, index: AffirmativeEvidenceIndex) -> bool:
+    if not index.has_snapshots:
+        return False
+    lowered = token.casefold().strip("._-")
+    if not lowered:
+        return True
+    if lowered in index.tokens:
+        return True
+    if lowered == "windows" and index.has_windows_binary:
+        return True
+    return False
+
+
+def _nontrivial_list_tokens(item: str) -> list[str]:
+    tokens: list[str] = []
+    lowered = item.casefold()
+    for symbol in (".net", "c#", "c++"):
+        if symbol in lowered:
+            tokens.append(symbol)
+    for raw in _TOKEN_RE.findall(lowered):
+        cleaned = raw.strip("._-")
+        if not cleaned or _PURE_NUMBER_RE.fullmatch(cleaned):
+            continue
+        if cleaned in _GENERIC_LIST_TOKENS:
+            continue
+        tokens.append(cleaned)
+    return tokens
+
+
+def _is_list_item_attested(item: str, index: AffirmativeEvidenceIndex) -> bool:
+    if not index.has_snapshots:
+        return False
+    required = _nontrivial_list_tokens(item)
+    if not required:
+        # Purely generic tokens must still have at least one token attested in snapshot.
+        fallback = [t for t in _expand_tokens(item) if len(t) >= 3]
+        return bool(fallback) and all(_is_token_attested(t, index) for t in fallback)
+    return all(_is_token_attested(tok, index) for tok in required)
+
+
+def _extract_prose_tech_candidates(sentence: str, *, target_tokens: frozenset[str]) -> list[str]:
+    """Extract concrete product/technology/OS tokens asserted in a prose sentence."""
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_token: str) -> None:
+        cleaned = raw_token.strip(".,;:!?()[]\"'")
+        lowered = cleaned.casefold()
+        if (
+            not lowered
+            or len(lowered) < 2
+            or lowered in seen
+            or lowered in _ORDINARY_PROSE_WORDS
+            or lowered in target_tokens
+            or _PURE_NUMBER_RE.fullmatch(lowered)
+            or _CVE_OR_MITRE_RE.fullmatch(lowered)
+        ):
+            return
+        seen.add(lowered)
+        candidates.append(cleaned)
+
+    stripped = sentence.strip()
+
+    # 1. Subject-position stack assertions ("Django powers...", "Python is used for the backend.")
+    subject_match = _SUBJECT_STACK_PREDICATE_RE.match(stripped)
+    if subject_match:
+        for token in _TOKEN_RE.findall(subject_match.group(1)):
+            _add(token)
+
+    # 2. Strong stack predicates ("built with X", "written in Y", "powered by Z") — case-insensitive
+    for match in _STRONG_STACK_PREDICATE_RE.finditer(stripped):
+        phrase = match.group(1)
+        for token in _TOKEN_RE.findall(phrase):
+            _add(token)
+
+    # 3. General predicates ("uses X", "requires Y") — capitalized/tech tokens + known tech names
+    for match in _GENERAL_STACK_PREDICATE_RE.finditer(stripped):
+        phrase = match.group(1)
+        for token in _CAPITALIZED_OR_TECH_TOKEN_RE.findall(phrase):
+            _add(token)
+        for token in _TOKEN_RE.findall(phrase):
+            if token.casefold() in _PREDICATE_TECH_TOKENS:
+                _add(token)
+
+    # 4. Mid-sentence capitalized product/technology names or explicit tech identifiers (.NET, Node.js, C++)
+    for match in _CAPITALIZED_OR_TECH_TOKEN_RE.finditer(stripped):
+        token = match.group(0)
+        is_special_tech = (
+            "." in token or "#" in token or "+" in token or any(ch.isupper() for ch in token[1:])
+        )
+        # Skip ordinary capitalized first word of a sentence unless it is an explicit tech identifier.
+        if match.start() == 0 and not is_special_tech:
+            continue
+        _add(token)
+
+    # 5. Unambiguous exact tech-stack tokens anywhere (including sentence start or lowercase)
+    for token in _TOKEN_RE.findall(stripped):
+        if token.casefold() in _EXACT_TECH_TOKENS:
+            _add(token)
+
+    return candidates
+
+
+def _target_name_tokens(profile: Mapping[str, Any]) -> frozenset[str]:
+    core = profile.get("coreMetadata")
+    name = core.get("name") if isinstance(core, Mapping) else None
+    if not isinstance(name, str) or not name.strip():
+        return frozenset()
+    return frozenset(_expand_tokens(name))
+
+
+def _unattested_prose_claims(
+    text: str,
+    index: AffirmativeEvidenceIndex,
+    *,
+    target_tokens: frozenset[str],
+) -> tuple[str, list[str]]:
+    sentences = [seg.strip() for seg in _SENTENCE_SPLIT_RE.split(text.strip()) if seg.strip()]
+    kept: list[str] = []
+    removed: list[str] = []
+    for sentence in sentences:
+        candidates = _extract_prose_tech_candidates(sentence, target_tokens=target_tokens)
+        unattested = [tok for tok in candidates if not _is_token_attested(tok, index)]
+        if unattested:
+            removed.extend(unattested)
+        else:
+            kept.append(sentence)
+    return " ".join(kept).strip(), removed
+
+
+def find_unattested_section_claims(
+    section_name: str,
+    section_content: Mapping[str, Any],
+    *,
+    index: AffirmativeEvidenceIndex,
+    target_tokens: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Return unattested product/technology claims in technicalDetails or toolOverview."""
+
+    findings: list[str] = []
+    if section_name == "technicalDetails":
+        for list_field in ("operatingSystems", "dependencies"):
+            items = section_content.get(list_field)
+            if isinstance(items, list):
+                for item in items:
+                    text = str(item).strip()
+                    if text and not _is_list_item_attested(text, index):
+                        findings.append(f"technicalDetails.{list_field}: {text}")
+        for prose_list in ("persistence", "capabilities"):
+            items = section_content.get(prose_list)
+            if isinstance(items, list):
+                for item in items:
+                    text = str(item).strip()
+                    if not text:
+                        continue
+                    _, unattested = _unattested_prose_claims(
+                        text, index, target_tokens=target_tokens
+                    )
+                    if unattested:
+                        findings.append(f"technicalDetails.{prose_list}: {text}")
+        for prose_field in ("architecture", "encryption", "obfuscation"):
+            value = section_content.get(prose_field)
+            if isinstance(value, str) and value.strip():
+                _, unattested = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+                if unattested:
+                    findings.append(
+                        f"technicalDetails.{prose_field}: {', '.join(dict.fromkeys(unattested))}"
+                    )
+    elif section_name == "toolOverview":
+        for prose_field in ("description", "primaryPurpose"):
+            value = section_content.get(prose_field)
+            if isinstance(value, str) and value.strip():
+                _, unattested = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+                if unattested:
+                    findings.append(
+                        f"toolOverview.{prose_field}: {', '.join(dict.fromkeys(unattested))}"
+                    )
+    return findings
+
+
+def rewrite_introduces_unattested_claims(
+    section_name: str,
+    original_content: Mapping[str, Any],
+    rewritten_content: Mapping[str, Any],
+    *,
+    evidence_text: str | None = None,
+    target_tokens: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Detect unattested product/technology claims in a post-evaluation section rewrite.
+
+    When attested evidence text is present, every claim in the rewrite must be positively
+    attested. When no evidence text is available, any *newly introduced* technical claim
+    not present in the original section fails closed.
+    """
+
+    if section_name not in {"technicalDetails", "toolOverview"}:
+        return []
+    index = build_affirmative_evidence_index(evidence_text=evidence_text)
+    if index.has_snapshots:
+        return find_unattested_section_claims(
+            section_name, rewritten_content, index=index, target_tokens=target_tokens
+        )
+    # Without snapshot text, build a baseline index from the already-persisted section so
+    # an evaluator rewrite cannot smuggle in brand-new unverified stack claims.
+    baseline_text = " ".join(
+        str(val) for val in original_content.values() if isinstance(val, (str, list))
+    )
+    baseline_index = build_affirmative_evidence_index(evidence_text=baseline_text)
+    return find_unattested_section_claims(
+        section_name, rewritten_content, index=baseline_index, target_tokens=target_tokens
+    )
+
+
+def enforce_grounded_report_content(
+    profile: dict[str, Any],
+    operational_sources: Sequence[Mapping[str, Any]],
+) -> ContentGroundingReport:
+    """Enforce positive snapshot-backed grounding on technicalDetails and toolOverview.
+
+    Never self-attests from coreMetadata, aliases, URLs, or keyFindings. Fails closed when
+    no captured operational snapshots exist. Never rewrites or masks placeholder boilerplate
+    so evaluator placeholder checks remain active.
+    """
+
+    index = build_affirmative_evidence_index(operational_sources)
+    target_tokens = _target_name_tokens(profile)
+    removed_claims: list[str] = []
+
+    technical = profile.get("technicalDetails")
+    if isinstance(technical, dict):
+        for list_field in ("operatingSystems", "dependencies"):
+            items = technical.get(list_field)
+            if not isinstance(items, list):
+                continue
+            kept_items: list[str] = []
+            for item in items:
+                text = str(item).strip()
+                if not text:
+                    continue
+                if _is_list_item_attested(text, index):
+                    kept_items.append(text)
+                else:
+                    removed_claims.append(f"technicalDetails.{list_field}: {text}")
+            technical[list_field] = kept_items
+
+        for prose_list in ("persistence", "capabilities"):
+            items = technical.get(prose_list)
+            if not isinstance(items, list):
+                continue
+            kept_items = []
+            for item in items:
+                text = str(item).strip()
+                if not text:
+                    continue
+                _, unattested = _unattested_prose_claims(text, index, target_tokens=target_tokens)
+                if unattested:
+                    removed_claims.append(f"technicalDetails.{prose_list}: {text}")
+                else:
+                    kept_items.append(text)
+            technical[prose_list] = kept_items
+
+        for prose_field, fallback_copy in (
+            (
+                "architecture",
+                "This report did not verify technical architecture details from captured sources.",
+            ),
+            (
+                "encryption",
+                "This report did not verify encryption mechanisms from captured sources.",
+            ),
+            (
+                "obfuscation",
+                "This report did not verify obfuscation mechanisms from captured sources.",
+            ),
+        ):
+            value = technical.get(prose_field)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            cleaned, removed = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+            if removed:
+                removed_claims.append(
+                    f"technicalDetails.{prose_field}: {', '.join(dict.fromkeys(removed))}"
+                )
+                technical[prose_field] = cleaned if cleaned else fallback_copy
+
+    overview = profile.get("toolOverview")
+    if isinstance(overview, dict):
+        for prose_field, fallback_copy in (
+            (
+                "description",
+                "This report did not verify product overview details from captured sources.",
+            ),
+            (
+                "primaryPurpose",
+                "This report did not verify primary purpose details from captured sources.",
+            ),
+        ):
+            value = overview.get(prose_field)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            cleaned, removed = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+            if removed:
+                removed_claims.append(
+                    f"toolOverview.{prose_field}: {', '.join(dict.fromkeys(removed))}"
+                )
+                overview[prose_field] = cleaned if cleaned else fallback_copy
+
+    return ContentGroundingReport(removed_technical_claims=tuple(removed_claims))
+
+
+def _non_empty_list(mapping: Mapping[str, Any] | None, key: str) -> bool:
+    if not isinstance(mapping, Mapping):
+        return False
+    items = mapping.get(key)
+    return isinstance(items, list) and any(str(item).strip() for item in items)
+
+
+def summarize_evidence_gaps(threat_data: Mapping[str, Any] | None) -> list[str]:
+    """Return factual disclosures of what this report could not verify from captured sources."""
+
+    if not isinstance(threat_data, Mapping):
+        return []
+
+    gaps: list[str] = []
+
+    detection = threat_data.get("detectionAndMitigation")
+    if isinstance(detection, Mapping):
+        iocs = detection.get("iocs")
+        has_atomic_iocs = isinstance(iocs, Mapping) and any(
+            _non_empty_list(iocs, field)
+            for field in ("hashes", "domains", "ips", "urls", "filenames")
+        )
+        if not has_atomic_iocs:
+            gaps.append(
+                "This report did not verify atomic indicators of compromise (hashes, domains, IPs, URLs, or filenames) from captured sources."
+            )
+        if not _non_empty_list(detection, "behavioralIndicators"):
+            gaps.append("This report did not verify behavioral indicators from captured sources.")
+
+    mitigation = threat_data.get("mitigationAndResponse")
+    if isinstance(mitigation, Mapping):
+        if not _non_empty_list(mitigation, "detectionMethods"):
+            gaps.append("This report did not verify detection methods from captured sources.")
+        if not _non_empty_list(mitigation, "preventiveMeasures"):
+            gaps.append("This report did not verify preventive measures from captured sources.")
+        if not _non_empty_list(mitigation, "responseActions"):
+            gaps.append(
+                "This report did not verify incident response actions from captured sources."
+            )
+
+    technical = threat_data.get("technicalDetails")
+    if isinstance(technical, Mapping):
+        missing_env = [
+            label
+            for field, label in (
+                ("operatingSystems", "supported operating systems"),
+                ("dependencies", "software dependencies"),
+            )
+            if not _non_empty_list(technical, field)
+        ]
+        if missing_env:
+            gaps.append(
+                f"This report did not verify {' or '.join(missing_env)} from captured sources."
+            )
+        obfuscation = str(technical.get("obfuscation") or "").strip().lower()
+        if (
+            not obfuscation
+            or "did not verify obfuscation" in obfuscation
+            or "not documented" in obfuscation
+            or obfuscation == "unknown"
+        ):
+            gaps.append("This report did not verify obfuscation mechanisms from captured sources.")
+
+    return gaps
+
+
+def format_report_content_preview(
+    threat_data: Mapping[str, Any] | None,
+    *,
+    max_length: int = 240,
+) -> str | None:
+    """Build a bounded reader summary that reflects high-impact unverified evidence gaps."""
+
+    if not isinstance(threat_data, Mapping):
+        return None
+    overview = threat_data.get("toolOverview")
+    raw_desc = overview.get("description") if isinstance(overview, Mapping) else None
+    base = " ".join(str(raw_desc or "").split()).strip()
+
+    short_gaps: list[str] = []
+    detection = threat_data.get("detectionAndMitigation")
+    if isinstance(detection, Mapping):
+        iocs = detection.get("iocs")
+        has_atomic_iocs = isinstance(iocs, Mapping) and any(
+            _non_empty_list(iocs, field)
+            for field in ("hashes", "domains", "ips", "urls", "filenames")
+        )
+        if not has_atomic_iocs:
+            short_gaps.append("no verified atomic IOCs")
+    mitigation = threat_data.get("mitigationAndResponse")
+    if isinstance(mitigation, Mapping) and not _non_empty_list(mitigation, "detectionMethods"):
+        short_gaps.append("no verified detection methods")
+
+    gap_suffix = f" Evidence gaps: {'; '.join(short_gaps)}." if short_gaps else ""
+    if not base and not gap_suffix:
+        return None
+    if not base:
+        combined = gap_suffix.strip()
+    elif not gap_suffix:
+        combined = base
+    elif len(base) + len(gap_suffix) <= max_length:
+        combined = f"{base}{gap_suffix}"
+    else:
+        budget = max_length - len(gap_suffix) - 3
+        if budget >= 24:
+            combined = f"{base[:budget].rstrip()}...{gap_suffix}"
+        else:
+            combined = base
+
+    if len(combined) > max_length:
+        return f"{combined[: max_length - 3].rstrip()}..."
+    return combined
