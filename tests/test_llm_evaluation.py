@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from src.core.markdown_generator import generate_markdown, render_quality_assessment
 from src.core.parallel_section_validator import ParallelSectionValidator, SectionEnhancement
 from src.core.report_evaluator import SavedReportEvaluation, evaluate_saved_report
-from src.core.section_validator import SectionValidator
+from src.core.section_validator import SectionValidator, should_accept_section_enhancement
 from src.core.threat_profile_schema import CommandAndControl, ForensicArtifacts
 from src.core.validation_criteria import (
     CONSISTENCY_PROMPT,
@@ -64,6 +64,26 @@ def section_judge_payload(
             improvement_suggestions if improvement_suggestions is not None else []
         ),
     }
+
+
+def evaluated_section(section_name: str, *failed_ids: str) -> dict:
+    """Build a comparable result with actual deterministic and judge identities."""
+
+    criteria = SECTION_CRITERIA[section_name]
+    content = {key: "Example" for key in criteria.required_fields}
+    steps = SectionValidator(None)._run_deterministic_step_checks(section_name, content, criteria)
+    for check in steps:
+        if check["check_id"] in failed_ids:
+            check.update(passed=False, finding="Incomplete section.")
+    payload = section_judge_payload(section_name, failed_ids={key: None for key in failed_ids})
+    result = parse_section_evaluation_response(
+        SimpleNamespace(parsed=payload),
+        criteria=criteria,
+        section_name=section_name,
+        deterministic_checks=steps,
+    )
+    assert {c["check_id"] for c in result["checks"] if not c["passed"]} == set(failed_ids)
+    return result
 
 
 def v2_section_validation(
@@ -508,6 +528,154 @@ def test_parse_consistency_response_handles_passing_binary_checks():
     }
 
 
+@pytest.mark.parametrize("validator_type", [SectionValidator, ParallelSectionValidator])
+@pytest.mark.parametrize(
+    "payload", [None, {}, {**consistency_payload().model_dump(), "timeline_consistent": "true"}]
+)
+def test_incomplete_consistency_cannot_pass_a_clean_section(validator_type, payload):
+    class Messages:
+        def create(self, **kwargs):
+            if kwargs["response_format"] is ConsistencyEvaluation:
+                return SimpleNamespace(parsed=payload)
+            return SimpleNamespace(parsed=section_judge_payload("technicalDetails"))
+
+    result = validator_type(SimpleNamespace(messages=Messages())).validate_complete_profile(
+        {"technicalDetails": populated_technical_details()}
+    )
+    assert result["section_validations"]["technicalDetails"]["verdict"] == "pass"
+    assert result["verdict"] == "unavailable"
+    assert result["needs_improvement"] is True
+    assert result["checks_passed"] is result["checks_total"] is None
+    assert result["summary"].get("checks_total") is None
+    assert "timeline_consistent" not in result["consistency"]
+    assert result["consistency"]["was_evaluated"] is False
+    assert result["blocking_failures"] == 0
+    assert "**Status**: Not evaluated" in render_quality_assessment(result)
+    assert not SavedReportEvaluation({}, result, {}).succeeded
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        [],
+        {"was_evaluated": 1},
+        {"checks_passed": True},
+        {"checks_total": 3},
+        {"passed": 1},
+        {"technical_claims_consistent": False},
+    ],
+)
+def test_missing_or_inconsistent_final_summary_preserves_known_blockers(invalid):
+    valid = parse_consistency_evaluation_response(SimpleNamespace(parsed=consistency_payload()))
+    results = {
+        "section_validations": {
+            "technicalDetails": v2_section_validation(
+                "technicalDetails", verdict="fail", blocking_failures=1, checks_passed=5
+            )
+        }
+    }
+    if invalid is not None:
+        results["consistency"] = {**valid, **invalid} if isinstance(invalid, dict) else invalid
+    result = SectionValidator(None)._finalize_validation_results(results)
+    assert result["verdict"] == "unavailable"
+    assert result["blocking_failures"] == 1
+    assert result["summary"]["failed_sections"] == 1
+    assert result["critical_issues"]
+    assert not SavedReportEvaluation({}, result, {}).succeeded
+
+
+@pytest.mark.parametrize("validator_type", [SectionValidator, ParallelSectionValidator])
+@pytest.mark.parametrize("outcome", ["swapped", "duplicate", "omitted", "unknown", "improved"])
+def test_profile_rewrite_preserves_each_blocking_criterion(validator_type, outcome, monkeypatch):
+    section = "technicalDetails"
+    initial = section_judge_payload(
+        section, failed_ids={"technical_specificity": None, "environment_precision": None}
+    )
+    candidate = section_judge_payload(
+        section, failed_ids={"factual_grounding": None} if outcome == "swapped" else {}
+    )
+    checks = candidate["checks"]
+    if outcome == "duplicate":
+        checks.append(checks[0])
+    if outcome == "omitted":
+        checks.pop()
+    if outcome == "unknown":
+        checks.append({"check_id": "unlisted", "passed": True})
+    checks.reverse()
+    responses = iter([initial, candidate])
+
+    class Messages:
+        def create(self, **kwargs):
+            if kwargs["response_format"] is ConsistencyEvaluation:
+                return SimpleNamespace(parsed=consistency_payload())
+            return SimpleNamespace(parsed=next(responses))
+
+    validator = validator_type(SimpleNamespace(messages=Messages()))
+    original = populated_technical_details()
+    revised = {**original, "architecture": "Revised architecture."}
+    profile = {section: deepcopy(original)}
+
+    def rewrite(_name, content, _tool):
+        content.update(revised)
+        return content
+
+    monkeypatch.setattr(validator, "_enhance_section_with_web_search", rewrite)
+    result = validator.validate_complete_profile(profile, tool_name="Example")
+    assert len(validator.validation_history) == 2
+    accepted = outcome == "improved"
+    assert profile[section] == (revised if accepted else original)
+    assert result["section_validations"][section] == validator.validation_history[int(accepted)]
+    assert "judge_checks_complete" not in result["section_validations"][section]
+    assert result["validation_attempts"][section] == (2 if accepted else 1)
+    assert result["verdict"] == ("pass" if accepted else "fail")
+    assert result["blocking_failures"] == (0 if accepted else 1)
+    if validator_type is ParallelSectionValidator:
+        assert result["parallel_metrics"]["sections_enhanced"] == int(accepted)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "omission",
+        "duplicate",
+        "source",
+        "severity",
+        "nonbinary",
+        "count",
+        "section",
+        "unavailable",
+        "aggregate",
+    ],
+)
+def test_rewrite_rejects_incomparable_check_evidence(change):
+    initial = evaluated_section(
+        "technicalDetails", "technical_specificity", "environment_precision"
+    )
+    revised = evaluated_section("technicalDetails")
+    checks = revised["checks"]
+    if change == "omission":
+        checks.pop()
+        revised.update(checks_total=5, checks_passed=5)
+    elif change == "duplicate":
+        checks[0] = checks[1]
+    elif change == "source":
+        checks[0]["source"] = "judge"
+    elif change == "severity":
+        checks[0]["severity"] = "advisory"
+    elif change == "nonbinary":
+        checks[0]["passed"] = 1
+    elif change == "count":
+        revised["checks_passed"] = 7
+    elif change == "section":
+        revised["section"] = "other"
+    elif change == "unavailable":
+        revised["verdict"] = "unavailable"
+    else:
+        revised.pop("checks")
+    assert not should_accept_section_enhancement(initial, revised)
+
+
 def test_sequential_validation_recomputes_critical_issues_after_monotonic_enhancement():
     class ImprovingValidator(SectionValidator):
         def __init__(self):
@@ -517,34 +685,10 @@ def test_sequential_validation_recomputes_critical_issues_after_monotonic_enhanc
         def validate_section(self, section_name, content):
             self.validation_count += 1
             if self.validation_count == 1:
-                return v2_section_validation(
-                    section_name,
-                    verdict="fail",
-                    recommendation="RETRY",
-                    checks_passed=4,
-                    checks_total=6,
-                    blocking_failures=2,
-                    advisory_failures=0,
-                    checks=[
-                        {
-                            "check_id": "required_fields_populated",
-                            "label": "Required fields populated",
-                            "severity": "blocking",
-                            "source": "deterministic",
-                            "passed": False,
-                            "finding": "Missing capabilities.",
-                        }
-                    ],
+                return evaluated_section(
+                    section_name, "required_fields_populated", "technical_specificity"
                 )
-            return v2_section_validation(
-                section_name,
-                verdict="pass",
-                recommendation="PASS",
-                checks_passed=6,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=0,
-            )
+            return evaluated_section(section_name)
 
         def _enhance_section_with_web_search(self, section_name, content, tool_name):
             return {**content, "capabilities": ["Example capability"]}
@@ -600,15 +744,7 @@ def test_parallel_enhancement_accepts_monotonic_improvement_without_mutating_pro
             return {**content, "enhanced": True}
 
         def validate_section(self, section_name, content):
-            return v2_section_validation(
-                section_name,
-                verdict="pass",
-                recommendation="PASS",
-                checks_passed=6,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=0,
-            )
+            return evaluated_section(section_name)
 
     validator = ImprovingParallelValidator(client=None, max_concurrent_enhancements=2)
     profile = {
@@ -618,16 +754,12 @@ def test_parallel_enhancement_accepts_monotonic_improvement_without_mutating_pro
     original_profile = deepcopy(profile)
     validation_results = {
         "section_validations": {
-            name: v2_section_validation(
-                name,
-                verdict="needs_enhancement",
-                recommendation="ENHANCE",
-                checks_passed=4,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=2,
-            )
-            for name in profile
+            "threatIntelligence": evaluated_section(
+                "threatIntelligence", "campaign_timeframes", "ttp_linkage"
+            ),
+            "forensicArtifacts": evaluated_section(
+                "forensicArtifacts", "artifact_context", "artifact_breadth"
+            ),
         },
         "validation_attempts": {name: 1 for name in profile},
     }
@@ -647,26 +779,9 @@ def test_parallel_enhancement_rejects_rewrite_introducing_blocking_failure_or_no
 
         def validate_section(self, section_name, content):
             if section_name == "forensicArtifacts":
-                # Passed count increased (3 -> 4), but blocking failures increased (0 -> 1): MUST REJECT
-                return v2_section_validation(
-                    section_name,
-                    verdict="fail",
-                    recommendation="ENHANCE",
-                    checks_passed=4,
-                    checks_total=6,
-                    blocking_failures=1,
-                    advisory_failures=1,
-                )
-            # Same checks_passed (4 -> 4): MUST REJECT
-            return v2_section_validation(
-                section_name,
-                verdict="needs_enhancement",
-                recommendation="ENHANCE",
-                checks_passed=4,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=2,
-            )
+                # Gain a pass but introduce a blocker.
+                return evaluated_section(section_name, "artifact_specificity", "artifact_context")
+            return evaluated_section(section_name, "campaign_timeframes", "ttp_linkage")
 
     validator = BlockingRegressionValidator(client=None)
     profile = {
@@ -675,23 +790,11 @@ def test_parallel_enhancement_rejects_rewrite_introducing_blocking_failure_or_no
     }
     validation_results = {
         "section_validations": {
-            "forensicArtifacts": v2_section_validation(
-                "forensicArtifacts",
-                verdict="needs_enhancement",
-                recommendation="ENHANCE",
-                checks_passed=3,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=3,
+            "forensicArtifacts": evaluated_section(
+                "forensicArtifacts", "artifact_context", "artifact_breadth", "no_placeholder_filler"
             ),
-            "threatIntelligence": v2_section_validation(
-                "threatIntelligence",
-                verdict="needs_enhancement",
-                recommendation="ENHANCE",
-                checks_passed=4,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=2,
+            "threatIntelligence": evaluated_section(
+                "threatIntelligence", "campaign_timeframes", "ttp_linkage"
             ),
         }
     }
@@ -707,15 +810,7 @@ def test_parallel_enhancement_limits_work_to_five_weakest_sections():
             return {**content, "enhanced": True}
 
         def validate_section(self, section_name, content):
-            return v2_section_validation(
-                section_name,
-                verdict="pass",
-                recommendation="PASS",
-                checks_passed=6,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=0,
-            )
+            return evaluated_section(section_name)
 
     validator = ImprovingParallelValidator(client=None)
     profile = {
@@ -728,25 +823,31 @@ def test_parallel_enhancement_limits_work_to_five_weakest_sections():
     }
     # Ordered weakest -> strongest by (blocking_failures desc, advisory_failures desc, pass_ratio asc)
     section_states = {
-        "forensicArtifacts": (3, 1, 2),
-        "threatIntelligence": (2, 2, 2),
-        "detectionAndMitigation": (2, 1, 3),
-        "mitigationAndResponse": (1, 2, 3),
-        "commandAndControl": (1, 1, 4),
-        "technicalDetails": (0, 1, 5),
+        "forensicArtifacts": (
+            "artifact_specificity",
+            "evidence_boundaries",
+            "artifact_context",
+            "artifact_breadth",
+            "no_placeholder_filler",
+        ),
+        "threatIntelligence": (
+            "attribution_discipline",
+            "risk_justification",
+            "campaign_timeframes",
+            "ttp_linkage",
+        ),
+        "detectionAndMitigation": ("ioc_validity", "behavioral_specificity", "indicator_context"),
+        "mitigationAndResponse": (
+            "actionable_mitigations",
+            "prioritization",
+            "procedural_and_technical_balance",
+        ),
+        "commandAndControl": ("protocol_specificity", "beaconing_detail"),
+        "technicalDetails": ("environment_precision",),
     }
     validation_results = {
         "section_validations": {
-            name: v2_section_validation(
-                name,
-                verdict="fail" if blocking > 0 else "needs_enhancement",
-                recommendation="RETRY" if blocking > 0 else "ENHANCE",
-                checks_passed=passed,
-                checks_total=6,
-                blocking_failures=blocking,
-                advisory_failures=advisory,
-            )
-            for name, (blocking, advisory, passed) in section_states.items()
+            name: evaluated_section(name, *failed) for name, failed in section_states.items()
         }
     }
 

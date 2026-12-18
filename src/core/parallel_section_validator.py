@@ -257,7 +257,12 @@ class ParallelSectionValidator(SectionValidator):
 
                 validation = self.validate_section(section_name, enhanced_content)
                 previous_validation = validation_results["section_validations"][section_name]
-                if not should_accept_section_enhancement(previous_validation, validation):
+                if not should_accept_section_enhancement(
+                    previous_validation,
+                    validation,
+                    section_name=section_name,
+                    require_admissibility=bool(self.profile_evidence_admissibility.get("status")),
+                ):
                     return section_name, None
                 validation["enhanced"] = True
                 return section_name, SectionEnhancement(

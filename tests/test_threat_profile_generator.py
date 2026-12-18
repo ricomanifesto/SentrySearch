@@ -24,6 +24,7 @@ from src.core.threat_profile_schema import (
     parse_threat_profile_response,
 )
 from src.core.source_ledger import CLAIM_CLASS_SELECTORS
+from tests.test_llm_evaluation import evaluated_section
 
 
 def generated_embedded_profile(profile: dict) -> dict:
@@ -1145,16 +1146,7 @@ def test_quality_enhancement_never_rewrites_claim_bound_sections(monkeypatch, th
     monkeypatch.setattr(
         validator,
         "validate_section",
-        lambda section_name, _content: {
-            "section": section_name,
-            "was_evaluated": True,
-            "verdict": "pass",
-            "recommendation": "PASS",
-            "checks_passed": 6,
-            "checks_total": 6,
-            "blocking_failures": 0,
-            "advisory_failures": 0,
-        },
+        lambda section_name, _content: evaluated_section(section_name),
     )
     failing_validation = {
         "was_evaluated": True,
@@ -1171,7 +1163,13 @@ def test_quality_enhancement_never_rewrites_claim_bound_sections(monkeypatch, th
             "detectionAndMitigation": {"section": "detectionAndMitigation", **failing_validation},
             "forensicArtifacts": {"section": "forensicArtifacts", **failing_validation},
             "mitigationAndResponse": {"section": "mitigationAndResponse", **failing_validation},
-            "technicalDetails": {"section": "technicalDetails", **failing_validation},
+            "technicalDetails": evaluated_section(
+                "technicalDetails",
+                "technical_specificity",
+                "factual_grounding",
+                "environment_precision",
+                "operational_utility",
+            ),
         }
     }
 

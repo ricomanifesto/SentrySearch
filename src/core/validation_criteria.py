@@ -8,7 +8,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from src.domain.versioning import EVALUATION_SCHEMA_VERSION as EVALUATION_SCHEMA_VERSION
 
@@ -40,7 +40,7 @@ class JudgeCriterionCheck(StrictEvaluationModel):
     """One binary criterion judgment returned by the section evaluator."""
 
     check_id: str = Field(min_length=1, max_length=64)
-    passed: bool
+    passed: StrictBool
     finding: str | None = Field(default=None, max_length=240)
 
     @model_validator(mode="after")
@@ -67,10 +67,10 @@ class SectionValidationResult(StrictEvaluationModel):
 class ConsistencyEvaluation(StrictEvaluationModel):
     """Validated binary consistency output returned across profile sections."""
 
-    timeline_consistent: bool
-    technical_claims_consistent: bool
-    terminology_consistent: bool
-    evidence_boundaries_respected: bool
+    timeline_consistent: StrictBool
+    technical_claims_consistent: StrictBool
+    terminology_consistent: StrictBool
+    evidence_boundaries_respected: StrictBool
     inconsistencies: list[EvaluationNote] = Field(default_factory=list, max_length=5)
     recommendations: list[EvaluationNote] = Field(default_factory=list, max_length=3)
 
@@ -603,11 +603,101 @@ def parse_section_evaluation_response(
         "blocking_failures": blocking_failures,
         "advisory_failures": advisory_failures,
         "checks": combined_checks,
+        # Keep omission findings, but never compare a repaired or ambiguous rubric.
+        "judge_checks_complete": (
+            len(evaluation.checks) == len(criteria.criteria)
+            and returned_by_id.keys() == {spec.check_id for spec in criteria.criteria}
+        ),
         "strengths": list(evaluation.strengths),
         "weaknesses": list(evaluation.weaknesses),
         "missing_elements": list(evaluation.missing_elements),
         "improvement_suggestions": list(evaluation.improvement_suggestions),
     }
+
+
+def _verified_blockers(
+    evaluation: Mapping[str, Any], section_name: str, expected: Mapping[str, tuple[str, str]]
+) -> set[str] | None:
+    """Validate a full section rubric and return its failed blocking check IDs."""
+
+    checks = evaluation.get("checks")
+    if (
+        evaluation.get("section") != section_name
+        or evaluation.get("was_evaluated") is not True
+        or evaluation.get("is_critical") is not SECTION_CRITERIA[section_name].is_critical
+        or evaluation.get("judge_checks_complete") is not True
+        or not isinstance(checks, list)
+        or len(checks) != len(expected)
+    ):
+        return None
+
+    seen: set[str] = set()
+    blockers: set[str] = set()
+    passed = 0
+    for check in checks:
+        if not isinstance(check, Mapping):
+            return None
+        key = check.get("check_id")
+        if (
+            not isinstance(key, str)
+            or key in seen
+            or expected.get(key) != (check.get("source"), check.get("severity"))
+            or not isinstance(check.get("passed"), bool)
+        ):
+            return None
+        seen.add(key)
+        if check["passed"]:
+            passed += 1
+        elif check["severity"] == "blocking":
+            blockers.add(key)
+
+    metrics = {
+        "checks_total": len(checks),
+        "checks_passed": passed,
+        "blocking_failures": len(blockers),
+        "advisory_failures": len(checks) - passed - len(blockers),
+    }
+    if any(type(evaluation.get(k)) is not int or evaluation[k] != v for k, v in metrics.items()):
+        return None
+    verdict, _ = compute_section_verdict(
+        was_evaluated=True,
+        is_critical=SECTION_CRITERIA[section_name].is_critical,
+        blocking_failures=metrics["blocking_failures"],
+        advisory_failures=metrics["advisory_failures"],
+    )
+    return blockers if evaluation.get("verdict") == verdict else None
+
+
+def should_accept_section_enhancement(
+    initial: Mapping[str, Any],
+    revalidation: Mapping[str, Any],
+    *,
+    section_name: str | None = None,
+    require_admissibility: bool = False,
+) -> bool:
+    """Require a strict gain on the same rubric without any newly failed blocker."""
+
+    if section_name is None:
+        section_name = initial.get("section")
+    if not isinstance(section_name, str) or section_name not in SECTION_CRITERIA:
+        return False
+    criteria = SECTION_CRITERIA[section_name]
+    step_severity = "blocking" if criteria.is_critical else "advisory"
+    expected = {
+        "required_fields_populated": ("deterministic", step_severity),
+        "no_placeholder_filler": ("deterministic", step_severity),
+        **{spec.check_id: ("judge", spec.severity) for spec in criteria.criteria},
+    }
+    if section_name == "webSearchSources" and require_admissibility:
+        expected["evidence_admissibility_gate"] = ("deterministic", "blocking")
+    old_blockers = _verified_blockers(initial, section_name, expected)
+    new_blockers = _verified_blockers(revalidation, section_name, expected)
+    return (
+        old_blockers is not None
+        and new_blockers is not None
+        and new_blockers <= old_blockers
+        and revalidation["checks_passed"] > initial["checks_passed"]
+    )
 
 
 def parse_consistency_evaluation_response(response: Any) -> dict[str, Any]:
@@ -663,3 +753,30 @@ def parse_consistency_evaluation_response(response: Any) -> dict[str, Any]:
         "inconsistencies": inconsistencies,
         "recommendations": recommendations,
     }
+
+
+def is_consistency_evaluation_complete(result: object) -> bool:
+    """Require all four binary decisions and matching aggregate fields."""
+
+    if not isinstance(result, Mapping) or result.get("was_evaluated") is not True:
+        return False
+    flags = (
+        result.get("timeline_consistent"),
+        result.get("technical_claims_consistent"),
+        result.get("terminology_consistent"),
+        result.get("evidence_boundaries_respected"),
+    )
+    if not all(isinstance(flag, bool) for flag in flags):
+        return False
+    for field in ("inconsistencies", "recommendations"):
+        notes = result.get(field, [])
+        if not isinstance(notes, list) or not all(isinstance(note, str) for note in notes):
+            return False
+    return (
+        type(result.get("checks_total")) is int
+        and result.get("checks_total") == len(flags)
+        and type(result.get("checks_passed")) is int
+        and result.get("checks_passed") == flags.count(True)
+        and result.get("passed") is all(flags)
+        and not (all(flags) and result.get("inconsistencies"))
+    )

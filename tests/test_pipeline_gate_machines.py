@@ -60,6 +60,7 @@ from src.core.validation_criteria import (
     SectionValidationResult,
 )
 from src.domain.reports import ClaimAttributionStatus, GenerationProgress
+from tests.test_llm_evaluation import evaluated_section
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -644,14 +645,21 @@ def test_derive_profile_gate_verdict_and_monotonic_enhancement_acceptance():
         is SectionGateVerdict.PASS
     )
 
-    initial = {"was_evaluated": True, "blocking_failures": 1, "checks_passed": 4}
-    better = {"was_evaluated": True, "blocking_failures": 1, "checks_passed": 5}
-    cleaner = {"was_evaluated": True, "blocking_failures": 0, "checks_passed": 5}
-    regressed_blocking = {"was_evaluated": True, "blocking_failures": 2, "checks_passed": 5}
-    stalled = {"was_evaluated": True, "blocking_failures": 0, "checks_passed": 4}
-    unevaluated = {"was_evaluated": False, "blocking_failures": 0, "checks_passed": 6}
-    bool_metric = {"was_evaluated": True, "blocking_failures": False, "checks_passed": 5}
+    initial = evaluated_section(
+        "technicalDetails", "technical_specificity", "environment_precision"
+    )
+    better = evaluated_section("technicalDetails", "technical_specificity")
+    better["checks"].reverse()
+    cleaner = evaluated_section("technicalDetails", "environment_precision")
+    regressed_blocking = evaluated_section("technicalDetails", "factual_grounding")
+    stalled = evaluated_section("technicalDetails", "environment_precision", "operational_utility")
+    unevaluated = {**cleaner, "was_evaluated": False}
+    bool_metric = {**cleaner, "blocking_failures": False}
 
+    assert not should_accept_section_enhancement(
+        {"was_evaluated": True, "blocking_failures": 1, "checks_passed": 4},
+        {"was_evaluated": True, "blocking_failures": 0, "checks_passed": 5},
+    )
     assert should_accept_section_enhancement(initial, better) is True
     assert should_accept_section_enhancement(initial, cleaner) is True
     assert should_accept_section_enhancement(initial, regressed_blocking) is False
@@ -1041,16 +1049,7 @@ def test_parallel_enhancement_copies_only_target_section_not_whole_profile():
             return content
 
         def validate_section(self, section_name, content):
-            return {
-                "section": section_name,
-                "was_evaluated": True,
-                "verdict": "pass",
-                "recommendation": "PASS",
-                "checks_passed": 6,
-                "checks_total": 6,
-                "blocking_failures": 0,
-                "advisory_failures": 0,
-            }
+            return evaluated_section(section_name)
 
     validator = MutatingEnhancer(client=None)
     profile = {
@@ -1060,16 +1059,9 @@ def test_parallel_enhancement_copies_only_target_section_not_whole_profile():
     }
     validation_results = {
         "section_validations": {
-            "technicalDetails": {
-                "section": "technicalDetails",
-                "was_evaluated": True,
-                "verdict": "needs_enhancement",
-                "recommendation": "ENHANCE",
-                "checks_passed": 4,
-                "checks_total": 6,
-                "blocking_failures": 0,
-                "advisory_failures": 2,
-            }
+            "technicalDetails": evaluated_section(
+                "technicalDetails", "environment_precision", "operational_utility"
+            )
         }
     }
 

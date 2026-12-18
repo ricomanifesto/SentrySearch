@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from datetime import datetime, timezone
 from enum import StrEnum
 from threading import Lock
@@ -30,9 +31,11 @@ from src.core.validation_criteria import (
     ConsistencyEvaluation,
     SectionCriteria,
     SectionValidationResult,
+    is_consistency_evaluation_complete,
     parse_consistency_evaluation_response,
     parse_section_evaluation_response,
     select_profile_sections,
+    should_accept_section_enhancement,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,19 +126,30 @@ def derive_section_gate_state(
     return SectionGateVerdict.PASS, SectionRecommendationAction.PASS
 
 
+def _unavailable_consistency() -> dict[str, Any]:
+    # A missing evaluation supplies no evidence of specific contradictions.
+    return {
+        "was_evaluated": False,
+        "checks_passed": 0,
+        "checks_total": 0,
+        "inconsistencies": [],
+        "recommendations": [],
+    }
+
+
 def derive_profile_gate_verdict(
     *,
     evaluated_sections: int,
     total_blocking_failures: int,
     failed_sections: int,
-    consistency_failed: bool,
+    consistency_failed: bool | None,
     total_advisory_failures: int,
     enhance_sections: int,
     unavailable_sections: int,
 ) -> SectionGateVerdict:
     """Derive canonical profile-level gate verdict from aggregated section & consistency counts."""
 
-    if evaluated_sections == 0:
+    if evaluated_sections == 0 or consistency_failed is None:
         return SectionGateVerdict.UNAVAILABLE
     if total_blocking_failures > 0 or failed_sections > 0 or consistency_failed:
         return SectionGateVerdict.FAIL
@@ -151,29 +165,6 @@ def is_section_enhancement_candidate(validation: Mapping[str, Any]) -> bool:
         validation.get("was_evaluated") is True
         and validation.get("verdict") in ENHANCEABLE_SECTION_VERDICTS
     )
-
-
-def should_accept_section_enhancement(
-    initial: Mapping[str, Any], revalidation: Mapping[str, Any]
-) -> bool:
-    """Accept an enhanced section iff blocking failures do not rise and passed checks increase."""
-
-    if initial.get("was_evaluated") is not True or revalidation.get("was_evaluated") is not True:
-        return False
-    old_blocking = initial.get("blocking_failures")
-    new_blocking = revalidation.get("blocking_failures")
-    old_passed = initial.get("checks_passed")
-    new_passed = revalidation.get("checks_passed")
-    if any(
-        isinstance(metric, bool) or not isinstance(metric, int)
-        for metric in (old_blocking, new_blocking, old_passed, new_passed)
-    ):
-        return False
-    assert isinstance(old_blocking, int)
-    assert isinstance(new_blocking, int)
-    assert isinstance(old_passed, int)
-    assert isinstance(new_passed, int)
-    return new_blocking <= old_blocking and new_passed > old_passed
 
 
 def apply_recommendation_integrity_gate(assessment: dict[str, Any]) -> dict[str, Any]:
@@ -292,7 +283,7 @@ def _find_placeholder_locations(value: Any, prefix: str = "") -> list[str]:
 
 
 def is_monotonic_improvement(previous: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
-    """Accept an enhanced section iff blocking failures do not rise and passed checks increase."""
+    """Use the shared rubric comparison for enhanced sections."""
 
     return should_accept_section_enhancement(previous, candidate)
 
@@ -798,7 +789,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
                                 time.sleep(2)
 
                             enhanced_content = self._enhance_section_with_web_search(
-                                section_name, profile[section_name], tool_name
+                                section_name, deepcopy(profile[section_name]), tool_name
                             )
 
                             if enhanced_content and enhanced_content != profile[section_name]:
@@ -807,7 +798,12 @@ class SectionValidator(RetryingModelRequests, SectionSources):
                                     section_name, enhanced_content
                                 )
                                 if should_accept_section_enhancement(
-                                    old_validation, new_validation
+                                    old_validation,
+                                    new_validation,
+                                    section_name=section_name,
+                                    require_admissibility=bool(
+                                        self.profile_evidence_admissibility.get("status")
+                                    ),
                                 ):
                                     profile[section_name] = enhanced_content
                                     new_validation["enhanced"] = True
@@ -842,6 +838,9 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         section_validations: dict[str, dict[str, Any]] = results["section_validations"]
         consistency: dict[str, Any] = results.get("consistency") or {}
 
+        # The coverage marker is only needed while comparing rewrite attempts.
+        for validation in section_validations.values():
+            validation.pop("judge_checks_complete", None)
         total_sections = len(section_validations)
         evaluated_sections = sum(
             1 for v in section_validations.values() if v.get("was_evaluated") is True
@@ -878,14 +877,11 @@ class SectionValidator(RetryingModelRequests, SectionSources):
             if v.get("was_evaluated") is True
         )
 
-        consistency_evaluated = consistency.get("was_evaluated") is True
-        consistency_checks_passed = (
-            int(consistency.get("checks_passed", 0)) if consistency_evaluated else 0
-        )
-        consistency_checks_total = (
-            int(consistency.get("checks_total", 0)) if consistency_evaluated else 0
-        )
-        consistency_failed = consistency_evaluated and not bool(consistency.get("passed"))
+        if not is_consistency_evaluation_complete(consistency):
+            consistency = results["consistency"] = _unavailable_consistency()
+        consistency_checks_passed = consistency["checks_passed"]
+        consistency_checks_total = consistency["checks_total"]
+        consistency_failed = not consistency["passed"] if consistency["was_evaluated"] else None
         consistency_blocking_failures = (
             max(consistency_checks_total - consistency_checks_passed, 1)
             if consistency_failed
@@ -963,8 +959,11 @@ class SectionValidator(RetryingModelRequests, SectionSources):
             "enhance_sections": enhance_sections,
             "failed_sections": failed_sections,
             "unavailable_sections": unavailable_sections,
-            "checks_passed": total_checks_passed,
-            "checks_total": total_checks_total,
+            **(
+                {"checks_passed": total_checks_passed, "checks_total": total_checks_total}
+                if verdict is not SectionGateVerdict.UNAVAILABLE
+                else {}
+            ),
             "blocking_failures": total_blocking_failures,
             "advisory_failures": total_advisory_failures,
         }
@@ -997,18 +996,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         except Exception as e:
             logger.warning("Consistency check failed: %s", e)
 
-        return {
-            "was_evaluated": False,
-            "passed": False,
-            "checks_passed": 0,
-            "checks_total": 0,
-            "timeline_consistent": False,
-            "technical_claims_consistent": False,
-            "terminology_consistent": False,
-            "evidence_boundaries_respected": False,
-            "inconsistencies": [],
-            "recommendations": [],
-        }
+        return _unavailable_consistency()
 
     def _generate_recommendations(self, results: dict) -> List[str]:
         """Generate actionable recommendations from blocking failures and suggestions."""
