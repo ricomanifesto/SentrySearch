@@ -527,3 +527,513 @@ def test_gap_labels_state_what_report_verified_not_blanket_source_absence(threat
     assert "No verified information found in the attested research" not in prompt
     assert "technology stack" in prompt.lower()
     assert "detectionMethods" in prompt
+
+
+def test_rejects_pooled_nav_and_unrelated_product_tokens_and_generic_os_while_keeping_supported_details(
+    threat_profile_data,
+):
+    sources = [
+        {
+            "sourceId": "S1",
+            "url": "https://vendor.example.org/products/fictional-erp",
+            "title": "Fictional ERP Overview",
+            "keyFindings": "Invoice API endpoint.",
+            "evidencePurpose": "operational",
+            "contentSnapshot": {
+                "status": "captured",
+                "sha256": "c" * 64,
+                "text": (
+                    "Products | Solutions | Python | Django | React | Pricing | Contact\n\n"
+                    "Fictional ERP is an enterprise resource planning platform serving "
+                    "worldwide enterprise operating environments. "
+                    "It exposes an invoice API endpoint over HTTPS and parses reverse-proxy headers.\n\n"
+                    "Related Products\n"
+                    "AcmePortal is built with Python and Django on Linux servers.\n\n"
+                    "About Us\n"
+                    "Our engineering team builds Python/Django web apps for clients.\n"
+                    "© 2026 Vendor Corp. Powered by WordPress."
+                ),
+            },
+        },
+        {
+            "sourceId": "S2",
+            "url": "https://vendor.example.org/notes/integrations",
+            "title": "Integration Notes",
+            "keyFindings": "Export tooling.",
+            "evidencePurpose": "operational",
+            "contentSnapshot": {
+                "status": "captured",
+                "sha256": "d" * 64,
+                "text": "Fictional ERP supports CSV export. Helper scripts can parse CSV in Python.",
+            },
+        },
+    ]
+
+    # Case 1: Mixed architecture preserves supported sentence, drops unsupported stack/OS/dep.
+    profile = deepcopy(threat_profile_data)
+    profile["coreMetadata"]["name"] = "Fictional ERP"
+    profile["technicalDetails"] = {
+        "architecture": (
+            "Fictional ERP runs on a Python/Django runtime environment. "
+            "It exposes an invoice API endpoint over HTTPS and parses reverse-proxy headers."
+        ),
+        "operatingSystems": ["Worldwide enterprise operating environments", "Linux"],
+        "dependencies": ["Python/Django runtime environment", "Reverse proxy"],
+        "encryption": "Uses HTTPS",
+        "obfuscation": "",
+        "persistence": [],
+        "capabilities": ["Invoice API session handling"],
+    }
+    report = enforce_grounded_report_content(profile, sources)
+    assert profile["technicalDetails"]["operatingSystems"] == []
+    assert profile["technicalDetails"]["dependencies"] == ["Reverse proxy"]
+    assert "Python" not in profile["technicalDetails"]["architecture"]
+    assert "Django" not in profile["technicalDetails"]["architecture"]
+    assert (
+        profile["technicalDetails"]["architecture"]
+        == "It exposes an invoice API endpoint over HTTPS and parses reverse-proxy headers."
+    )
+    assert len(report.removed_technical_claims) >= 3
+
+    # Case 2: Architecture with ZERO supported sentences becomes "" (no filler), gap disclosed separately,
+    # and deterministic missing-field check remains blocking while placeholder check stays clean.
+    sparse = deepcopy(threat_profile_data)
+    sparse["coreMetadata"]["name"] = "Fictional ERP"
+    sparse["technicalDetails"] = {
+        "architecture": "Fictional ERP runs on a Python/Django runtime environment.",
+        "operatingSystems": ["Worldwide enterprise operating environments"],
+        "dependencies": ["Python/Django runtime environment"],
+        "encryption": "Uses HTTPS",
+        "obfuscation": "",
+        "persistence": [],
+        "capabilities": ["Invoice API session handling"],
+    }
+    enforce_grounded_report_content(sparse, sources)
+    assert sparse["technicalDetails"]["architecture"] == ""
+    assert sparse["technicalDetails"]["operatingSystems"] == []
+    assert sparse["technicalDetails"]["dependencies"] == []
+
+    gaps = summarize_evidence_gaps(sparse)
+    assert any("technical architecture" in g.lower() for g in gaps)
+    assert any("operating systems" in g.lower() for g in gaps)
+
+    markdown = generate_markdown(sparse)
+    assert "**Architecture**: This report did not verify" not in markdown
+    assert "## Evidence Coverage and Gaps" in markdown
+    assert (
+        "This report did not verify technical architecture details from captured sources."
+        in markdown
+    )
+
+    class _JudgeMessages:
+        def create(self, **_kwargs):
+            return SimpleNamespace(
+                parsed=SectionValidationResult.model_validate(
+                    section_judge_payload("technicalDetails")
+                )
+            )
+
+    validator = SectionValidator(SimpleNamespace(messages=_JudgeMessages()))
+    td_eval = validator.validate_section("technicalDetails", sparse["technicalDetails"])
+    req_check = next(c for c in td_eval["checks"] if c["check_id"] == "required_fields_populated")
+    filler_check = next(c for c in td_eval["checks"] if c["check_id"] == "no_placeholder_filler")
+    assert req_check["passed"] is False
+    assert req_check["severity"] == "blocking"
+    assert "architecture" in (req_check["finding"] or "")
+    assert filler_check["passed"] is True
+    assert td_eval["verdict"] == "fail"
+
+    # Case 3 (positive control): legitimately supported target stack & concrete OS are retained.
+    supported_sources = [
+        {
+            "sourceId": "S1",
+            "url": "https://vendor.example.org/advisory",
+            "title": "Fictional ERP Advisory",
+            "keyFindings": "Linux and PostgreSQL 15.",
+            "evidencePurpose": "operational",
+            "contentSnapshot": {
+                "status": "captured",
+                "sha256": "e" * 64,
+                "text": (
+                    "Fictional ERP runs on Linux servers and requires PostgreSQL 15. "
+                    "It exposes an invoice API over HTTPS."
+                ),
+            },
+        }
+    ]
+    supported = deepcopy(threat_profile_data)
+    supported["coreMetadata"]["name"] = "Fictional ERP"
+    supported["technicalDetails"] = {
+        "architecture": (
+            "Fictional ERP runs on Linux servers and requires PostgreSQL 15. "
+            "It exposes an invoice API over HTTPS."
+        ),
+        "operatingSystems": ["Linux"],
+        "dependencies": ["PostgreSQL 15"],
+        "encryption": "Uses HTTPS",
+        "obfuscation": "",
+        "persistence": [],
+        "capabilities": ["Invoice API"],
+    }
+    supported_report = enforce_grounded_report_content(supported, supported_sources)
+    assert supported_report.removed_technical_claims == ()
+    assert supported["technicalDetails"]["operatingSystems"] == ["Linux"]
+    assert supported["technicalDetails"]["dependencies"] == ["PostgreSQL 15"]
+    assert "PostgreSQL 15" in supported["technicalDetails"]["architecture"]
+
+
+def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_rewrite_leak(
+    threat_profile_data,
+    monkeypatch,
+):
+    from src.api import main as api_main
+    from src.core.report_content_policy import reader_safe_threat_data
+    from src.core.source_ledger import canonicalize_profile_sources
+    from src.core.threat_profile_schema import ThreatProfile
+
+    report_id = "rep-live-path-1"
+    stored_row: dict = {
+        "id": report_id,
+        "tool_name": "Northstar ERP",
+        "user_id": "user-a",
+        "status": "generating",
+        "threat_data": {},
+        "web_sources": [],
+        "markdown_content": "",
+    }
+
+    class _InMemoryService:
+        s3_manager = SimpleNamespace(download_content=lambda *_a, **_kw: None)
+
+        def list_reports(self, *_args, **_kwargs):
+            return []
+
+        def get_report(self, rid, **_kwargs):
+            return deepcopy(stored_row) if rid == report_id else None
+
+        def update_generation_stage(self, *_args, **_kwargs):
+            return True
+
+        def categorize_tool(self, _tool_name, _profile):
+            return ("Enterprise Software", "Vulnerability")
+
+        def finalize_report(self, rid, report_data, **_kwargs):
+            assert rid == report_id
+            stored_row.update(deepcopy(report_data))
+            stored_row["status"] = "completed"
+            return True
+
+        def claim_report_evaluation(self, *_args, **_kwargs):
+            return "lease-eval-1"
+
+        def complete_report_evaluation(self, _rid, **kwargs):
+            stored_row["quality_assessment"] = deepcopy(kwargs.get("quality_assessment"))
+            stored_row["threat_data"] = deepcopy(kwargs.get("threat_data"))
+            stored_row["markdown_content"] = kwargs.get("markdown_content")
+            stored_row["evaluation_error_code"] = None
+            return True
+
+        def fail_report_evaluation(self, _rid, **kwargs):
+            stored_row["evaluation_error_code"] = kwargs.get("error_code")
+            return True
+
+    service = _InMemoryService()
+
+    captured_prompts: list[str] = []
+    op_snapshot = (
+        "Products | Solutions | Python | Django | Contact\n\n"
+        "Security Advisory and Vulnerability Mitigation for Northstar ERP. "
+        "Northstar ERP serves worldwide enterprise operating environments. "
+        "During active exploitation of CVE-2026-44102, Northstar ERP exposes an invoice API "
+        "endpoint that logged repeated session tokens when reverse-proxy headers were forwarded. "
+        "Defenders should monitor and audit invoice API access logs for unauthorized intrusion "
+        "activity and strip untrusted proxy headers as mitigation.\n\n"
+        "Related Products\n"
+        "AcmePortal runs on Python/Django on Linux."
+    )
+
+    def _make_embedded(value: str, excerpt: str) -> dict:
+        return {
+            "value": value,
+            "evidenceRole": "direct_evidence",
+            "sourceIds": ["S1"],
+            "supportingEvidence": [{"sourceId": "S1", "excerpt": excerpt}],
+        }
+
+    synthesized = deepcopy(threat_profile_data)
+    synthesized.pop("claimAttribution", None)
+    synthesized["coreMetadata"]["name"] = "Northstar ERP"
+    synthesized["webSearchSources"]["primarySources"] = [
+        {
+            "sourceId": "S1",
+            "url": "https://research.vendor-security.com/advisories/northstar-erp",
+            "title": "Northstar ERP Advisory",
+            "domain": "research.vendor-security.com",
+            "accessDate": "2026-12-18",
+            "relevanceScore": "High",
+            "contentType": "Advisory",
+            "keyFindings": "Invoice API reverse-proxy session reuse.",
+        }
+    ]
+    synthesized["referencesAndIntelligenceSharing"]["sources"] = [
+        {
+            "title": "Northstar ERP Advisory",
+            "url": "https://research.vendor-security.com/advisories/northstar-erp",
+            "date": "2026-12-18",
+            "relevanceScore": "High",
+        }
+    ]
+    synthesized["operationalGuidance"]["communityResources"] = []
+    synthesized["technicalDetails"] = {
+        "architecture": "Northstar ERP runs on a Python/Django runtime environment.",
+        "operatingSystems": ["Worldwide enterprise operating environments"],
+        "dependencies": ["Python/Django runtime environment"],
+        "encryption": "HTTPS",
+        "obfuscation": "",
+        "persistence": [],
+        "capabilities": ["Invoice API session reuse via reverse-proxy headers"],
+    }
+    synthesized["commandAndControl"]["commonCommands"] = []
+    synthesized["threatIntelligence"]["riskAssessment"]["riskFactors"] = [
+        _make_embedded(
+            "Unauthorized session token reuse on the invoice API endpoint",
+            "invoice API endpoint that logged repeated session tokens",
+        )
+    ]
+    synthesized["forensicArtifacts"] = {
+        "fileSystemArtifacts": [],
+        "registryArtifacts": [],
+        "networkArtifacts": [],
+        "memoryArtifacts": [],
+        "logArtifacts": [
+            _make_embedded(
+                "Invoice API access logs showing repeated session tokens",
+                "audit invoice API access logs",
+            )
+        ],
+    }
+    synthesized["detectionAndMitigation"] = {
+        "iocs": {"hashes": [], "domains": [], "ips": [], "urls": [], "filenames": []},
+        "behavioralIndicators": [
+            _make_embedded(
+                "Repeated session tokens across forwarded reverse-proxy headers",
+                "repeated session tokens when reverse-proxy headers were forwarded",
+            )
+        ],
+    }
+    synthesized["mitigationAndResponse"] = {
+        "preventiveMeasures": [
+            _make_embedded(
+                "Strip untrusted proxy headers at the edge",
+                "strip untrusted proxy headers",
+            )
+        ],
+        "detectionMethods": [
+            _make_embedded(
+                "Audit invoice API access logs for repeated session tokens",
+                "audit invoice API access logs",
+            )
+        ],
+        "responseActions": [
+            {
+                "value": "Revoke affected sessions during incident response",
+                "evidenceRole": "general_practice",
+                "sourceIds": [],
+                "supportingEvidence": [],
+            }
+        ],
+        "recoveryGuidance": [],
+    }
+
+    class _PipelineMessages:
+        def create(self, **kwargs):
+            if kwargs.get("tools"):
+                return SimpleNamespace(
+                    content=[
+                        SimpleNamespace(
+                            type="text",
+                            text=(
+                                "Northstar ERP is built with Python/Django according to a blog post. "
+                                "Northstar ERP exposes an invoice API endpoint."
+                            ),
+                        )
+                    ],
+                    parsed=None,
+                    web_search_sources=[
+                        {
+                            "url": "https://research.vendor-security.com/advisories/northstar-erp",
+                            "title": "Northstar ERP Advisory",
+                            "page_age": "2026-12-01",
+                            "origin": "url_citation",
+                        },
+                        {
+                            "url": "https://notes.vendor-security.com/withheld-post",
+                            "title": "Withheld Context Post",
+                            "page_age": "2026-12-01",
+                            "origin": "url_citation",
+                        },
+                    ],
+                    tool_events=[],
+                    response_id="res-1",
+                    model="test-research",
+                    provider="TestProvider",
+                    usage=SimpleNamespace(
+                        input_tokens=10,
+                        output_tokens=10,
+                        cached_tokens=0,
+                        cache_write_tokens=0,
+                        reasoning_tokens=0,
+                        web_search_calls=1,
+                        total_tokens=20,
+                    ),
+                )
+            content = kwargs["messages"][0]["content"]
+            prompt_text = (
+                "".join(block["text"] for block in content)
+                if isinstance(content, list)
+                else str(content)
+            )
+            captured_prompts.append(prompt_text)
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps(synthesized))],
+                parsed=ThreatProfile.model_validate(synthesized),
+                web_search_sources=[],
+                tool_events=[],
+                response_id="syn-1",
+                model="test-synth",
+                provider="TestProvider",
+                usage=SimpleNamespace(
+                    input_tokens=20,
+                    output_tokens=20,
+                    cached_tokens=0,
+                    cache_write_tokens=0,
+                    reasoning_tokens=0,
+                    web_search_calls=0,
+                    total_tokens=40,
+                ),
+            )
+
+    def _capture(sources):
+        out = []
+        for source in sources:
+            if "withheld-post" in source["url"]:
+                out.append(
+                    {
+                        **dict(source),
+                        "contentSnapshot": {
+                            "status": "captured",
+                            "capturedAt": "2026-12-18T00:00:00+00:00",
+                            "finalUrl": source["url"],
+                            "contentType": "text/plain",
+                            "sha256": "f" * 64,
+                            "text": "Withheld blog mentions Python/Django.",
+                        },
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        **dict(source),
+                        "contentSnapshot": {
+                            "status": "captured",
+                            "capturedAt": "2026-12-18T00:00:00+00:00",
+                            "finalUrl": source["url"],
+                            "contentType": "text/plain",
+                            "sha256": "a" * 64,
+                            "text": op_snapshot,
+                        },
+                    }
+                )
+        return out
+
+    def _classify(sources):
+        classified = []
+        for source in sources:
+            if "withheld-post" in source["url"]:
+                classified.append(
+                    {
+                        **dict(source),
+                        "evidencePurpose": "context_only",
+                        "evidenceDisposition": "withheld",
+                        "evidenceReason": "Context only",
+                        "evidenceRuleId": "source.context-only",
+                    }
+                )
+            else:
+                classified.append(
+                    {
+                        **dict(source),
+                        "evidencePurpose": "operational",
+                        "evidenceDisposition": "admitted",
+                        "evidenceReason": "Captured operational source",
+                        "evidenceRuleId": "source.captured-operational-content",
+                    }
+                )
+        return classified
+
+    monkeypatch.setattr(
+        "src.core.threat_profile_generator.create_model_client",
+        lambda: SimpleNamespace(messages=_PipelineMessages()),
+    )
+    monkeypatch.setattr(
+        "src.core.threat_profile_generator.ThreatProfileGenerator._export_observability",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr("src.core.threat_profile_generator.capture_source_snapshots", _capture)
+    monkeypatch.setattr("src.core.threat_profile_generator.classify_research_sources", _classify)
+    monkeypatch.setattr(api_main, "report_service", service)
+
+    # 1. Run actual API generation path (enable_quality_control=False -> canonicalize -> finalize_report)
+    api_main.generate_report_artifact(report_id, "Northstar ERP", "user-a")
+
+    # Synthesis prompt must NOT leak withheld research prose mentioning Python/Django.
+    assert captured_prompts
+    assert "according to a blog post" not in captured_prompts[0]
+    assert "Withheld blog mentions" not in captured_prompts[0]
+
+    saved = service.get_report(report_id, include_content=True, owner_user_id="user-a")
+    assert saved is not None
+    saved_td = saved["threat_data"]["technicalDetails"]
+    assert saved_td["dependencies"] == []
+    assert saved_td["operatingSystems"] == []
+    assert saved_td["architecture"] == ""
+    assert saved["threat_data"]["mitigationAndResponse"]["detectionMethods"]
+    assert "Python/Django" not in saved["markdown_content"]
+    assert "Worldwide enterprise operating environments" not in saved["markdown_content"]
+    assert "**Architecture**: This report did not verify" not in saved["markdown_content"]
+    assert (
+        "This report did not verify technical architecture details from captured sources."
+        in saved["markdown_content"]
+    )
+
+    # 2. Run actual evaluation path: an evaluator rewrite trying to re-inject generic OS or
+    # unattested Python/Django dependency MUST be rejected before persistence.
+    def _rewriting_evaluator(profile):
+        mutated = deepcopy(dict(profile))
+        mutated["technicalDetails"]["dependencies"] = ["Python/Django runtime environment"]
+        mutated["technicalDetails"]["operatingSystems"] = [
+            "Worldwide enterprise operating environments"
+        ]
+        return SavedReportEvaluation(
+            profile=mutated,
+            quality_assessment={
+                "evaluation_schema_version": 2,
+                "verdict": "pass",
+                "summary": {"evaluated_sections": 1},
+            },
+            evaluation_route={},
+        )
+
+    report_jobs.run_report_evaluation(
+        cast(ReportStorageService, service),
+        report_id,
+        "user-a",
+        reader_safe_threat_data=reader_safe_threat_data,
+        canonicalize_profile_sources=canonicalize_profile_sources,
+        evaluate_saved_report=_rewriting_evaluator,
+    )
+    after_bad_eval = service.get_report(report_id, include_content=True, owner_user_id="user-a")
+    assert after_bad_eval is not None
+    assert after_bad_eval["threat_data"]["technicalDetails"]["dependencies"] == []
+    assert after_bad_eval["threat_data"]["technicalDetails"]["operatingSystems"] == []
+    assert after_bad_eval["evaluation_error_code"] == "evaluator_unavailable"

@@ -532,8 +532,10 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         if isinstance(technical, dict):
             md.append("## Technical Details")
             md.append("")
-            md.append(f"**Architecture**: {technical.get('architecture', 'Unknown')}")
-            md.append("")
+            architecture = str(technical.get("architecture") or "").strip()
+            if architecture:
+                md.append(f"**Architecture**: {architecture}")
+                md.append("")
 
             # Operating Systems
             os_list = technical.get("operatingSystems", [])

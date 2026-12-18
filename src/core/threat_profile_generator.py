@@ -57,7 +57,10 @@ from src.core.evidence_admissibility import (
     quarantine_indicators,
     research_source_observations,
 )
-from src.core.evidence_grounding import enforce_grounded_report_content
+from src.core.evidence_grounding import (
+    enforce_grounded_report_content,
+    filter_unattested_research_text,
+)
 from src.core.profile_tables import flatten, render, write_back
 from src.core.source_ledger import (
     SourceLedgerError,
@@ -1282,18 +1285,29 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             synthesis_sources = _operational_synthesis_sources(research_sources)
             if not synthesis_sources:  # pragma: no cover - guarded by the observation check
                 raise EvidenceUnavailableError("Research produced no captured operational evidence")
-            if contains_virtual_event_promotion(research_text) or any(
-                source.get("evidenceRuleId") == "source.virtual-event-promotion"
-                for source in research_sources
-            ):
-                # The combined model dossier has no trustworthy record boundaries.
-                # Replace it in full with admitted evidence, never strip just a tag.
-                research_text = "\n\n".join(
-                    f"{source['sourceId']}\n{source['contentSnapshot']['text']}"
-                    for source in synthesis_sources
-                )
-            source_catalog = json.dumps(synthesis_sources, indent=2, sort_keys=True)
             withheld_source_count = len(research_sources) - len(synthesis_sources)
+            captured_operational_text = "\n\n".join(
+                f"{source['sourceId']}\n{source['contentSnapshot']['text']}"
+                for source in synthesis_sources
+            )
+            if (
+                withheld_source_count > 0
+                or contains_virtual_event_promotion(research_text)
+                or any(
+                    source.get("evidenceRuleId") == "source.virtual-event-promotion"
+                    for source in research_sources
+                )
+            ):
+                # When any source was withheld or flagged, the combined model dossier has
+                # no trustworthy record boundaries; replace it in full with admitted
+                # captured operational snapshots.
+                research_text = captured_operational_text
+            else:
+                filtered_research = filter_unattested_research_text(
+                    research_text, synthesis_sources, tool_name=tool_name
+                )
+                research_text = filtered_research or captured_operational_text
+            source_catalog = json.dumps(synthesis_sources, indent=2, sort_keys=True)
 
             prompt = (
                 synthesis_prompt(
@@ -1390,7 +1404,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     json_data,
                     emit_validation_progress if progress_callback else None,
                     tool_name,
-                    evidence_text=(f"{research_text}\n\nATTESTED SOURCE CATALOG\n{source_catalog}"),
+                    evidence_text=(
+                        f"{captured_operational_text}\n\nATTESTED SOURCE CATALOG\n{source_catalog}"
+                    ),
                 )
                 validate_quality_recommendations(
                     validation_results,

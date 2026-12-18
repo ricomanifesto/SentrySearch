@@ -6,8 +6,42 @@ from dataclasses import dataclass
 import re
 from typing import Any, Mapping, Sequence
 
-# Sentence and contrast-clause splitters for affirmative vs negated evidence extraction.
+# Paragraph, sentence, and contrast-clause splitters for target-scoped evidence extraction.
+_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*")
+_NAV_BAR_RE = re.compile(r"(?:\||•|·|»)")
+_CHROME_BOILERPLATE_RE = re.compile(
+    r"(?:©|\bcopyright\b|\ball\s+rights\s+reserved\b|\bprivacy\s+policy\b|"
+    r"\bterms\s+of\s+(?:service|use)\b|\bcookie\s+policy\b|\bskip\s+to\s+content\b|"
+    r"\bpowered\s+by\s+wordpress\b|\bsubscribe\s+to\b|\bsign\s+up\b|\blog\s+in\b)",
+    re.IGNORECASE,
+)
+_OTHER_SECTION_HEADING_RE = re.compile(
+    r"^(?:related\s+(?:products?|tools?|articles?|posts?|solutions?)|"
+    r"similar\s+(?:products?|tools?)|alternatives?\s+to\b|compare\s+(?:with|to)\b|"
+    r"about\s+(?:us|the\s+company)\b|careers?\b|we\s+are\s+hiring\b|hiring\b|"
+    r"more\s+from\b|also\s+read\b)",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_SUBJECT_RE = re.compile(
+    r"^(?:we|our\s+[a-z0-9_-]+|the\s+(?:company|agency|team|blog|website|site|portal|storefront))\b",
+    re.IGNORECASE,
+)
+_OTHER_NAMED_SUBJECT_RE = re.compile(
+    r"^(?:(?:also|separately|meanwhile|likewise|alternatively|compare|unlike)\s*,?\s+)?"
+    r"([A-Z][A-Za-z0-9.+#_-]{2,}(?:\s+[A-Z][A-Za-z0-9.+#_-]{1,})?)\s+"
+    r"(?:is|was|are|uses?|using|runs?|built|written|powers?|powered|developed|backed|hosted|"
+    r"deployed|supports?|requires?|depends?|provides?|offers?|serves?)\b"
+)
+_TARGET_ANAPHOR_START_RE = re.compile(
+    r"^(?:it|its|this\s+(?:tool|platform|application|software|product|system|service|"
+    r"server|binary|malware|implant|agent|client|endpoint|advisory)|"
+    r"the\s+(?:tool|platform|application|software|product|system|service|server|binary|"
+    r"malware|implant|agent|client|endpoint|invoice|api)|"
+    r"(?:technical\s+specifications?|system\s+requirements?|supported\s+os|"
+    r"operating\s+systems?|dependencies|architecture|during|when|defenders?|analysts?)\b)",
+    re.IGNORECASE,
+)
 _CONTRAST_NEGATION_SPLIT_RE = re.compile(
     r",?\s+\b(?:but\s+not|and\s+not|rather\s+than|instead\s+of|without|unlike|nor|not)\b",
     re.IGNORECASE,
@@ -46,15 +80,33 @@ _SUBJECT_STACK_PREDICATE_RE = re.compile(
 # Generic non-identifying words excluded when checking list-item technology tokens.
 _GENERIC_LIST_TOKENS: frozenset[str] = frozenset(
     (
-        "a all an and any api app application architecture based client cloud component "
-        "components container core data database db default dependency dependencies edition "
-        "endpoint endpoints engine enterprise environment for framework from generic host "
-        "hosts in interface latest library libraries modern module modules native network "
-        "of on operating optional or orm os package platform platforms process product "
-        "protocol required runtime server servers service services software stack standard "
-        "support supported system systems technology the to tool version versions web with "
-        "x64 x86 64-bit 32-bit"
+        "a all an and any api app application applicable architecture based business client "
+        "cloud commercial common compatible component components container core corporate "
+        "cross-platform data database db default dependency dependencies deployment deployments "
+        "distributed edition endpoint endpoints engine enterprise environment environments "
+        "existing for framework from general generic global host hosts hosted in interface "
+        "latest legacy library libraries managed modern module modules multi-platform multiple "
+        "native network none of on operating optional or organizational orm os package platform "
+        "platforms process product protocol required runtime scalable server servers service "
+        "services software stack standard support supported system systems technology the to "
+        "tool typical underlying unknown unspecified various version versions virtual web with "
+        "worldwide x64 x86 64-bit 32-bit"
     ).split()
+)
+
+# Concrete operating system / OS platform tokens required for operatingSystems entries.
+_CONCRETE_OS_TOKENS: frozenset[str] = frozenset(
+    (
+        "windows win32 win64 winnt linux unix posix mac macos osx darwin android ios ipados "
+        "watchos tvos chromeos ubuntu debian rhel redhat centos fedora suse opensuse sles "
+        "alpine arch kali rocky almalinux freebsd openbsd netbsd bsd solaris aix hpux esxi "
+        "qnx vxworks freertos zos ibmi raspbian oraclelinux amazonlinux wsl dos ms-dos"
+    ).split()
+)
+
+# Generic suffixes ignored when identifying distinctive target name tokens.
+_GENERIC_TARGET_SUFFIXES: frozenset[str] = _GENERIC_LIST_TOKENS | frozenset(
+    "erp crm cms suite pro plus edition threat malware rat trojan backdoor".split()
 )
 
 # Ordinary prose/security vocabulary never treated as an unattested product/framework name.
@@ -123,10 +175,11 @@ _PURE_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*$")
 
 @dataclass(frozen=True, slots=True)
 class AffirmativeEvidenceIndex:
-    """Positive token index built exclusively from raw captured operational snapshots."""
+    """Target-scoped positive clause index built exclusively from raw captured operational snapshots."""
 
     has_snapshots: bool
     tokens: frozenset[str]
+    clauses: tuple[frozenset[str], ...]
     has_windows_binary: bool
 
 
@@ -135,6 +188,37 @@ class ContentGroundingReport:
     """Audit summary of unattested technical or product claims removed."""
 
     removed_technical_claims: tuple[str, ...]
+
+
+def _distinctive_target_tokens(target_tokens: frozenset[str]) -> frozenset[str]:
+    distinctive = frozenset(t for t in target_tokens if t not in _GENERIC_TARGET_SUFFIXES)
+    return distinctive or target_tokens
+
+
+def _is_chrome_line(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if len(_NAV_BAR_RE.findall(stripped)) >= 2:
+        return True
+    if _CHROME_BOILERPLATE_RE.search(stripped):
+        return True
+    return False
+
+
+def _clause_mentions_other_subject(clause: str, distinctive_target: frozenset[str]) -> bool:
+    stripped = clause.strip()
+    if _OTHER_SECTION_HEADING_RE.match(stripped) or _FIRST_PERSON_SUBJECT_RE.match(stripped):
+        return True
+    match = _OTHER_NAMED_SUBJECT_RE.match(stripped)
+    if not match:
+        return False
+    subject_tokens = _expand_tokens(match.group(1))
+    if distinctive_target and (subject_tokens & distinctive_target):
+        return False
+    if subject_tokens <= _ORDINARY_PROSE_WORDS:
+        return False
+    return True
 
 
 def _expand_tokens(text: str) -> set[str]:
@@ -160,12 +244,13 @@ def build_affirmative_evidence_index(
     operational_sources: Sequence[Mapping[str, Any]] | None = None,
     *,
     evidence_text: str | None = None,
+    target_tokens: frozenset[str] = frozenset(),
 ) -> AffirmativeEvidenceIndex:
-    """Index tokens that appear affirmatively in raw captured operational snapshot text only.
+    """Index target-affirmative clauses from raw captured operational snapshot text only.
 
     Never reads generated metadata (coreMetadata, knownAliases, keyFindings, titles, or URLs)
-    so generated fields can never self-attest. Clauses carrying negation markers do not
-    positively attest the negated product or technology terms.
+    so generated fields can never self-attest. Filters out web navigation/footer chrome,
+    negated clauses, and paragraphs attributed to unrelated products or site owners.
     """
 
     raw_texts: list[str] = []
@@ -187,29 +272,64 @@ def build_affirmative_evidence_index(
 
     if not raw_texts:
         return AffirmativeEvidenceIndex(
-            has_snapshots=False, tokens=frozenset(), has_windows_binary=False
+            has_snapshots=False, tokens=frozenset(), clauses=(), has_windows_binary=False
         )
 
+    distinctive_target = _distinctive_target_tokens(target_tokens)
+    affirmative_clauses: list[frozenset[str]] = []
     affirmative_tokens: set[str] = set()
     has_windows_binary = False
+
     for text in raw_texts:
-        for clause in _CLAUSE_SPLIT_RE.split(text):
-            clause = clause.strip()
-            if not clause:
+        snapshot_mentions_target = bool(
+            distinctive_target and (_expand_tokens(text) & distinctive_target)
+        )
+        for paragraph in _PARAGRAPH_SPLIT_RE.split(text):
+            paragraph = paragraph.strip()
+            if not paragraph or _is_chrome_line(paragraph):
                 continue
-            # Split contrast clauses ("uses SQLite, not PostgreSQL"): only the leading
-            # segment before an explicit contrast negation can affirmatively attest terms.
-            parts = _CONTRAST_NEGATION_SPLIT_RE.split(clause)
-            lead = parts[0].strip()
-            if not lead or _NEGATION_MARKER_RE.search(lead):
+            para_tokens = _expand_tokens(paragraph)
+            para_mentions_target = bool(distinctive_target and (para_tokens & distinctive_target))
+            if _OTHER_SECTION_HEADING_RE.match(paragraph):
                 continue
-            affirmative_tokens.update(_expand_tokens(lead))
-            if _WINDOWS_EXECUTABLE_RE.search(lead):
-                has_windows_binary = True
+            if (
+                snapshot_mentions_target
+                and not para_mentions_target
+                and not _TARGET_ANAPHOR_START_RE.match(paragraph)
+            ):
+                continue
+            subject_is_other = False
+            for clause in _CLAUSE_SPLIT_RE.split(paragraph):
+                clause = clause.strip()
+                if not clause or _is_chrome_line(clause):
+                    continue
+                # Split contrast clauses ("uses SQLite, not PostgreSQL"): only the leading
+                # segment before an explicit contrast negation can affirmatively attest terms.
+                parts = _CONTRAST_NEGATION_SPLIT_RE.split(clause)
+                lead = parts[0].strip()
+                if not lead:
+                    continue
+                lead_tokens = _expand_tokens(lead)
+                mentions_target = bool(distinctive_target and (lead_tokens & distinctive_target))
+                if mentions_target:
+                    subject_is_other = False
+                elif _clause_mentions_other_subject(lead, distinctive_target):
+                    subject_is_other = True
+                    continue
+                elif subject_is_other:
+                    continue
+                if _NEGATION_MARKER_RE.search(lead):
+                    continue
+                clause_set = frozenset(lead_tokens)
+                affirmative_clauses.append(clause_set)
+                affirmative_tokens.update(clause_set)
+                if _WINDOWS_EXECUTABLE_RE.search(lead):
+                    has_windows_binary = True
 
     return AffirmativeEvidenceIndex(
         has_snapshots=True,
         tokens=frozenset(affirmative_tokens),
+        clauses=tuple(affirmative_clauses),
         has_windows_binary=has_windows_binary,
     )
 
@@ -221,6 +341,19 @@ def _is_token_attested(token: str, index: AffirmativeEvidenceIndex) -> bool:
     if not lowered:
         return True
     if lowered in index.tokens:
+        return True
+    if lowered == "windows" and index.has_windows_binary:
+        return True
+    return False
+
+
+def _is_token_in_clause(
+    token: str, clause: frozenset[str], index: AffirmativeEvidenceIndex
+) -> bool:
+    lowered = token.casefold().strip("._-")
+    if not lowered:
+        return True
+    if lowered in clause:
         return True
     if lowered == "windows" and index.has_windows_binary:
         return True
@@ -243,15 +376,26 @@ def _nontrivial_list_tokens(item: str) -> list[str]:
     return tokens
 
 
-def _is_list_item_attested(item: str, index: AffirmativeEvidenceIndex) -> bool:
+def _has_concrete_os_token(item: str) -> bool:
+    return bool(_expand_tokens(item) & _CONCRETE_OS_TOKENS)
+
+
+def _is_list_item_attested(
+    item: str,
+    index: AffirmativeEvidenceIndex,
+    *,
+    require_concrete_os: bool = False,
+) -> bool:
     if not index.has_snapshots:
+        return False
+    if require_concrete_os and not _has_concrete_os_token(item):
         return False
     required = _nontrivial_list_tokens(item)
     if not required:
-        # Purely generic tokens must still have at least one token attested in snapshot.
-        fallback = [t for t in _expand_tokens(item) if len(t) >= 3]
-        return bool(fallback) and all(_is_token_attested(t, index) for t in fallback)
-    return all(_is_token_attested(tok, index) for tok in required)
+        return False
+    return any(
+        all(_is_token_in_clause(tok, clause, index) for tok in required) for clause in index.clauses
+    )
 
 
 def _extract_prose_tech_candidates(sentence: str, *, target_tokens: frozenset[str]) -> list[str]:
@@ -361,7 +505,9 @@ def find_unattested_section_claims(
             if isinstance(items, list):
                 for item in items:
                     text = str(item).strip()
-                    if text and not _is_list_item_attested(text, index):
+                    if text and not _is_list_item_attested(
+                        text, index, require_concrete_os=(list_field == "operatingSystems")
+                    ):
                         findings.append(f"technicalDetails.{list_field}: {text}")
         for prose_list in ("persistence", "capabilities"):
             items = section_content.get(prose_list)
@@ -412,7 +558,9 @@ def rewrite_introduces_unattested_claims(
 
     if section_name not in {"technicalDetails", "toolOverview"}:
         return []
-    index = build_affirmative_evidence_index(evidence_text=evidence_text)
+    index = build_affirmative_evidence_index(
+        evidence_text=evidence_text, target_tokens=target_tokens
+    )
     if index.has_snapshots:
         return find_unattested_section_claims(
             section_name, rewritten_content, index=index, target_tokens=target_tokens
@@ -422,10 +570,38 @@ def rewrite_introduces_unattested_claims(
     baseline_text = " ".join(
         str(val) for val in original_content.values() if isinstance(val, (str, list))
     )
-    baseline_index = build_affirmative_evidence_index(evidence_text=baseline_text)
+    baseline_index = build_affirmative_evidence_index(
+        evidence_text=baseline_text, target_tokens=target_tokens
+    )
     return find_unattested_section_claims(
         section_name, rewritten_content, index=baseline_index, target_tokens=target_tokens
     )
+
+
+def filter_unattested_research_text(
+    research_text: str,
+    operational_sources: Sequence[Mapping[str, Any]],
+    *,
+    tool_name: str,
+) -> str:
+    """Strip research-summary sentences asserting tech stacks unattested in operational snapshots."""
+
+    if not research_text.strip():
+        return research_text
+    target_tokens = frozenset(_expand_tokens(tool_name))
+    index = build_affirmative_evidence_index(operational_sources, target_tokens=target_tokens)
+    if not index.has_snapshots:
+        return ""
+    kept_lines: list[str] = []
+    for line in research_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            kept_lines.append("")
+            continue
+        cleaned, _ = _unattested_prose_claims(stripped, index, target_tokens=target_tokens)
+        if cleaned:
+            kept_lines.append(cleaned)
+    return "\n".join(kept_lines).strip()
 
 
 def enforce_grounded_report_content(
@@ -436,11 +612,13 @@ def enforce_grounded_report_content(
 
     Never self-attests from coreMetadata, aliases, URLs, or keyFindings. Fails closed when
     no captured operational snapshots exist. Never rewrites or masks placeholder boilerplate
-    so evaluator placeholder checks remain active.
+    so evaluator placeholder checks remain active. Leaves unavailable architecture empty
+    rather than injecting filler prose so missing-field checks remain blocking and evidence
+    gaps are disclosed separately.
     """
 
-    index = build_affirmative_evidence_index(operational_sources)
     target_tokens = _target_name_tokens(profile)
+    index = build_affirmative_evidence_index(operational_sources, target_tokens=target_tokens)
     removed_claims: list[str] = []
 
     technical = profile.get("technicalDetails")
@@ -454,7 +632,9 @@ def enforce_grounded_report_content(
                 text = str(item).strip()
                 if not text:
                     continue
-                if _is_list_item_attested(text, index):
+                if _is_list_item_attested(
+                    text, index, require_concrete_os=(list_field == "operatingSystems")
+                ):
                     kept_items.append(text)
                 else:
                     removed_claims.append(f"technicalDetails.{list_field}: {text}")
@@ -477,10 +657,7 @@ def enforce_grounded_report_content(
             technical[prose_list] = kept_items
 
         for prose_field, fallback_copy in (
-            (
-                "architecture",
-                "This report did not verify technical architecture details from captured sources.",
-            ),
+            ("architecture", ""),
             (
                 "encryption",
                 "This report did not verify encryption mechanisms from captured sources.",
@@ -567,6 +744,11 @@ def summarize_evidence_gaps(threat_data: Mapping[str, Any] | None) -> list[str]:
 
     technical = threat_data.get("technicalDetails")
     if isinstance(technical, Mapping):
+        architecture = str(technical.get("architecture") or "").strip()
+        if not architecture or "did not verify technical architecture" in architecture.lower():
+            gaps.append(
+                "This report did not verify technical architecture details from captured sources."
+            )
         missing_env = [
             label
             for field, label in (
