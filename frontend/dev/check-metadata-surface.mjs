@@ -14,6 +14,9 @@ const socialPreviewPath = resolve(here, '../public/social-preview.png');
 const iconSvgPath = resolve(here, '../src/app/icon.svg');
 const appleIconPath = resolve(here, '../src/app/apple-icon.png');
 const faviconPath = resolve(here, '../src/app/favicon.ico');
+const readmePath = resolve(here, '../../README.md');
+const lockupLightPath = resolve(here, '../../docs/assets/logo-lockup-light.png');
+const lockupDarkPath = resolve(here, '../../docs/assets/logo-lockup-dark.png');
 const [
   layout,
   samplePage,
@@ -23,6 +26,9 @@ const [
   iconSvg,
   appleIconBuffer,
   faviconBuffer,
+  readme,
+  lockupLightBuffer,
+  lockupDarkBuffer,
 ] = await Promise.all([
   readFile(layoutPath, 'utf8'),
   readFile(samplePagePath, 'utf8'),
@@ -32,6 +38,9 @@ const [
   readFile(iconSvgPath, 'utf8'),
   readFile(appleIconPath),
   readFile(faviconPath),
+  readFile(readmePath, 'utf8'),
+  readFile(lockupLightPath),
+  readFile(lockupDarkPath),
 ]);
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -205,21 +214,32 @@ function meanHorizontalLuminanceVariance(png, x0, x1, y0, y1) {
   return totalVariance / rowCount;
 }
 
-let parsedSocialPreview = null;
-let socialPreviewDecodeError = null;
-try {
-  parsedSocialPreview = decodePng(socialPreviewBuffer);
-} catch (error) {
-  socialPreviewDecodeError = error instanceof Error ? error.message : String(error);
+function tryDecodePng(buffer) {
+  try {
+    return { parsed: decodePng(buffer), error: null };
+  } catch (error) {
+    return { parsed: null, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
-let parsedAppleIcon = null;
-let appleIconDecodeError = null;
-try {
-  parsedAppleIcon = decodePng(appleIconBuffer);
-} catch (error) {
-  appleIconDecodeError = error instanceof Error ? error.message : String(error);
+function isValidLockupPng(decoded) {
+  return (
+    decoded.error === null &&
+    decoded.parsed !== null &&
+    decoded.parsed.pixels !== null &&
+    decoded.parsed.width === 880 &&
+    decoded.parsed.height === 176 &&
+    decoded.parsed.bitDepth === 8 &&
+    decoded.parsed.colorType === 6 &&
+    decoded.parsed.interlaceMethod === 0
+  );
 }
+
+const { parsed: parsedSocialPreview, error: socialPreviewDecodeError } =
+  tryDecodePng(socialPreviewBuffer);
+const { parsed: parsedAppleIcon, error: appleIconDecodeError } = tryDecodePng(appleIconBuffer);
+const decodedLockupLight = tryDecodePng(lockupLightBuffer);
+const decodedLockupDark = tryDecodePng(lockupDarkBuffer);
 
 const expectations = [
   {
@@ -410,6 +430,20 @@ const expectations = [
       faviconBuffer.length >= ICO_THREE_FRAME_HEADER.length &&
       faviconBuffer.subarray(0, ICO_THREE_FRAME_HEADER.length).equals(ICO_THREE_FRAME_HEADER),
   },
+  {
+    name: 'renders light and dark README brand lockups at width 440',
+    source: readme,
+    pattern:
+      /<source\s+media="\(prefers-color-scheme:\s*dark\)"\s+srcset="docs\/assets\/logo-lockup-dark\.png"\s*\/?>[\s\S]*<img\s+src="docs\/assets\/logo-lockup-light\.png"\s+alt="SentrySearch"\s+width="440"\s*\/?>/,
+  },
+  {
+    name: 'ships a valid 880x176 8-bit non-interlaced RGBA light README lockup PNG',
+    check: () => isValidLockupPng(decodedLockupLight),
+  },
+  {
+    name: 'ships a valid 880x176 8-bit non-interlaced RGBA dark README lockup PNG',
+    check: () => isValidLockupPng(decodedLockupDark),
+  },
 ];
 
 const failures = expectations.filter(({ source, pattern, absentPattern, check }) => {
@@ -432,6 +466,12 @@ if (failures.length > 0) {
   }
   if (appleIconDecodeError) {
     console.error(`  (apple-icon.png decode error: ${appleIconDecodeError})`);
+  }
+  if (decodedLockupLight.error) {
+    console.error(`  (logo-lockup-light.png decode error: ${decodedLockupLight.error})`);
+  }
+  if (decodedLockupDark.error) {
+    console.error(`  (logo-lockup-dark.png decode error: ${decodedLockupDark.error})`);
   }
   process.exit(1);
 }
