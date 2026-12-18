@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import gc
 import threading
 import time
 from typing import Any
@@ -315,6 +316,13 @@ def test_health_endpoint_responds_immediately_while_slow_query_runs(monkeypatch,
             async with AsyncClient(
                 transport=ASGITransport(app=api_main.app), base_url="http://testserver"
             ) as client:
+                # Warm ASGI routing, middleware, and worker threads before timing.
+                warmup_a, warmup_b = await asyncio.gather(
+                    client.get("/api/health"),
+                    client.get("/api/health"),
+                )
+                assert warmup_a.status_code == 200
+                assert warmup_b.status_code == 200
                 slow_task = asyncio.create_task(client.get(slow_path))
                 while not entered.is_set():
                     await asyncio.sleep(0.002)
@@ -330,6 +338,8 @@ def test_health_endpoint_responds_immediately_while_slow_query_runs(monkeypatch,
         finally:
             api_main.app.dependency_overrides.clear()
 
+    # Collect cyclic garbage from preceding tests before the timed concurrency check.
+    gc.collect()
     health_elapsed, slow_already_done = asyncio.run(scenario())
 
     assert slow_already_done is False
