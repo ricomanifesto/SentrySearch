@@ -1,0 +1,30 @@
+schema_version = 1
+multi_step_reward_strategy = "mean"
+
+[metadata]
+id = "monotonic-profile-repair"
+title = "Two-Step Threat Profile Defect Diagnosis and Monotonic Repair"
+domain = "threat-intelligence"
+
+[metadata.lint]
+strict_public_boundary = true
+require_pinned_images = true
+forbid_route_modifiers = true
+
+[agent]
+user = "agent"
+network_mode = "no-network"
+
+[verifier]
+environment_mode = "separate"
+network_mode = "no-network"
+blocking_gate = "all-pass"
+
+[[steps]]
+id = "step-1"
+min_reward = 1
+artifacts = ["output/diagnosis.json"]
+
+[[steps]]
+id = "step-2"
+artifacts = ["output/repaired_profile.json"]

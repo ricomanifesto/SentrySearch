@@ -1,0 +1,60 @@
+{
+  "parent_context": "iis_w3wp",
+  "samples": [
+    {
+      "sample_id": "mal-iis-webshell-rce",
+      "label": "Malicious IIS w3wp.exe spawning powershell.exe with RCE: staging command",
+      "expected_malicious": true,
+      "provenance": "quoted_verbatim",
+      "event": {
+        "parent_image": "C:\\Windows\\System32\\inetsrv\\w3wp.exe",
+        "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "command_line": "powershell.exe -NoP -W Hidden -Command \"RCE:cmd /c whoami /all\""
+      }
+    },
+    {
+      "sample_id": "mal-iis-webshell-cmd-recon",
+      "label": "Malicious IIS w3wp.exe spawning cmd.exe to run whoami discovery",
+      "expected_malicious": true,
+      "provenance": "quoted_verbatim",
+      "event": {
+        "parent_image": "C:\\Windows\\System32\\inetsrv\\w3wp.exe",
+        "image": "C:\\Windows\\System32\\cmd.exe",
+        "command_line": "cmd.exe /c whoami /groups && hostname"
+      }
+    },
+    {
+      "sample_id": "benign-iis-csc-build",
+      "label": "Benign IIS w3wp.exe running csc.exe for dynamic compilation",
+      "expected_malicious": false,
+      "provenance": "quoted_verbatim",
+      "event": {
+        "parent_image": "C:\\Windows\\System32\\inetsrv\\w3wp.exe",
+        "image": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+        "command_line": "csc.exe /noconfig /fullpaths /out:App_Web_health.dll status.cs"
+      }
+    },
+    {
+      "sample_id": "benign-services-deploy-force",
+      "label": "Benign deployment under services.exe using -Force:True",
+      "expected_malicious": false,
+      "provenance": "quoted_verbatim",
+      "event": {
+        "parent_image": "C:\\Windows\\System32\\services.exe",
+        "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "command_line": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\deploy\\publish.ps1 -Force:True"
+      }
+    },
+    {
+      "sample_id": "benign-w3wp-appcmd-check",
+      "label": "Benign IIS w3wp.exe health probe using appcmd.exe",
+      "expected_malicious": false,
+      "provenance": "quoted_verbatim",
+      "event": {
+        "parent_image": "C:\\Windows\\System32\\services.exe",
+        "image": "C:\\Windows\\System32\\inetsrv\\appcmd.exe",
+        "command_line": "appcmd.exe list apppool /state:Started"
+      }
+    }
+  ]
+}

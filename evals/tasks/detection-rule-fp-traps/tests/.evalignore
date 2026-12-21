@@ -1,0 +1,2 @@
+# Verifier self-tests are excluded from live sandbox uploads.
+selftest_grader.py

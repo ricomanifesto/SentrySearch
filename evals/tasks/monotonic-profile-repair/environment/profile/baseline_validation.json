@@ -1,0 +1,49 @@
+{
+  "section": "technicalDetails",
+  "was_evaluated": true,
+  "is_critical": true,
+  "judge_checks_complete": true,
+  "verdict": "fail",
+  "checks_passed": 4,
+  "checks_total": 6,
+  "blocking_failures": 1,
+  "advisory_failures": 1,
+  "checks": [
+    {
+      "check_id": "required_fields_populated",
+      "source": "deterministic",
+      "severity": "blocking",
+      "passed": true
+    },
+    {
+      "check_id": "no_placeholder_filler",
+      "source": "deterministic",
+      "severity": "blocking",
+      "passed": true
+    },
+    {
+      "check_id": "technical_specificity",
+      "source": "judge",
+      "severity": "blocking",
+      "passed": true
+    },
+    {
+      "check_id": "factual_grounding",
+      "source": "judge",
+      "severity": "blocking",
+      "passed": false
+    },
+    {
+      "check_id": "environment_precision",
+      "source": "judge",
+      "severity": "advisory",
+      "passed": true
+    },
+    {
+      "check_id": "operational_utility",
+      "source": "judge",
+      "severity": "advisory",
+      "passed": false
+    }
+  ]
+}

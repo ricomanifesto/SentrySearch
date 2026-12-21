@@ -156,12 +156,36 @@ the environment files unconfigured. The frontend build uses placeholder settings
 for validation only.
 
 - `make check-backend` runs the Python setup checks, API smoke tests, OpenAPI
-  comparison and standalone rule evaluator checks. Ruff, Black, ty, strict mypy
-  on the domain layer, Vulture and Bandit run alongside pytest. Statement
-  coverage across `src/` must reach 86%.
+  comparison, standalone rule evaluator checks, and first-party agentic task
+  harness checks. Ruff, Black, ty, strict mypy on the domain layer and task
+  harness, Vulture and Bandit run alongside pytest. Statement coverage across
+  `src/` must reach 86%.
 - `make check-frontend` runs the [surface checks, experience tests and coverage](frontend/README.md#checks),
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
+
+## Agentic Evaluations
+
+Offline, container-specified agentic evaluation tasks live under `evals/tasks/`
+and are linted, executed, and regraded by [`evals/task_harness.py`](evals/task_harness.py):
+
+- `evals/tasks/detection-rule-fp-traps/`: Offline Windows/IIS detection-rule
+  synthesis and IP admissibility task graded against `src.core.detection_traps`
+  enterprise false-positive traps and `src.core.evidence_admissibility` rules.
+- `evals/tasks/monotonic-profile-repair/`: Two-step threat profile diagnosis and
+  repair task enforcing monotonic check dominance (`is_monotonic_improvement`)
+  and `derive_profile_gate_verdict` with exact source-excerpt binding.
+
+Each task package uses digest-pinned Dockerfiles, a non-root `agent` user, a
+separate `no-network` verifier sandbox, `tarfile.data_filter` artifact
+sanitization, 3-axis assembly fingerprints (`context_sha256`, `tools_sha256`,
+`model_route`), offline `regrade` over saved `artifacts/manifest.json`, and
+`tests/.evalignore` negative-control verifier self-tests.
+
+```bash
+uv run --locked python evals/task_harness.py lint evals/tasks/detection-rule-fp-traps
+uv run --locked python evals/task_harness.py lint evals/tasks/monotonic-profile-repair
+```
 
 For an intentional API change, run `uv run python -m dev.openapi --write`,
 review the [contract diff](contracts/openapi.json) and rerun `make check`.

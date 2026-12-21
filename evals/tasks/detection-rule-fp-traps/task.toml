@@ -1,0 +1,21 @@
+schema_version = 1
+artifacts = ["output/rules.json", "output/admissibility.json"]
+
+[metadata]
+id = "detection-rule-fp-traps"
+title = "IIS Detection Rule Synthesis Against Enterprise FP Traps and IP Admissibility"
+domain = "threat-intelligence"
+
+[metadata.lint]
+strict_public_boundary = true
+require_pinned_images = true
+forbid_route_modifiers = true
+
+[agent]
+user = "agent"
+network_mode = "no-network"
+
+[verifier]
+environment_mode = "separate"
+network_mode = "no-network"
+blocking_gate = "all-pass"

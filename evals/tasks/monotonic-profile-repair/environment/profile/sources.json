@@ -1,0 +1,14 @@
+{
+  "sources": [
+    {
+      "sourceId": "src-1",
+      "title": "Incident Report: SyncHelper Backdoor Persistence on Windows Server 2022",
+      "url": "https://advisories.example-intel.invalid/synchelper-2026",
+      "purpose": "operational",
+      "verbatim_excerpts": [
+        "Initial intrusion telemetry was first observed on 2026-06-14 against Windows Server 2022 hosts running .NET Framework 4.8.",
+        "Persistence is established via HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\SyncHelperSvc pointing to C:\\ProgramData\\SyncHelper\\svc.exe."
+      ]
+    }
+  ]
+}

@@ -8,9 +8,13 @@ check: check-backend check-frontend
 
 check-backend:
 	uv run --locked python dev/check_local_setup.py
-	uv run --locked ruff check scripts/evaluate_rules.py
+	uv run --locked ruff check scripts/evaluate_rules.py evals
+	uv run --locked black --check evals
+	uv run --locked ty check evals
 	uv run --locked mypy --cache-dir=/dev/null scripts/evaluate_rules.py
-	uv run --locked bandit -q scripts/evaluate_rules.py
+	uv run --locked mypy --cache-dir=/dev/null --strict evals/task_harness.py
+	uv run --locked vulture evals/task_harness.py tests/test_task_evals.py --min-confidence 90
+	uv run --locked bandit -q -ll -r scripts/evaluate_rules.py evals
 
 check-frontend:
 	cd frontend && npm run check:surface-coverage

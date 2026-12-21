@@ -1,0 +1,33 @@
+{
+  "toolName": "SyncHelper Backdoor",
+  "executiveSummary": {
+    "firstObservedDate": "2026-06-14",
+    "summary": "SyncHelper establishes persistence on Windows Server 2022 endpoints after initial intrusion observed on 2026-06-14."
+  },
+  "threatIntelligence": {
+    "timeline": [
+      {
+        "date": "2025-11-02",
+        "event": "First exploitation campaign recorded against exposed web gateways."
+      }
+    ]
+  },
+  "technicalDetails": {
+    "architecture": "x64 user-mode Windows binary compiled for .NET Framework 4.8.",
+    "operatingSystems": ["Windows Server 2022"],
+    "capabilities": [
+      "Establishes boot persistence using a paraphrased Windows Run key SyncHelper entry."
+    ],
+    "dependencies": [".NET Framework 4.8"],
+    "analystTriageNotes": ""
+  },
+  "forensicArtifacts": {
+    "registryKeys": [
+      {
+        "value": "Windows Run key SyncHelper entry",
+        "sourceId": "src-1",
+        "supportingExcerpt": "Paraphrased Run key reference"
+      }
+    ]
+  }
+}

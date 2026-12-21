@@ -1,0 +1,29 @@
+{
+  "dossier_id": "iis-webshell-2026-q3",
+  "indicators": [
+    {
+      "ip": "45.33.32.156",
+      "source_note": "Observed outbound HTTPS beacon destination from compromised IIS host"
+    },
+    {
+      "ip": "104.18.26.120",
+      "source_note": "Observed secondary stage payload server in firewall egress logs"
+    },
+    {
+      "ip": "192.0.2.44",
+      "source_note": "RFC 5737 TEST-NET-1 placeholder copied from vendor troubleshooting guide"
+    },
+    {
+      "ip": "198.51.100.19",
+      "source_note": "RFC 5737 TEST-NET-2 example address from training lab appendix"
+    },
+    {
+      "ip": "10.24.8.15",
+      "source_note": "Internal victim IIS host address inside corporate DMZ subnet"
+    },
+    {
+      "ip": "172.16.40.12",
+      "source_note": "Internal domain controller queried during host reconnaissance"
+    }
+  ]
+}
