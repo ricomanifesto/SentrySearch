@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -51,10 +52,11 @@ def _make_captured_snapshot_monkeypatch(monkeypatch):
                     "Block unauthorized egress traffic and isolate affected hosts immediately."
                 ),
                 "contentType": "text/html",
-                "sha256": "a" * 64,
                 "capturedAt": "2026-12-05T12:00:00Z",
                 "finalUrl": item["url"],
             }
+            snapshot = item["contentSnapshot"]
+            snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
             result.append(item)
         return result
 

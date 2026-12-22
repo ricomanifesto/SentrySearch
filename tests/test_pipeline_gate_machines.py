@@ -61,6 +61,7 @@ from src.core.validation_criteria import (
 )
 from src.domain.reports import ClaimAttributionStatus, GenerationProgress
 from tests.test_llm_evaluation import evaluated_section
+from tests.test_passage_catalog import _catalog, _source
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -305,8 +306,13 @@ def test_synthesis_gate_state_machine_transitions_and_exhaustion():
     assert unrecoverable.action is SynthesisRepairAction.TERMINATE
 
 
+@pytest.fixture
+def synthesis_sources():
+    return [_source("Remote access. example.exe. Service creation.")]
+
+
 def test_synthesize_validated_profile_handles_claim_ledger_retry_and_exhaustion(
-    monkeypatch, threat_profile_data
+    monkeypatch, threat_profile_data, synthesis_sources
 ):
     monkeypatch.setattr(
         "src.core.threat_profile_generator.create_model_client",
@@ -351,9 +357,9 @@ def test_synthesize_validated_profile_handles_claim_ledger_retry_and_exhaustion(
     response, data, synth_responses = generator._synthesize_validated_profile(
         tool_name="Example Threat",
         prompt="Base synthesis prompt",
-        source_catalog="[]",
+        source_catalog=_catalog(synthesis_sources),
         research_response=research_response,
-        research_sources=[],
+        research_sources=synthesis_sources,
         source_observations=[],
         emit_progress=lambda p, s, m: progress.append(
             GenerationProgress(progress=p, stage=s, message=m)
@@ -380,15 +386,17 @@ def test_synthesize_validated_profile_handles_claim_ledger_retry_and_exhaustion(
         generator._synthesize_validated_profile(
             tool_name="Example Threat",
             prompt="Base synthesis prompt",
-            source_catalog="[]",
+            source_catalog=_catalog(synthesis_sources),
             research_response=research_response,
-            research_sources=[],
+            research_sources=synthesis_sources,
             source_observations=[],
             emit_progress=lambda _p, _s, _m: None,
         )
 
 
-def test_synthesize_validated_profile_raises_profile_output_error_on_exhausted_schema(monkeypatch):
+def test_synthesize_validated_profile_raises_profile_output_error_on_exhausted_schema(
+    monkeypatch, synthesis_sources
+):
     monkeypatch.setattr(
         "src.core.threat_profile_generator.create_model_client",
         lambda: SimpleNamespace(),
@@ -414,24 +422,24 @@ def test_synthesize_validated_profile_raises_profile_output_error_on_exhausted_s
         generator._synthesize_validated_profile(
             tool_name="Example Threat",
             prompt="Base prompt",
-            source_catalog="[]",
+            source_catalog=_catalog(synthesis_sources),
             research_response=SimpleNamespace(tool_events=[], response_id="res-1"),
-            research_sources=[],
+            research_sources=synthesis_sources,
             source_observations=[],
             emit_progress=lambda _p, _s, _m: None,
         )
 
 
 def test_synthesize_validated_profile_handles_embedded_repair_errors(
-    monkeypatch, threat_profile_data
+    monkeypatch, threat_profile_data, synthesis_sources
 ):
     monkeypatch.setattr(
         "src.core.threat_profile_generator.create_model_client",
         lambda: SimpleNamespace(),
     )
     generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+    # A parallel claim map takes the legacy four-item correction path.
     base_profile = deepcopy(threat_profile_data)
-    base_profile.pop("claimAttribution", None)
 
     def request_invalid_correction(**kwargs):
         if kwargs["response_format"] is EmbeddedEvidenceCorrection:
@@ -452,20 +460,13 @@ def test_synthesize_validated_profile_handles_embedded_repair_errors(
         )
 
     monkeypatch.setattr(generator, "_request_model", request_invalid_correction)
-    monkeypatch.setattr(
-        "src.core.threat_profile_generator._materialize_and_validate_evidence",
-        lambda _p, _s: (_ for _ in ()).throw(
-            EvidenceCoverageError("missing classes", findings=["missing risk factor"])
-        ),
-    )
-
     with pytest.raises(ProfileOutputError, match="Structured evidence correction was invalid"):
         generator._synthesize_validated_profile(
             tool_name="Example Threat",
             prompt="Base prompt",
-            source_catalog="[]",
+            source_catalog=_catalog(synthesis_sources),
             research_response=SimpleNamespace(tool_events=[], response_id="res-1"),
-            research_sources=[],
+            research_sources=synthesis_sources,
             source_observations=[],
             emit_progress=lambda _p, _s, _m: None,
         )
@@ -515,13 +516,8 @@ def test_synthesize_validated_profile_handles_embedded_repair_errors(
         )
 
     monkeypatch.setattr(generator, "_request_model", request_valid_correction)
-    materialize_attempt = 0
 
     def materialize_then_ledger_error(_p, _s):
-        nonlocal materialize_attempt
-        materialize_attempt += 1
-        if materialize_attempt == 1:
-            raise EvidenceCoverageError("missing classes", findings=["missing risk factor"])
         raise SourceLedgerError("repaired attestation mismatch")
 
     monkeypatch.setattr(
@@ -535,9 +531,9 @@ def test_synthesize_validated_profile_handles_embedded_repair_errors(
         generator._synthesize_validated_profile(
             tool_name="Example Threat",
             prompt="Base prompt",
-            source_catalog="[]",
+            source_catalog=_catalog(synthesis_sources),
             research_response=SimpleNamespace(tool_events=[], response_id="res-1"),
-            research_sources=[],
+            research_sources=synthesis_sources,
             source_observations=[],
             emit_progress=lambda _p, _s, _m: None,
         )

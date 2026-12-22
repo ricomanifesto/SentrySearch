@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from hashlib import sha256
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 import re
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 
+from src.core.evidence_grounding import _EXACT_TECH_TOKENS, _ORDINARY_PROSE_WORDS
 from src.core.generation_failures import (
     EvidenceAdmissibilityError,
     EvidenceCoverageError,
@@ -17,6 +19,7 @@ from src.core.generation_failures import (
 )
 from src.core.profile_tables import (
     CLAIM_FIELDS,
+    CLAIM_FIELD_PATHS,
     INDICATOR_FIELDS,
     AttributionRow,
     ClaimRow,
@@ -33,6 +36,8 @@ from src.core.profile_tables import (
     write_back,
 )
 from src.core.promotion_content import has_promotion_marker
+from src.core.source_ledger import _NEGATION, _QUALIFIERS, _UNCERTAINTY, source_passage
+from src.core.source_urls import canonical_source_url
 from src.domain.reports import EvidenceAdmissibilityStatus
 from src.domain.versioning import EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT
 
@@ -626,6 +631,146 @@ def _profile_strings(
         yield row.path, row.text
 
 
+# Only a complete, affirmative software observation can disambiguate a malformed
+# address. Matching the whole statement keeps endpoints, qualifiers, and mixed
+# uses of the same number out of the exception.
+_SOFTWARE_OBSERVATION = re.compile(
+    r"(?:(?P<prefix>Observed|Detected|Recorded|Logs recorded|The user agent reported) )?"
+    r"(?:(?P<designation>[Pp]roduct:?) )?"
+    r"(?P<product>[A-Z][A-Za-z0-9]+(?: [A-Z][A-Za-z0-9]+)?) "
+    r"(?P<label>[Bb]uild|[Vv]ersion) (?P<number>(?:[0-9]{1,3}\.){3}[0-9]{1,3})"
+    r"(?: was (?P<suffix>observed|detected|recorded))?\.?"
+)
+# Capitalization alone cannot tell a qualifier from part of a product name.
+# Allow a single name followed by at most one explicit software category.
+_SOFTWARE_CATEGORIES = frozenset(
+    "agent app application browser client service suite system".split()
+)
+_AMBIGUOUS_PRODUCT_WORDS = (
+    _SOFTWARE_CATEGORIES
+    | _ORDINARY_PROSE_WORDS
+    | _NEGATION
+    | _QUALIFIERS
+    | _UNCERTAINTY
+    | frozenset(
+        "ip ipv4 ipv6 address destination build suspect uncertain probable improbable perhaps "
+        "hardware firmware driver kernel plugin revision current previous prior earlier "
+        "new old newer older stable beta alpha preview baseline running vulnerable".split()
+    )
+)
+
+
+@dataclass(frozen=True)
+class _SoftwareObservation:
+    version: str
+    predicate: str
+
+
+def _software_observation(text: str, *, from_source: bool = False) -> _SoftwareObservation | None:
+    match = _SOFTWARE_OBSERVATION.fullmatch(text.strip())
+    if not match or all(int(part) <= 255 for part in match["number"].split(".")):
+        return None
+    name, _, category = match["product"].partition(" ")
+    # Exclude release labels and common adverb, participle and superlative forms.
+    folded = name.casefold()
+    if folded in _AMBIGUOUS_PRODUCT_WORDS or folded.endswith(("release", "ly", "ed", "est")):
+        return None
+    if category and category.casefold() not in _SOFTWARE_CATEGORIES:
+        return None
+    # A reporting verb alone cannot turn a release description into a name.
+    # A single title-cased word needs explicit identification in the passage.
+    if from_source and not (
+        category
+        or match["designation"]
+        or folded in _EXACT_TECH_TOKENS
+        or re.search(r"[a-z][A-Z]", name)
+    ):
+        return None
+    if match["prefix"] and match["suffix"]:
+        return None
+    # Keep any named observer with its verb. Only a plain version label can
+    # omit that information when summarizing the cited passage.
+    return _SoftwareObservation(
+        version=f"{match['product']} {match['label'].lower()} {match['number']}",
+        predicate=(match["prefix"] or match["suffix"] or "").lower(),
+    )
+
+
+def _verified_version_quotes(
+    tables: ProfileTables, record: AttributionRow
+) -> list[tuple[str, str]]:
+    observation = _software_observation(record.claim_text)
+    if not observation or record.evidence_role != "direct_evidence":
+        return []
+    ids, supports = record.source_ids, record.supports
+    if not ids or len(set(ids)) != len(ids) or not supports or len(supports) != len(ids):
+        return []
+    claim = tables.claim_at(record.claim_field, record.claim_index)
+    if not claim or claim.raw != record.claim_text:
+        return []
+    quotes = []
+    for source_id, support in zip(ids, supports, strict=True):
+        sources = [source for source in tables.sources if source.source_id == source_id]
+        if len(sources) != 1 or not isinstance(support, Mapping):
+            return []
+        source = sources[0]
+        excerpt = support.get("excerpt")
+        quoted = (
+            _software_observation(excerpt, from_source=True) if isinstance(excerpt, str) else None
+        )
+        if (
+            source.purpose != SourcePurpose.OPERATIONAL
+            or not source.captured_snapshot
+            or support.get("sourceId") != source_id
+            or support.get("snapshotSha256") != source.snapshot_sha256
+            or sha256(source.snapshot_text.encode()).hexdigest() != source.snapshot_sha256
+            or not quoted
+            or quoted.version != observation.version
+            or (observation.predicate and quoted.predicate != observation.predicate)
+            or source_passage(source.snapshot_text, excerpt) != excerpt
+        ):
+            return []
+        quotes.append((source_id, excerpt))
+    return quotes
+
+
+def _version_prose(tables: ProfileTables) -> dict[str, set[str]]:
+    """Bind each exception to the exact stored claim or its own cited source copy."""
+    allowed: dict[str, set[str]] = {}
+    by_source: dict[str, set[str]] = {}
+    for record in tables.attributions:
+        if not record.claim_id or record.claim_field in INDICATOR_FIELDS:
+            continue
+        quotes = _verified_version_quotes(tables, record)
+        if quotes:
+            path = ".".join(CLAIM_FIELD_PATHS[record.claim_field])
+            allowed[f"profile.{path}[{record.claim_index}]"] = {record.claim_text}
+            for source_id, excerpt in quotes:
+                by_source.setdefault(source_id, set()).add(excerpt)
+
+    # cite_sources copies up to two passages into each community resource.
+    # Bind the complete projection before recognizing its individual quotes.
+    guidance = tables.document.get("operationalGuidance")
+    resources = guidance.get("communityResources") if isinstance(guidance, Mapping) else None
+    web = tables.document.get("webSearchSources")
+    primary = web.get("primarySources") if isinstance(web, Mapping) else None
+    if isinstance(resources, list) and isinstance(primary, list):
+        for index, (resource, entry) in enumerate(zip(resources, primary)):
+            if not isinstance(resource, Mapping) or not isinstance(entry, Mapping):
+                continue
+            source_id = str(entry.get("sourceId"))
+            source = tables.source(source_id)
+            if (
+                source_id in by_source
+                and source
+                and resource.get("url") == entry.get("url") == canonical_source_url(source.url)
+                and resource.get("focus") == entry.get("keyFindings")
+            ):
+                path = f"profile.operationalGuidance.communityResources[{index}].focus"
+                allowed[path] = by_source[source_id]
+    return allowed
+
+
 def assess_tables(  # noqa: C901 - existing evidence gate branches
     tables: ProfileTables,
     *,
@@ -761,6 +906,7 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
     observed_indicator_keys = {
         (observation["value"], observation["ruleId"]) for observation in indicator_observations
     }
+    versions = {} if coverage_findings else _version_prose(tables)
     for row in prose(tables):
         for value in _IPV4_TOKEN.findall(row.text):
             disposition, reason, rule_id = _classify_ip(value)
@@ -768,6 +914,12 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
             if (
                 disposition is EvidenceDisposition.ADMITTED
                 or observation_key in observed_indicator_keys
+            ):
+                continue
+            if (
+                rule_id == "indicator.ip-invalid"
+                and (allowed := versions.get(row.path))
+                and all(part in allowed for part in row.text.split(" … ") if value in part)
             ):
                 continue
             observed_indicator_keys.add(observation_key)

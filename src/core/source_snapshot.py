@@ -13,13 +13,15 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from src.core.evidence_admissibility import is_public_unicast_ip
+from src.core.evidence_limits import MAX_SNAPSHOT_TEXT
+from src.core.source_ledger import has_heading_qualifier, introduces_qualified_section
 from src.core.tls import default_verify_context
 
 MAX_SNAPSHOT_SOURCES = 12
 MAX_SNAPSHOT_BYTES = 1_048_576
-MAX_SNAPSHOT_TEXT = 12_000
 MAX_REDIRECTS = 3
 SNAPSHOT_WORKERS = 6
+_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 
 class SourceSnapshotError(ValueError):
@@ -37,24 +39,72 @@ class _VisibleTextParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._ignored_depth = 0
         self._text_limit = text_limit
-        self._text_length = -1
+        self._text_length = 0
+        self._list_depth = 0
+        self._block_start = 0
+        self._new_block = False
+        self._heading_level: int | None = None
+        self._heading_start: int | None = None
+        self._qualified_level: int | None = None
+        self._separator = " "
         self.parts: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.casefold() in {"script", "style", "svg", "noscript"}:
             self._ignored_depth += 1
+        elif not self._ignored_depth and tag in {"ol", "ul"}:
+            if not self._list_depth and self._qualified_level is None:
+                # Keep the heading attached even if it has no terminal colon.
+                self._separator = "\n"
+            self._list_depth += 1
+        elif not self._ignored_depth and not self._list_depth and tag in _HEADINGS:
+            level = int(tag[1])
+            if (
+                self._qualified_level is None
+                and self._separator == " "
+                and introduces_qualified_section("".join(self.parts[self._block_start :]))
+            ):
+                # An introductory paragraph can govern a group of subsections.
+                self._qualified_level = min(self._heading_level or level, level)
+                self._separator = "\n"
+            elif self._qualified_level is None or level <= self._qualified_level:
+                # Only a peer or ancestor releases a qualified section.
+                self._qualified_level = None
+                self._separator = "\n\n"
+            self._heading_level = level
+            self._heading_start = len(self.parts)
+        elif not self._ignored_depth and tag in {"p", "div", "section", "article"}:
+            # Empty wrappers before a heading do not replace the introduction.
+            self._new_block = True
 
     def handle_endtag(self, tag: str) -> None:
         if tag.casefold() in {"script", "style", "svg", "noscript"} and self._ignored_depth:
             self._ignored_depth -= 1
+        elif not self._ignored_depth and self._list_depth and tag in {"ol", "ul"}:
+            self._list_depth -= 1
+            if not self._list_depth and self._qualified_level is None:
+                # Preserve the outer list boundary without inventing bullet text.
+                self._separator = "\n\n"
+        elif not self._ignored_depth and tag in _HEADINGS and self._heading_start is not None:
+            title = "".join(self.parts[self._heading_start :])
+            self._heading_start = None
+            self._block_start = len(self.parts)
+            if self._qualified_level is None and has_heading_qualifier(title):
+                self._qualified_level = int(tag[1])
+            # A Unicode line separator keeps a heading distinct from a list
+            # opening without adding synthetic words to captured evidence.
+            self._separator = "\u2028"
 
     def handle_data(self, data: str) -> None:
         if not self._ignored_depth and data.strip():
-            self.parts.append(data)
+            if self._new_block:
+                self._block_start = len(self.parts)
+                self._new_block = False
+            part = (self._separator if self.parts else "") + _normalized_text(data)
+            self._separator = " "
+            self.parts.append(part)
             if self._text_limit is not None:
-                # Parts are joined by one space and never merge, so later data
-                # cannot change text already past the limit.
-                self._text_length += 1 + len(_normalized_text(data))
+                self._text_length += len(part)
                 if self._text_length >= self._text_limit:
                     raise _TextLimitReached
 
@@ -76,7 +126,7 @@ def visible_source_text(value: str, *, limit: int | None = None) -> str:
         parser.close()
     except _TextLimitReached:
         pass
-    text = _normalized_text(" ".join(parser.parts))
+    text = "".join(parser.parts)
     return text if limit is None else text[:limit]
 
 
@@ -134,9 +184,7 @@ def _response_text(response: httpx.Response, body: bytes) -> str:
     encoding = response.encoding or "utf-8"
     decoded = body.decode(encoding, errors="replace")
     if "html" in content_type or "<html" in decoded[:500].casefold():
-        # One extra character keeps a separator at the last retained position:
-        # normalizing an exact-length prefix would strip it.
-        decoded = visible_source_text(decoded, limit=MAX_SNAPSHOT_TEXT + 1)
+        return visible_source_text(decoded, limit=MAX_SNAPSHOT_TEXT)
     return _normalized_text(decoded)[:MAX_SNAPSHOT_TEXT]
 
 

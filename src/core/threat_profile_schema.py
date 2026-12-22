@@ -6,12 +6,13 @@ import json
 import logging
 import re
 from copy import deepcopy
-from typing import Any, Literal
+from typing import Annotated, Any, Iterable, Literal, Mapping
 from urllib.parse import urlsplit
 
 from json_repair import repair_json
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationInfo, model_validator
 from src.core.evidence_admissibility import contains_virtual_event_promotion
+from src.core.evidence_limits import MAX_PERSISTED_SUPPORT_EXCERPT, MAX_SNAPSHOT_TEXT
 from src.core.profile_tables import (
     ProfileTables,
     flatten,
@@ -20,6 +21,7 @@ from src.core.profile_tables import (
     with_claims,
     write_back,
 )
+from src.core.source_ledger import passage_catalog
 from src.core.source_urls import attestation_match_key
 
 logger = logging.getLogger(__name__)
@@ -136,7 +138,9 @@ def _embedded_item_is_complete(item: Any) -> bool:
             else []
         )
         excerpts_complete = isinstance(support, list) and all(
-            str(entry.get("excerpt") or "").strip() for entry in support if isinstance(entry, dict)
+            "passageId" in entry or str(entry.get("excerpt") or "").strip()
+            for entry in support
+            if isinstance(entry, dict)
         )
         return (
             isinstance(source_ids, list)
@@ -149,10 +153,53 @@ def _embedded_item_is_complete(item: Any) -> bool:
     return True
 
 
-def _drop_incomplete_embedded_evidence(profile: dict[str, Any]) -> int:
-    """Remove model claims that lack the complete evidence identity they assert."""
+class InvalidPassageSelection(ValueError):
+    """Safe findings about failed selections before any claim rows are removed."""
+
+    def __init__(self, findings: list[str]):
+        super().__init__("Invalid source passage selection")
+        self.findings = findings
+
+
+def _selection_issue(item: Any, catalog: dict[str, dict[str, str]]) -> str | None:
+    support = item.get("supportingEvidence") if isinstance(item, dict) else None
+    available = any(catalog.values())
+    if not isinstance(support, list):
+        return "malformed passage selection" if support is not None and available else None
+    selected = False
+    for entry in support:
+        if not isinstance(entry, dict):
+            if available:
+                return "malformed passage selection"
+            continue
+        if "passageId" in entry:
+            try:
+                _selected_excerpt(entry, catalog)
+            except ValueError as error:
+                return str(error)
+            selected = True
+        elif available and "excerpt" not in entry:
+            return "malformed passage selection"
+    if selected and item.get("sourceIds") != [
+        entry.get("sourceId") for entry in support if isinstance(entry, dict)
+    ]:
+        return "passage selection that does not match the claim's source IDs"
+    return None
+
+
+def _drop_incomplete_embedded_evidence(
+    profile: dict[str, Any], catalog: dict[str, dict[str, str]]
+) -> int:
+    """Reject invalid selections before filtering incomplete legacy claims."""
 
     tables = flatten(profile)
+    findings = [
+        f"{row.claim_field}[{row.ordinal}] has a {issue}."
+        for row in tables.claims
+        if (issue := _selection_issue(row.raw, catalog))
+    ]
+    if findings:
+        raise InvalidPassageSelection(findings)
     kept = [row for row in tables.claims if _embedded_item_is_complete(row.raw)]
     dropped = len(tables.claims) - len(kept)
     if dropped:
@@ -204,7 +251,7 @@ class EvidenceSupport(StrictModel):
     # Gemini sometimes returns a complete source paragraph even when asked for a
     # short excerpt. Keep parsing bounded by the captured snapshot ceiling; the
     # deterministic source ledger verifies and shortens it before persistence.
-    excerpt: str = Field(min_length=1, max_length=12_000)
+    excerpt: str = Field(min_length=1, max_length=MAX_SNAPSHOT_TEXT)
     snapshot_sha256: str | None = Field(default=None, alias="snapshotSha256")
 
 
@@ -258,13 +305,48 @@ class ClaimAttribution(StrictModel):
     claims: list[ClaimAttributionEntry] = Field(min_length=1)
 
 
+class PassageSelection(StrictModel):
+    """A complete passage from one source in the current operational catalog."""
+
+    source_id: str = Field(alias="sourceId", min_length=1)
+    passage_id: str = Field(alias="passageId", pattern="^[a-f0-9]{16}$")
+
+
+def _selected_excerpt(value: dict[str, Any], catalog: dict[str, dict[str, str]]) -> str:
+    if "excerpt" in value:
+        raise ValueError("passage selection attempting to override its excerpt")
+    try:
+        selection = PassageSelection.model_validate(value)
+    except ValueError as error:
+        raise ValueError("malformed passage selection") from error
+    passage = catalog.get(selection.source_id, {}).get(selection.passage_id)
+    if not passage:
+        raise ValueError("passage selection with an unknown or stale ID")
+    return passage
+
+
+def _resolve_passage(value: Any, info: ValidationInfo) -> Any:
+    """Expand wire-only selections. Never let a supplied quote override a selection."""
+    if not isinstance(value, dict) or "passageId" not in value:
+        return value
+    excerpt = _selected_excerpt(value, info.context or {})
+    return {"sourceId": value.get("sourceId"), "excerpt": excerpt}
+
+
 class EvidenceClaimItem(StrictModel):
     """One high-risk generated value with evidence identity attached at creation."""
 
     value: str = Field(min_length=1)
     evidence_role: Literal["direct_evidence", "general_practice"] = Field(alias="evidenceRole")
     source_ids: list[str] = Field(alias="sourceIds")
-    supporting_evidence: list[EvidenceSupport] = Field(alias="supportingEvidence")
+    supporting_evidence: list[
+        Annotated[
+            EvidenceSupport,
+            BeforeValidator(
+                _resolve_passage, json_schema_input_type=PassageSelection | EvidenceSupport
+            ),
+        ]
+    ] = Field(alias="supportingEvidence")
 
     @model_validator(mode="after")
     def validate_support(self) -> "EvidenceClaimItem":
@@ -284,7 +366,7 @@ class EmbeddedCorrectionSupport(StrictModel):
     """One bounded verbatim span for a correction-only evidence item."""
 
     source_id: str = Field(alias="sourceId", min_length=1)
-    excerpt: str = Field(min_length=1, max_length=600)
+    excerpt: str = Field(min_length=1, max_length=MAX_PERSISTED_SUPPORT_EXCERPT)
 
 
 class EmbeddedCorrectionClaimItem(StrictModel):
@@ -292,7 +374,15 @@ class EmbeddedCorrectionClaimItem(StrictModel):
 
     value: str = Field(min_length=1, max_length=1_000)
     evidence_role: Literal["direct_evidence", "general_practice"] = Field(alias="evidenceRole")
-    supporting_evidence: list[EmbeddedCorrectionSupport] = Field(
+    supporting_evidence: list[
+        Annotated[
+            EmbeddedCorrectionSupport,
+            BeforeValidator(
+                _resolve_passage,
+                json_schema_input_type=PassageSelection | EmbeddedCorrectionSupport,
+            ),
+        ]
+    ] = Field(
         alias="supportingEvidence",
         max_length=1,
     )
@@ -360,6 +450,25 @@ class EmbeddedEvidenceCorrection(StrictModel):
         if any(item.evidence_role != "direct_evidence" for item in items):
             raise ValueError("Risk, forensic, and detection corrections require direct evidence")
         return self
+
+
+MAX_REPAIR_TARGETS = 12
+
+
+class EvidencePatch(StrictModel):
+    """One replacement for a server-selected item or missing class."""
+
+    target_id: str = Field(alias="targetId", min_length=1, max_length=32)
+    claim_field: str = Field(alias="claimField", min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=1000)
+    evidence_role: Literal["direct_evidence"] = Field(alias="evidenceRole")
+    supporting_evidence: list[PassageSelection] = Field(
+        alias="supportingEvidence", min_length=1, max_length=1
+    )
+
+
+class TargetedEvidenceCorrection(StrictModel):
+    patches: list[EvidencePatch] = Field(min_length=1, max_length=MAX_REPAIR_TARGETS)
 
 
 # TODO(embedded-evidence-v1): Remove string compatibility after three successful
@@ -560,7 +669,9 @@ EVIDENCE_ENHANCEMENT_MODELS: dict[str, type[StrictModel]] = {
 }
 
 
-def parse_threat_profile_response(response: Any) -> dict[str, Any]:
+def parse_threat_profile_response(
+    response: Any, *, sources: Iterable[Mapping[str, Any]] = ()
+) -> dict[str, Any]:
     """Return a validated profile from parsed or deferred JSON output."""
 
     parsed = getattr(response, "parsed", None)
@@ -590,35 +701,45 @@ def parse_threat_profile_response(response: Any) -> dict[str, Any]:
             "Unwrapped %d evidence object(s) from non-claim string arrays before profile validation",
             unwrapped,
         )
-    dropped = _drop_incomplete_embedded_evidence(payload)
+    catalog = passage_catalog(sources)
+    dropped = _drop_incomplete_embedded_evidence(payload, catalog)
     if dropped:
         logger.warning(
             "Discarded %d incomplete embedded evidence item(s) before profile validation",
             dropped,
         )
-    profile = ThreatProfile.model_validate(payload)
+    profile = ThreatProfile.model_validate(payload, context=catalog)
     return profile.model_dump(mode="json", by_alias=True)
 
 
-def parse_embedded_evidence_correction(response: Any) -> dict[str, Any]:
-    """Return one locally validated high-risk evidence correction."""
-
+def _correction_payload(response: Any) -> dict[str, Any]:
     parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, EmbeddedEvidenceCorrection):
-        correction = parsed
-    elif isinstance(parsed, dict):
-        correction = EmbeddedEvidenceCorrection.model_validate(deepcopy(parsed))
-    else:
-        text_parts = [
-            str(getattr(part, "text", ""))
-            for part in (getattr(response, "content", None) or [])
-            if getattr(part, "type", None) == "text" and str(getattr(part, "text", "")).strip()
-        ]
-        if not text_parts:
-            raise ValueError("Model response did not include embedded evidence JSON")
-        correction = EmbeddedEvidenceCorrection.model_validate(
-            _load_model_json("\n".join(text_parts))
-        )
+    if isinstance(parsed, (EmbeddedEvidenceCorrection, TargetedEvidenceCorrection)):
+        return parsed.model_dump(mode="json", by_alias=True)
+    if isinstance(parsed, dict):
+        return deepcopy(parsed)
+    text_parts = [
+        str(getattr(part, "text", ""))
+        for part in (getattr(response, "content", None) or [])
+        if getattr(part, "type", None) == "text" and str(getattr(part, "text", "")).strip()
+    ]
+    if not text_parts:
+        raise ValueError("Model response did not include embedded evidence JSON")
+    return _load_model_json("\n".join(text_parts))
+
+
+def parse_targeted_correction(response: Any) -> TargetedEvidenceCorrection:
+    return TargetedEvidenceCorrection.model_validate(_correction_payload(response))
+
+
+def parse_embedded_evidence_correction(
+    response: Any, *, sources: Iterable[Mapping[str, Any]] = ()
+) -> dict[str, Any]:
+    """Return one locally validated high-risk evidence correction."""
+    payload = _correction_payload(response)
+    correction = EmbeddedEvidenceCorrection.model_validate(
+        payload, context=passage_catalog(sources)
+    )
     return correction.model_dump(mode="json", by_alias=True)
 
 

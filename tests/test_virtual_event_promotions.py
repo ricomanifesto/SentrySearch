@@ -1,5 +1,6 @@
 from src.domain.report_access import ReportAccessScope
 from copy import deepcopy
+from hashlib import sha256
 import asyncio
 from datetime import datetime, timezone
 import json
@@ -107,6 +108,9 @@ def test_synthesis_never_receives_promotion_or_its_untagged_prose(monkeypatch, t
     if tag_location == "dossier":
         dossier += r" \[Virtual Event\]"
     sources = [safe] if tag_location == "dossier" else [safe, promotion]
+    for source in sources:
+        snapshot = source["contentSnapshot"]
+        snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
     generator._research_evidence = lambda _: SimpleNamespace(
         content=[SimpleNamespace(type="text", text=dossier)], web_search_sources=sources
     )

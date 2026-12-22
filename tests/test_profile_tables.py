@@ -1,6 +1,7 @@
 """Flat profile relations: lossless round trip, stable identity, one classification."""
 
 from copy import deepcopy
+from hashlib import sha256
 import json
 
 import pytest
@@ -29,7 +30,7 @@ OPERATIONAL_SOURCE = {
     "contentSnapshot": {
         "status": "captured",
         "capturedAt": "2026-08-15T12:00:00+00:00",
-        "sha256": "a" * 64,
+        "sha256": sha256(CAPTURED_TEXT.encode()).hexdigest(),
         "text": CAPTURED_TEXT,
     },
 }

@@ -7,19 +7,21 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from enum import StrEnum
+from hashlib import sha256
 import json
 import logging
 import re
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 
-from src.core.generation_failures import EvidenceCoverageError
+from src.core.generation_failures import EvidenceAttestationError, EvidenceCoverageError
 from src.core.profile_tables import (
     CLAIM_FIELDS,
     AttributionRow,
     ClaimRow,
     ClaimSupportRow,
     ProfileTables,
+    SourceRow,
     flatten,
     item_text,
     render,
@@ -28,6 +30,7 @@ from src.core.profile_tables import (
     with_claims,
     write_back,
 )
+from src.core.evidence_limits import MAX_PERSISTED_SUPPORT_EXCERPT, MAX_SNAPSHOT_TEXT
 from src.core.source_urls import canonical_source_url
 from src.domain.reports import (
     ClaimAttributionStatus,
@@ -74,7 +77,8 @@ for _claim_class, _claim_field, _field_path in CLAIM_FIELDS:
 
 _MARKDOWN_LINK = re.compile(r"\]\((https?://[^)\s]+)\)")
 _SUPPORT_TOKEN = re.compile(r"[a-z0-9][a-z0-9._/-]{2,}")
-MAX_PERSISTED_SUPPORT_EXCERPT = 600
+_MAX_PASSAGE_CHOICES = 24
+_MAX_PASSAGE_JSON_CHARS = 4096
 _SUPPORT_STOPWORDS = frozenset(
     {
         "and",
@@ -133,7 +137,7 @@ def _claim_anchor_tokens(claim: str) -> frozenset[str]:
     return frozenset(
         token
         for token in _SUPPORT_TOKEN.findall(claim.casefold())
-        if token not in _SUPPORT_STOPWORDS
+        if len(token.rstrip(".")) >= 3 and token.rstrip(".") not in _SUPPORT_STOPWORDS
     )
 
 
@@ -146,7 +150,13 @@ def _support_has_claim_anchor(
     tokens = _claim_anchor_tokens(claim) if claim_tokens is None else claim_tokens
     if not tokens:
         return False
-    return any(match.group(0) in tokens for match in _SUPPORT_TOKEN.finditer(excerpt.casefold()))
+    # A complete passage can add punctuation to a standalone indicator. A
+    # period-insensitive word match alone cannot anchor a longer assertion.
+    folded = claim.casefold()
+    return any(
+        token in tokens or token == folded + "."
+        for token in _SUPPORT_TOKEN.findall(excerpt.casefold())
+    )
 
 
 _DETAIL_TOKEN = re.compile(r"\w+(?:[./:-]\w+|,(?=\d)\d+)*%?")
@@ -237,7 +247,11 @@ def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
     """Screen obvious additions and lost caveats. Token presence cannot prove entailment."""
 
     claim = _detail_text(claim)
-    passages = [_detail_text(text).casefold() for text in excerpts]
+    passages = []
+    for text in excerpts:
+        if _drops_heading_context(claim, text):
+            return False
+        passages.append(_detail_text(text).casefold())
     quantities = _quantities(claim.casefold())
     if quantities and not quantities.issubset(
         quantity for passage in passages for quantity in _quantities(passage)
@@ -268,27 +282,116 @@ def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
     return True
 
 
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+# A list marker can follow a colon in the same sentence as its heading.
+# Split before that marker so later items retain the governing context.
+_LIST_MARKER = re.compile(r"(?:\d+\.(?!\d)|\(?\d+\)|[-*•–—])")
+_NUMBERED_ITEM_END = re.compile(r"(?<!\d)(?<!\d\.)\d+\.$")
+_SENTENCE_BREAK = re.compile(
+    rf"\n\n?|\u2028|(?<=[.!?])[^\S\n\u2028]+|(?<=:)(?<!\d:)[^\S\n\u2028]*(?={_LIST_MARKER.pattern})"
+)
 _LIST_HEADING = re.compile(r"\b(?:the following|these)\b", re.IGNORECASE)
-_LIST_MARKER = re.compile(r"(?:\d{1,2}[.)]|[-*•])(?:\s|$)")
+_SOFTWARE_LIST = re.compile(
+    r"\b(?:builds|versions|releases|packages|products|applications)\b", re.IGNORECASE
+)
+_HEADING_SEPARATOR = re.compile(r":(?!/|\d)")
+
+
+# Preserve the reader's distinction between an observation and examples,
+# conditions or instructions, including a heading above nested subsections.
+_NON_OBSERVATIONAL = re.compile(
+    r"\b(?:examples?|hypothes[ie]s|hypothetical(?:ly)?|scenarios?|suppos(?:e|ing)|imagine|"
+    r"assum(?:e|ing)|samples?|illustrative|mock|simulat(?:ed|ion)|expected|"
+    r"if|when|unless|whenever|before|after|once|while|until|except|whether|"
+    r"conditional|conditions?|would|can|will|must|shall|probabl[ey]|unlikely|reportedly|"
+    r"disput(?:ed|es?)|contested|contradict(?:ed|ory)|refuted)\b|\?",
+    re.IGNORECASE,
+)
+_ADVISORY = re.compile(
+    r"\b(?:should|recommend(?:s|ed|ations?)?|suggest(?:s|ed|ions?)?|advis(?:e|es|ed)|"
+    r"best practices?|guidance|instructions?|advice)\b",
+    re.IGNORECASE,
+)
+_INSTRUCTION = re.compile(
+    r"^(?:please )?(?:monitor|watch|check|search|query|review|inspect|collect|look for|"
+    r"alert on|enable|consider|verify|correlate|capture|track|filter|create|configure|set up|"
+    r"run|isolate|block|revoke|preserve|investigate|identify|disable|restore|rebuild)\b"
+    r"(?! (?:of|is|was|complete|shows?|returned|recorded|showed|confirmed|revealed|found|results?|output)\b)",
+    re.IGNORECASE,
+)
+
+
+def has_heading_qualifier(title: str) -> bool:
+    """Identify headings that govern the meaning of their entire section."""
+    title = _detail_text(title)
+    return bool(
+        _scope_tokens(title.casefold()) & (_NEGATION | _UNCERTAINTY | _SCOPE)
+        or _NON_OBSERVATIONAL.search(title)
+        or _ADVISORY.search(title)
+        or _INSTRUCTION.match(title)
+    )
+
+
+def _drops_heading_context(claim: str, passage: str) -> bool:
+    # A nested heading can introduce a stronger caveat than its parent.
+    prefix, separator, _ = passage.rpartition("\u2028")
+    if not separator:
+        return False
+    title = _detail_text(prefix)
+    if re.match(re.escape(title) + r"(?!\w)", claim, re.IGNORECASE):
+        return False
+    # Advice may support an instruction, but it cannot establish a past result.
+    return bool(
+        _NON_OBSERVATIONAL.search(title)
+        or (
+            (
+                _ADVISORY.search(title)
+                or any(_INSTRUCTION.match(line.strip()) for line in prefix.splitlines())
+            )
+            and not _INSTRUCTION.match(claim)
+        )
+    )
+
+
+def _qualified_list_heading(sentence: str) -> bool:
+    """A qualifier must govern the list, not a statement following a label."""
+    # Preserve nested headings such as "Section: Possible builds:" without
+    # treating a time or URL in ordinary prose as the start of a list.
+    if ":" in sentence:
+        heading = " ".join(_HEADING_SEPARATOR.split(sentence)[:-1])
+        if _scope_tokens(_detail_text(heading).casefold()) & (_NEGATION | _UNCERTAINTY | _SCOPE):
+            return True
+    # Unstructured prose normally binds just the next sentence. Explicit
+    # software lists can continue across several flattened items.
+    cue = _LIST_HEADING.search(sentence)
+    if not cue:
+        return False
+    words = _scope_tokens(_detail_text(sentence).casefold())
+    return bool(
+        (cue.group().casefold() == "the following" and words & _NEGATION)
+        or (_SOFTWARE_LIST.search(sentence) and words & (_NEGATION | _UNCERTAINTY | _SCOPE))
+    )
+
+
+def introduces_qualified_section(block: str) -> bool:
+    """Retain a preceding list introduction when a subsection starts."""
+    last = re.split(r"(?<=[.!?])\s+", _detail_text(block))[-1]
+    return (last.endswith(":") and has_heading_qualifier(last)) or _qualified_list_heading(last)
 
 
 def _list_heading_start(snapshot: str, boundaries: list[int], left: int) -> int:
     """Walk back over consecutive numbered or bulleted items to their heading."""
-    cursor = left
-    while cursor:
-        previous = snapshot[boundaries[cursor - 1] : boundaries[cursor]].strip()
-        if _LIST_HEADING.search(previous):
-            return cursor - 1
-        if _LIST_MARKER.match(previous):
-            cursor -= 1
-        elif cursor > 1 and _LIST_MARKER.match(
-            snapshot[boundaries[cursor - 2] : boundaries[cursor - 1]]
-        ):
-            cursor -= 2
-        else:
+    marked = _LIST_MARKER.match(snapshot, boundaries[left])
+    heading = left
+    for cursor in range(left - 1, -1, -1):
+        previous = snapshot[boundaries[cursor] : boundaries[cursor + 1]]
+        if previous.endswith("\n\n"):
             break
-    return left
+        previous = previous.strip()
+        if _LIST_HEADING.search(previous) or (marked and previous.endswith(":")):
+            heading = cursor
+        if not marked or not _LIST_MARKER.match(previous):
+            break
+    return heading
 
 
 def _bounded_support_excerpt(
@@ -308,11 +411,73 @@ def _bounded_support_excerpt(
     return sentences.pop()
 
 
+def _passage_boundaries(snapshot: str) -> list[int]:
+    # In flattened lists, a numbered marker may follow arbitrary delimiters
+    # or only whitespace. Its period belongs to the item, never a sentence end.
+    boundaries = [0]
+    section = 0
+    previous = 0
+    flattened_list = False
+    for match in _SENTENCE_BREAK.finditer(snapshot):
+        # Captured HTML starts the list on a new line and resumes prose
+        # after a paragraph break. Nested items share the outer heading.
+        if match.group() == "\n":
+            flattened_list = True
+            continue
+        if match.group() == "\n\n":
+            flattened_list = False
+            previous = match.end()
+            section = len(boundaries)
+            boundaries.append(previous)
+            continue
+        if flattened_list:
+            continue
+        if match.group() == "\u2028":
+            # A heading can contain punctuation. Keep every sentence of the
+            # title when it qualifies the section.
+            title = snapshot[boundaries[section] : match.start()]
+            if has_heading_qualifier(title):
+                del boundaries[section + 1 :]
+                flattened_list = True
+            else:
+                previous = match.end()
+                boundaries.append(previous)
+            continue
+        # A heading can itself be numbered. Later markers may change style
+        # or disappear entirely, so only an explicit paragraph break releases
+        # a qualified list. Oversized contexts are withheld by the resolver.
+        sentence = snapshot[previous : match.start()]
+        if _qualified_list_heading(sentence):
+            flattened_list = True
+            continue
+        marker = _NUMBERED_ITEM_END.search(snapshot, previous, match.start())
+        previous = match.end()
+        if marker:
+            start = boundaries[-1]
+            if _LIST_MARKER.match(snapshot, start):
+                continue
+            # A preamble can separate the heading from the first marker.
+            prefix = snapshot[start : marker.start()]
+            if _LIST_HEADING.search(prefix):
+                boundaries.append(marker.start())
+                continue
+        boundaries.append(match.end())
+    boundaries.append(len(snapshot))
+    return boundaries
+
+
 def source_passage(snapshot: str, excerpt: str) -> str | None:
     """Resolve a verbatim selection to one unambiguous, complete passage."""
+    return _resolve_passage(snapshot, excerpt)[0]
+
+
+def _resolve_passage(snapshot: str, excerpt: str) -> tuple[str | None, str]:
+    """Keep the cause of rejection alongside the decision made by the resolver."""
+    if len(snapshot) > MAX_SNAPSHOT_TEXT:
+        return None, "capture_limit"
     if not excerpt or len(excerpt) > MAX_PERSISTED_SUPPORT_EXCERPT:
-        return None
-    boundaries = [0, *(match.end() for match in _SENTENCE_BREAK.finditer(snapshot)), len(snapshot)]
+        return None, "context_too_long"
+    boundaries = _passage_boundaries(snapshot)
     passage = None
     start = snapshot.find(excerpt)
     while start != -1:
@@ -320,24 +485,128 @@ def source_passage(snapshot: str, excerpt: str) -> str | None:
         if (start and snapshot[start - 1].isalnum() and excerpt[0].isalnum()) or (
             end < len(snapshot) and snapshot[end].isalnum() and excerpt[-1].isalnum()
         ):
-            return None
+            return None, "truncated_boundary"
         left = bisect_right(boundaries, start) - 1
         right = bisect_right(boundaries, end - 1)
+        # A capped prefix cannot attest the final window, even if the excerpt
+        # ends earlier within it. A following qualifier or digit may be missing.
+        if len(snapshot) == MAX_SNAPSHOT_TEXT and right == len(boundaries) - 1:
+            return None, "capture_limit"
         before = _DETAIL_TOKEN.findall(snapshot[boundaries[left] : start].casefold())
         after = _DETAIL_TOKEN.findall(snapshot[end : boundaries[right]].casefold())
         # Dropping a scope word on either side can reverse the selected meaning.
         if set(before[-1:] + after[:1]) & (_SCOPE | _NEGATION | _UNCERTAINTY):
-            return None
+            return None, "dropped_qualifier"
         # A list heading can carry the distinction between advice and observation.
         left = _list_heading_start(snapshot, boundaries, left)
         context = snapshot[boundaries[left] : boundaries[right]].strip()
-        if len(context) > MAX_PERSISTED_SUPPORT_EXCERPT or (passage and context != passage):
-            return None
+        if len(context) > MAX_PERSISTED_SUPPORT_EXCERPT:
+            return None, "context_too_long"
+        if passage and context != passage:
+            return None, "conflicting_contexts"
         passage = context
         start = snapshot.find(excerpt, start + 1)
     if passage != excerpt and passage and not material_details_supported(excerpt, [passage]):
-        return None
-    return passage
+        return None, "dropped_qualifier"
+    return (passage, "") if passage else (None, "not_verbatim")
+
+
+def _verified_selection(
+    value: str, excerpt: str, claim_tokens: frozenset[str], snapshot_text: str
+) -> tuple[str, str | None, str]:
+    selected = _bounded_support_excerpt(value, excerpt, claim_tokens=claim_tokens)
+    if not selected:
+        return selected, None, "exceeds the excerpt limit (context_too_long)"
+    if not _support_has_claim_anchor(value, selected, claim_tokens=claim_tokens):
+        return selected, None, "has no lexical claim anchor"
+    context, failure = _resolve_passage(snapshot_text, selected)
+    return selected, context, f"lacks unambiguous source context ({failure})" if failure else ""
+
+
+def _snapshot_matches_digest(text: object, digest: object) -> bool:
+    return isinstance(text, str) and bool(text) and sha256(text.encode()).hexdigest() == digest
+
+
+def verify_generation_snapshots(sources: Iterable[Mapping[str, Any]]) -> None:
+    """Check the whole capture before generation, including legacy raw excerpt sources."""
+    for source in sources:
+        snapshot = source.get("contentSnapshot")
+        if not isinstance(snapshot, Mapping) or snapshot.get("status") != "captured":
+            continue
+        if not _snapshot_matches_digest(snapshot.get("text"), snapshot.get("sha256")):
+            raise EvidenceAttestationError("Captured snapshot does not match its digest")
+
+
+def _selectable_passages(source: SourceRow) -> dict[str, str]:
+    """Keep complete, uniquely resolvable passages within a per-source prompt budget."""
+    text = source.snapshot_text
+    if (
+        not source.captured_snapshot
+        or not source.url
+        or len(text) > MAX_SNAPSHOT_TEXT
+        or not _snapshot_matches_digest(text, source.snapshot_sha256)
+    ):
+        return {}
+    identity = json.dumps(
+        [
+            source.source_id,
+            source.url,
+            source.snapshot_final_url,
+            source.snapshot_sha256,
+            source.snapshot_captured_at,
+        ]
+    )
+    boundaries = _passage_boundaries(text)
+    # A capture at the prefix limit may have cut the final sentence mid-word.
+    count = len(boundaries) - 1 - int(len(text) == MAX_SNAPSHOT_TEXT)
+    if count <= 0:
+        return {}
+    # Start at both ends and bisect the gaps. Even with long navigation
+    # sections or repetitive lists we examine at most 129 candidate windows.
+    positions = [0, count - 1]
+    for parts in (2, 4, 8, 16, 32, 64, 128):
+        positions.extend(round(i * (count - 1) / parts) for i in range(1, parts, 2))
+        if parts >= count - 1:
+            break
+    passages: dict[str, str] = {}
+    for position in dict.fromkeys(positions):
+        if len(passages) >= _MAX_PASSAGE_CHOICES:
+            break
+        end = boundaries[position + 1]
+        sentence = text[boundaries[position] : end].strip()
+        if (
+            not _claim_anchor_tokens(sentence)
+            or _LIST_MARKER.fullmatch(sentence)
+            or sentence.endswith(":")
+        ):
+            continue
+        left = _list_heading_start(text, boundaries, position)
+        passage = text[boundaries[left] : end].strip()
+        if len(passage) > MAX_PERSISTED_SUPPORT_EXCERPT or text.count(passage) != 1:
+            continue
+        key = sha256((identity + passage).encode()).hexdigest()[:16]
+        proposed = {**passages, key: passage}
+        if len(json.dumps([{"passages": proposed}], indent=2)) > _MAX_PASSAGE_JSON_CHARS:
+            continue
+        if source_passage(text, passage) == passage:
+            passages = proposed
+    return passages
+
+
+def passage_catalog(sources: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
+    """Rebuild request-local choices from the current admitted snapshots only."""
+    choices: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    for record in sources:
+        source = SourceRow.from_record(record)
+        sid = source.source_id
+        if sid in seen:
+            choices.pop(sid, None)
+            continue
+        seen.add(sid)
+        if sid and record.get("evidencePurpose") == "operational":
+            choices[sid] = _selectable_passages(source)
+    return choices
 
 
 def _flat_label_sources(tables: ProfileTables) -> set[str]:
@@ -435,6 +704,7 @@ def derive_embedded_attribution(
     tables: ProfileTables,
     *,
     require_complete_classes: bool = False,
+    original_ordinals: Mapping[str, int] | None = None,
 ) -> tuple[ProfileTables, EvidenceCoverageError | None]:
     """Derive schema-5 attribution and verify support against captured snapshots.
 
@@ -458,22 +728,20 @@ def derive_embedded_attribution(
     kept: list[ClaimRow] = []
     records: list[tuple[str | None, dict[str, Any]]] = []
     support_rows: list[ClaimSupportRow] = []
-    discarded_findings: list[str] = []
-    discarded_count = 0
+    rejected: dict[str, str] = {}
     for claim_class, claim_field, _ in CLAIM_FIELDS:
         if claim_field not in tables.present_fields:
             continue
         surviving = 0
         for row in tables.field_rows(claim_field):
-            claim_index = row.ordinal
+            claim_index = (original_ordinals or {}).get(row.claim_id, row.ordinal)
             if not row.embedded:
                 value = item_text(row.raw)
                 if value:
                     if embedded_count:
-                        discarded_findings.append(
+                        rejected[row.claim_id] = (
                             f"{claim_field}[{claim_index}] uses a legacy string without embedded evidence."
                         )
-                        discarded_count += 1
                     else:
                         kept.append(replace(row, raw=value))
                         surviving += 1
@@ -509,20 +777,12 @@ def derive_embedded_attribution(
                         f"{claim_field}[{claim_index}] support excerpt is not verbatim in {source_id}."
                     )
                     continue
-                persisted_excerpt = _bounded_support_excerpt(
-                    value, excerpt, claim_tokens=claim_tokens
+                persisted_excerpt, context, reason = _verified_selection(
+                    value, excerpt, claim_tokens, snapshot_text
                 )
-                if not _support_has_claim_anchor(
-                    value, persisted_excerpt, claim_tokens=claim_tokens
-                ):
-                    item_findings.append(
-                        f"{claim_field}[{claim_index}] support excerpt in {source_id} has no lexical claim anchor."
-                    )
-                    continue
-                context = source_passage(snapshot_text, persisted_excerpt)
                 if not context:
                     item_findings.append(
-                        f"{claim_field}[{claim_index}] support in {source_id} lacks unambiguous source context."
+                        f"{claim_field}[{claim_index}] support excerpt in {source_id} {reason}."
                     )
                     continue
                 selected.append(persisted_excerpt)
@@ -558,8 +818,9 @@ def derive_embedded_attribution(
                 item_findings.append(f"{claim_field}[{claim_index}] has no valid evidence role.")
 
             if item_findings:
-                discarded_findings.extend(item_findings)
-                discarded_count += 1
+                # A broken quote also invalidates the support list. Report the
+                # first actionable cause only once for the original claim.
+                rejected[row.claim_id] = item_findings[0]
                 continue
             kept.append(replace(row, raw=value))
             surviving += 1
@@ -595,18 +856,19 @@ def derive_embedded_attribution(
     findings: list[str] = []
     if not records:
         findings.append("No high-risk item carried embedded evidence.")
-    if discarded_findings or require_complete_classes:
+    missing_classes: list[str] = []
+    if rejected or require_complete_classes:
         observed_classes = {record["claimClass"] for _, record in records}
         missing_classes = sorted(HIGH_RISK_CLAIM_CLASSES - observed_classes)
         if missing_classes:
-            findings.extend(discarded_findings)
+            findings.extend(rejected.values())
             findings.append(
                 "Embedded evidence is missing required claim classes: " + ", ".join(missing_classes)
             )
-        elif discarded_findings:
+        elif rejected:
             logger.warning(
                 "Discarded %d unsupported embedded claim(s) while preserving complete schema-5 coverage",
-                discarded_count,
+                len(rejected),
             )
 
     if findings:
@@ -616,12 +878,18 @@ def derive_embedded_attribution(
             "sourceObservations": [],
             "indicatorObservations": [],
             "blockingFindings": findings,
-            "summary": {"safetyFindings": 0, "coverageFindings": len(findings)},
+            "summary": {
+                "safetyFindings": 0,
+                "coverageFindings": len(findings),
+                "failedItems": len(rejected),
+            },
         }
         document = dict(gated.document)
         document["evidenceAdmissibility"] = assessment
         return gated.with_document(document), EvidenceCoverageError(
             "Generated report has incomplete embedded high-risk evidence",
+            rejected_claims=rejected,
+            missing_classes=tuple(missing_classes),
             findings=findings,
             assessment=assessment,
         )

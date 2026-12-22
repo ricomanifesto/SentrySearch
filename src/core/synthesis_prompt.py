@@ -216,7 +216,7 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 8. If the attested research is limited, acknowledge this limitation in the relevant sections
 9. Every item in riskFactors, every forensic-artifact array, every IOC array, behavioralIndicators, and every mitigation-and-response array MUST be an object with value, evidenceRole, sourceIds, and supportingEvidence; never emit a plain string in those arrays
 10. Preserve each sourceId exactly as supplied and use only those IDs inside the high-risk item it supports
-11. Use evidenceRole direct_evidence with one or more exact sourceIds for every target-specific fact, artifact, indicator, detection, or response action. For each sourceId, supportingEvidence MUST contain one object with the same sourceId and a short excerpt copied verbatim from that source's contentSnapshot.text
+11. Use evidenceRole direct_evidence with one or more exact sourceIds for every target-specific fact, artifact, indicator, detection, or response action. For each sourceId, supportingEvidence MUST contain one object with the same sourceId and a passageId copied exactly from the keys of that source's passages map. Read the entire passage including its heading. Do not return excerpt text or use a source without a matching passage
 12. evidenceRole general_practice is allowed only for generic mitigation guidance; it MUST use empty sourceIds and supportingEvidence lists and MUST NOT assert a target-specific fact
 13. Sources marked context_only or excluded_non_operational in the source catalog MUST NOT appear in primarySources or support high-risk items
 14. Documentation, reserved, special-use, training, tabletop, and fictional infrastructure MUST NOT appear in operational IOC fields or target-specific actions
@@ -227,9 +227,9 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 19. The completed report MUST retain at least one verified item in each high-risk claim class: threat activity in riskFactors, a forensic artifact, a detection indicator, and mitigation actions covering preventiveMeasures, detectionMethods, and responseActions. Use direct_evidence from the attested catalog whenever supported; use general_practice only for generic defensive guidance in mitigationAndResponse (such as preventiveMeasures, detectionMethods, or responseActions) without asserting target-specific facts. Do not invent IOCs or target-specific claims when the attested sources omit them
 
 For each supported high-risk item, append exactly this embedded evidence shape to
-the relevant empty array. If any source ID or verbatim excerpt is unavailable,
+the relevant empty array. If any source ID or supporting passage is unavailable,
 omit the item instead of returning a partially populated object:
-{{"value": "Supported claim", "evidenceRole": "direct_evidence", "sourceIds": ["S1"], "supportingEvidence": [{{"sourceId": "S1", "excerpt": "Exact verbatim span copied from contentSnapshot.text"}}]}}
+{{"value": "Supported claim", "evidenceRole": "direct_evidence", "sourceIds": ["S1"], "supportingEvidence": [{{"sourceId": "S1", "passageId": "Exact key from S1 passages"}}]}}
 
 Remember: Accuracy and source verification are more important than completeness.
 

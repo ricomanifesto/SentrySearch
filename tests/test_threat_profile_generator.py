@@ -1,4 +1,5 @@
 from copy import deepcopy
+from hashlib import sha256
 import json
 from threading import Barrier
 from types import SimpleNamespace
@@ -193,6 +194,14 @@ def test_structured_synthesis_catalog_exposes_only_captured_operational_sources(
 def captured_research_sources(monkeypatch):
     """Keep generator tests deterministic at the new source-capture boundary."""
 
+    text = (
+        "Remote access. example.exe. HTTPS callbacks. Process creation. "
+        "Unexpected service creation. Application control. Monitor service creation. "
+        "Isolate affected host. Rebuild compromised systems. "
+        "Example Threat malware analysis and mitigation. No unauthorized access was reported."
+    )
+    digest = sha256(text.encode()).hexdigest()
+
     def capture(sources):
         return [
             {
@@ -202,13 +211,8 @@ def captured_research_sources(monkeypatch):
                     "capturedAt": "2026-08-15T12:00:00+00:00",
                     "finalUrl": source["url"],
                     "contentType": "text/plain",
-                    "sha256": "a" * 64,
-                    "text": (
-                        "Remote access. example.exe. HTTPS callbacks. Process creation. "
-                        "Unexpected service creation. Application control. Monitor service creation. "
-                        "Isolate affected host. Rebuild compromised systems. "
-                        "Example Threat malware analysis and mitigation. No unauthorized access was reported."
-                    ),
+                    "sha256": digest,
+                    "text": text,
                     "pageAge": source.get("page_age"),
                 },
             }
@@ -245,7 +249,7 @@ def captured_research_sources(monkeypatch):
                 "reason": "Captured test source.",
                 "ruleId": "source.captured-operational-content",
                 "snapshotStatus": "captured",
-                "snapshotSha256": "a" * 64,
+                "snapshotSha256": source["contentSnapshot"]["sha256"],
                 "snapshotCapturedAt": "2026-08-15T12:00:00+00:00",
                 "snapshotFinalUrl": source.get("url"),
                 "pageAge": source.get("page_age"),
@@ -798,6 +802,23 @@ def test_generation_separates_web_research_from_structured_synthesis(
     ]
 
 
+def _repeat_captured_passages(monkeypatch):
+    """Supply valid snapshots that cannot offer a unique passage."""
+    from src.core import threat_profile_generator as generator_module
+
+    capture = generator_module.capture_source_snapshots
+
+    def capture_repeated(sources):
+        records = capture(sources)
+        for record in records:
+            snapshot = record["contentSnapshot"]
+            snapshot["text"] += " " + snapshot["text"]
+            snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
+        return records
+
+    monkeypatch.setattr(generator_module, "capture_source_snapshots", capture_repeated)
+
+
 @pytest.mark.parametrize(
     "invalid_evidence",
     [
@@ -805,6 +826,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "nonverbatim_excerpt",
         "material_detail",
         "clipped_context",
+        "passage_selection",
         "parallel_map",
         "schema_shape",
     ],
@@ -851,6 +873,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     monkeypatch.setattr(generator, "_research_evidence", lambda _tool_name: research_response)
 
     valid_profile = generated_embedded_profile(threat_profile_data)
+    targeted = invalid_evidence not in {"parallel_map", "schema_shape"}
     if invalid_evidence == "parallel_map":
         invalid_profile = deepcopy(threat_profile_data)
     elif invalid_evidence == "schema_shape":
@@ -870,6 +893,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
         else:
             first_item["supportingEvidence"][0]["excerpt"] = "Not present in captured content"
     profiles = [invalid_profile, valid_profile]
+    offered = []
     requests: list[dict] = []
     synthesis_responses: list[SimpleNamespace] = []
     profile_request_count = 0
@@ -877,7 +901,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     def request_model(**kwargs):
         nonlocal profile_request_count
         requests.append(kwargs)
-        is_evidence_correction = kwargs["response_format"] is EmbeddedEvidenceCorrection
+        is_evidence_correction = kwargs["response_format"] is not ThreatProfile
         if is_evidence_correction:
             payload = generated_evidence_correction(valid_profile)
             parsed = EmbeddedEvidenceCorrection.model_validate(payload)
@@ -890,6 +914,38 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
                 if invalid_evidence == "schema_shape" and profile_request_count == 1
                 else ThreatProfile.model_validate(profile)
             )
+        if targeted:
+            prompt = kwargs["messages"][0]["content"][0]["text"]
+            assert "passageId" in prompt
+            catalog = prompt.split("BEGIN ATTESTED OPERATIONAL SOURCE CATALOG")[1].split(
+                "END ATTESTED OPERATIONAL SOURCE CATALOG"
+            )[0]
+            passages = json.loads(catalog)[0]["passages"]
+            offered.append(passages)
+            pid = next(key for key, text in passages.items() if text == "Remote access.")
+            support = [{"sourceId": "S1", "passageId": pid}]
+            if is_evidence_correction:
+                [target] = json.loads(
+                    prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0]
+                )
+                assert target["allowedFields"] == ["riskFactors"]
+                if invalid_evidence in {"passage_selection", "material_detail"}:
+                    assert "material detail" in target["reason"]
+                payload = {
+                    "patches": [
+                        {
+                            **payload["riskFactor"],
+                            "supportingEvidence": support,
+                            "targetId": target["targetId"],
+                            "claimField": "riskFactors",
+                        }
+                    ]
+                }
+            elif invalid_evidence == "passage_selection":
+                risk = payload["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+                risk["supportingEvidence"] = support
+                risk["value"] += " was confirmed in 2034"
+            parsed = None
         response = SimpleNamespace(
             content=[SimpleNamespace(type="text", text=json.dumps(payload))],
             parsed=parsed,
@@ -922,6 +978,13 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert result["claimAttribution"]["generationShape"] == "embedded_evidence_items"
     assert len(requests) == 2
     assert "2034" not in result["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+    if targeted:
+        assert len(offered) == 2 and offered[0] == offered[1]
+        assert "passageId" not in json.dumps(result)
+        assert (
+            result["claimAttribution"]["claims"][0]["supportingEvidence"][0]["excerpt"]
+            == "Remote access."
+        )
     if invalid_evidence == "clipped_context":
         assert result["threatIntelligence"]["riskAssessment"]["riskFactors"] == ["Remote access"]
         assert (
@@ -944,7 +1007,10 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
         assert "copy one short verbatim excerpt" in correction_text
         assert "supportingEvidence" in correction_text
         assert "reuse at least one exact nontrivial token" in normalized_correction_text
-        assert "one detection indicator" in correction_text
+        if targeted:
+            assert "one detection indicator" not in correction_text
+        else:
+            assert "one detection indicator" in correction_text
     assert requests[1]["provider"] == requests[0]["provider"]
     assert "fallback_models" not in requests[0]
     assert "fallback_models" not in requests[1]
@@ -968,11 +1034,16 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert any(update.message == expected_correction_message for update in progress_updates)
     assert progress_updates[-1].stage is GenerationStage.FINALIZING
     assert requests[0]["response_format"] is ThreatProfile
-    assert requests[1]["response_format"] is (
-        ThreatProfile if invalid_evidence == "schema_shape" else EmbeddedEvidenceCorrection
-    )
+    if targeted:
+        assert requests[1]["response_format"].__name__ == "TargetedEvidenceCorrection"
+    else:
+        assert requests[1]["response_format"] is (
+            ThreatProfile if invalid_evidence == "schema_shape" else EmbeddedEvidenceCorrection
+        )
     assert requests[1]["max_tokens"] == (65536 if invalid_evidence == "schema_shape" else 8192)
-    if invalid_evidence != "schema_shape":
+    if targeted:
+        assert "exactly four" not in correction_text
+    elif invalid_evidence != "schema_shape":
         assert "exactly four" in correction_text
         assert "claimField chosen from the schema enum" in correction_text
     assert requests[0]["retry_policy"].max_attempts == 1
@@ -1005,6 +1076,8 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
     profile["referencesAndIntelligenceSharing"]["sources"][0]["url"] = source_url
     profile["operationalGuidance"]["communityResources"][0]["url"] = source_url
     correction = generated_evidence_correction(profile)
+    # A parallel map triggers the canonical legacy correction with a usable catalog.
+    profile["claimAttribution"] = deepcopy(threat_profile_data["claimAttribution"])
     profile["threatIntelligence"]["riskAssessment"]["riskFactors"][0]["supportingEvidence"] = []
 
     payloads = iter((profile, correction))
@@ -1251,15 +1324,15 @@ def test_generation_prioritizes_admitted_statement_without_forcing_citation(
         result = []
         for item in batch:
             _, destination, text = items[int(item["url"].rsplit("/", 1)[1])]
+            text += " Malware detection and mitigation. Application control. Monitor service creation. Isolate affected host. Rebuild compromised systems."
             result.append(
                 {
                     **item,
                     "contentSnapshot": {
                         "status": "captured",
                         "finalUrl": f"https://{destination}/notice",
-                        "sha256": item["sourceId"][1:] * 64,
-                        "text": text
-                        + " Malware detection and mitigation. Application control. Monitor service creation. Isolate affected host. Rebuild compromised systems.",
+                        "sha256": sha256(text.encode()).hexdigest(),
+                        "text": text,
                     },
                 }
             )
@@ -1330,3 +1403,25 @@ def test_generation_prioritizes_admitted_statement_without_forcing_citation(
         if used
         else ["S2 was admitted as a possible first-party statement. No retained claim cites it."]
     )
+
+
+def test_generation_stops_when_all_captured_passages_repeat(monkeypatch):
+    from unittest.mock import Mock
+    from src.core.generation_failures import EvidenceUnavailableError
+
+    _repeat_captured_passages(monkeypatch)
+    monkeypatch.setattr("src.core.threat_profile_generator.create_model_client", SimpleNamespace)
+    generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+    research = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="Example evidence")],
+        web_search_sources=[
+            {"url": "https://research.vendor-security.com/report", "title": "Example report"}
+        ],
+        usage=SimpleNamespace(),
+    )
+    monkeypatch.setattr(generator, "_research_evidence", lambda _: research)
+    request = Mock(side_effect=AssertionError("No usable passage was offered"))
+    monkeypatch.setattr(generator, "_request_model", request)
+    with pytest.raises(EvidenceUnavailableError, match="passage"):
+        generator.get_threat_intelligence("Example Threat")
+    request.assert_not_called()

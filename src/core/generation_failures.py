@@ -47,6 +47,18 @@ class EvidenceCoverageError(EvidenceGateError):
     generation_error_code = GenerationErrorCode.EVIDENCE_INCOMPLETE
     retryable = True
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        rejected_claims: Mapping[str, str] | None = None,
+        missing_classes: tuple[str, ...] = (),
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(message, **kwargs)
+        self.rejected_claims = dict(rejected_claims or {})
+        self.missing_classes = missing_classes
+
 
 class EvidenceAdmissibilityError(EvidenceGateError):
     """Raised when attested evidence is unsafe for operational use."""

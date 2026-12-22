@@ -1,0 +1,1017 @@
+"""Complete evidence selections at the synthesis and correction boundary."""
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from src.core.evidence_admissibility import classify_research_sources
+from src.core.source_snapshot import capture_source_snapshot, visible_source_text
+
+from src.core import source_ledger as ledger
+from src.core.threat_profile_schema import (
+    parse_embedded_evidence_correction,
+    parse_threat_profile_response,
+)
+from tests.test_threat_profile_generator import (
+    generated_embedded_profile,
+    generated_evidence_correction,
+)
+
+
+def _source(text, sid="S1"):
+    return {
+        "sourceId": sid,
+        "url": "https://research.example.org/events",
+        "evidencePurpose": "operational",
+        "contentSnapshot": {
+            "status": "captured",
+            "text": text,
+            "sha256": sha256(text.encode()).hexdigest(),
+        },
+    }
+
+
+def _response(payload):
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(payload))])
+
+
+def test_catalog_offers_only_complete_resolvable_context():
+    heading = "Monitor the following events. 1. Timeouts. 2. Failed logins."
+    text = heading + " No access was reported. Access was reported. No Access was reported."
+    source = _source(text)
+    original = deepcopy(source)
+    passages = ledger.passage_catalog([source])["S1"]
+    assert source == original
+    assert passages == ledger.passage_catalog([original])["S1"]
+    assert heading in passages.values()
+    assert "Failed logins." not in passages.values()
+    assert "Access was reported." not in passages.values()
+    assert "No Access was reported." in passages.values()
+    assert not ledger.passage_catalog([_source("Repeated. Repeated.")])["S1"]
+    for passage in passages.values():
+        assert ledger.source_passage(text, passage) == passage
+
+
+def test_catalog_has_bounded_whole_passages_and_excludes_capture_cutoff():
+    exact = "A" * 599 + "."
+    over = "B" * 600 + "."
+    text = f"{over} {exact} " + "C" * 10797
+    assert len(text) == 12000
+    assert list(ledger.passage_catalog([_source(text)])["S1"].values()) == [exact]
+    tail = "Context. " * 1000 + "X" * 2880 + ". " + "truncated " * 11 + "fragment"
+    assert len(tail) == 12000
+    assert "truncated " not in str(ledger.passage_catalog([_source(tail)]))
+    many = " ".join(f"Record number {i} appeared." for i in range(300))
+    choices = ledger.passage_catalog([_source(many)])["S1"]
+    assert "Record number 299 appeared." in choices.values()
+    assert 1 < len(choices) <= 24
+    assert len(json.dumps(choices, indent=2)) <= 4096
+
+
+def test_actual_capture_and_classification_offer_late_evidence_with_bounded_cost(monkeypatch):
+    tail = "Service alerts may indicate unauthorized access."
+    text = " ".join(f"Navigation entry {i} " + "x" * 530 + "." for i in range(20)) + " " + tail
+    source = {
+        "url": "https://lab.org/report",
+        "sourceId": "S1",
+        "title": "Malware detection report",
+    }
+    monkeypatch.setattr(
+        "src.core.source_snapshot.socket.getaddrinfo",
+        lambda *_, **kwargs: [(0, 0, 0, "", ("8.8.8.8", 443))],
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=text))
+    ) as client:
+        snapshot = capture_source_snapshot(source, client=client)
+    [classified] = classify_research_sources([{**source, "contentSnapshot": snapshot}])
+    assert classified["evidencePurpose"] == "operational"
+    choices = ledger.passage_catalog([classified])["S1"]
+    assert tail in choices.values()
+    assert len(json.dumps(choices, indent=2)) <= 4096
+
+
+def test_selection_resolves_before_both_validators_and_persists_only_snapshot_support(
+    threat_profile_data,
+):
+    text = "No remote access was reported."
+    source = _source(text)
+    [pid] = ledger.passage_catalog([source])["S1"]
+    profile = generated_embedded_profile(threat_profile_data)
+    risk = profile["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+    risk.update(
+        value=text, sourceIds=["S1"], supportingEvidence=[{"sourceId": "S1", "passageId": pid}]
+    )
+    correction = generated_evidence_correction(profile)
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    repaired = parse_embedded_evidence_correction(_response(correction), sources=[source])
+    for item in [
+        parsed["threatIntelligence"]["riskAssessment"]["riskFactors"][0],
+        repaired["riskFactor"],
+    ]:
+        [support] = item["supportingEvidence"]
+        assert support["excerpt"] == text
+        assert "passageId" not in support
+    only = {"threatIntelligence": parsed["threatIntelligence"]}
+    ledger.materialize_embedded_claim_evidence(only, [source])
+    [record] = only["claimAttribution"]["claims"]
+    assert record["supportingEvidence"] == [
+        {"sourceId": "S1", "excerpt": text, "snapshotSha256": source["contentSnapshot"]["sha256"]}
+    ]
+    risk["value"] = "Remote access was reported."
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    with pytest.raises(ledger.EvidenceCoverageError):
+        ledger.materialize_embedded_claim_evidence(
+            {"threatIntelligence": parsed["threatIntelligence"]}, [source]
+        )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "unknown",
+        "wrong_source",
+        "stale",
+        "recaptured",
+        "tamper",
+        "url",
+        "withheld",
+        "duplicate",
+        "clipped",
+    ],
+)
+def test_cannot_rebind_or_override_a_passage(threat_profile_data, defect):
+    source = _source("Remote access. Service activity.")
+    pid = next(iter(ledger.passage_catalog([source])["S1"]))
+    sources = [source, _source("Remote access. Service activity.", "S2")]
+    support = {"sourceId": "S1", "passageId": pid}
+    if defect == "unknown":
+        support["passageId"] = "missing"
+    elif defect == "wrong_source":
+        support["sourceId"] = "S2"
+    elif defect == "stale":
+        sources[0] = _source("Remote access. Different context.")
+    elif defect == "recaptured":
+        source["contentSnapshot"]["capturedAt"] = "2026-01-01"
+    elif defect == "tamper":
+        source["contentSnapshot"]["text"] += " Extra text."
+    elif defect == "url":
+        source["url"] += "/other"
+    elif defect == "withheld":
+        source["evidencePurpose"] = "context_only"
+    elif defect == "duplicate":
+        sources.append(deepcopy(source))
+    elif defect == "clipped":
+        support["excerpt"] = "Remote access"
+    profile = generated_embedded_profile(threat_profile_data)
+    risk = profile["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+    risk.update(sourceIds=[support["sourceId"]], supportingEvidence=[support])
+    with pytest.raises(ValueError, match="passage"):
+        parse_threat_profile_response(_response(profile), sources=sources)
+    with pytest.raises(ValueError, match="passage"):
+        parse_embedded_evidence_correction(
+            _response(generated_evidence_correction(profile)), sources=sources
+        )
+
+
+_BUILD = "Copperleaf Agent build 2.4.301.6"
+_BUILD_QUOTE = f"Logs recorded {_BUILD}"
+
+
+def _capture_with_tail(quote, size=12000):
+    text = (
+        "Threat detection report. Remote access. example.exe. Unexpected service creation. "
+        "Application control. Monitor service creation. Isolate affected host. "
+    )
+    text += "x" * (size - len(text) - len(quote) - 2) + ". " + quote
+    source = _source(text)
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    return source
+
+
+@pytest.mark.parametrize("size", [12000, 12001])
+def test_raw_build_cannot_use_an_unfinished_capture_window(size):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+    from tests.conftest import build_threat_profile_data
+
+    source = _capture_with_tail(_BUILD_QUOTE, size)
+    assert _BUILD_QUOTE not in ledger.passage_catalog([source])["S1"].values()
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    forensic = profile["forensicArtifacts"]
+    forensic["fileSystemArtifacts"] = []
+    forensic["logArtifacts"] = []
+    [artifact] = forensic["networkArtifacts"]
+    artifact["value"] = _BUILD
+    artifact["supportingEvidence"][0]["excerpt"] = _BUILD_QUOTE
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("capture_limit" in reason for reason in caught.value.findings)
+
+
+def test_reassessment_rechecks_the_capture_window_even_when_the_digest_matches():
+    from src.core.evidence_admissibility import assess_profile_evidence
+    from src.core.generation_failures import EvidenceAdmissibilityError
+    from tests.test_evidence_admissibility import _build_claim
+
+    profile, _ = _build_claim(_BUILD, _BUILD_QUOTE)
+    [claim] = profile["claimAttribution"]["claims"]
+    [support] = claim["supportingEvidence"]
+    complete = _capture_with_tail(_BUILD_QUOTE, 11999)
+    support["snapshotSha256"] = complete["contentSnapshot"]["sha256"]
+    assert assess_profile_evidence(profile, [complete])["status"] == "passed"
+    capped = _capture_with_tail(_BUILD_QUOTE)
+    support["snapshotSha256"] = capped["contentSnapshot"]["sha256"]
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [capped])
+
+
+def test_cutoff_rejects_the_entire_final_window_but_preserves_earlier_sentences():
+    source = _capture_with_tail(_BUILD_QUOTE + " under review.")
+    text = source["contentSnapshot"]["text"]
+    assert ledger.source_passage(text, "Remote access") == "Remote access."
+    assert "Remote access." in ledger.passage_catalog([source])["S1"].values()
+    assert ledger.source_passage(text, _BUILD_QUOTE) is None
+    assert ledger.source_passage(text, _BUILD_QUOTE + " under review.") is None
+
+
+def test_flat_labels_do_not_bypass_the_capture_limit():
+    first = "x" * (11999 - len(_BUILD))
+    source = _source(first + " " + _BUILD)
+
+    def label(value):
+        return {
+            "value": value,
+            "sourceIds": ["S1"],
+            "evidenceRole": "direct_evidence",
+            "supportingEvidence": [{"sourceId": "S1", "excerpt": value}],
+        }
+
+    profile = {
+        "threatIntelligence": {"riskAssessment": {"riskFactors": [label(first)]}},
+        "forensicArtifacts": {"networkArtifacts": [label(_BUILD)]},
+    }
+    with pytest.raises(ledger.EvidenceCoverageError) as caught:
+        ledger.materialize_embedded_claim_evidence(profile, [source])
+    assert any(
+        "networkArtifacts[0]" in reason and "capture_limit" in reason
+        for reason in caught.value.findings
+    )
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_generation_rejects_changed_capture_before_legacy_or_mixed_support_can_be_saved(mixed):
+    from src.core.generation_failures import EvidenceAttestationError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+    from tests.conftest import build_threat_profile_data
+
+    text = (
+        "Remote access. example.exe. HTTPS callbacks. Process creation. "
+        "Unexpected service creation. Application control. Monitor service creation. "
+        "Isolate affected host. Rebuild compromised systems. Example malware detection report."
+    )
+    source = _source(text)
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    sources = [source]
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    if mixed:
+        second = _source("Remote access.", "S2")
+        second.update(
+            url="https://research.vendor-security.com/notice", title="Malware detection report"
+        )
+        sources.append(second)
+        [pid] = ledger.passage_catalog(sources)["S2"]
+        risk = profile["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+        risk["sourceIds"].append("S2")
+        risk["supportingEvidence"].append({"sourceId": "S2", "passageId": pid})
+    source["contentSnapshot"]["text"] += " New material."
+    assert not ledger.passage_catalog(sources)["S1"]
+    parsed = parse_threat_profile_response(SimpleNamespace(parsed=profile), sources=sources)
+    before = deepcopy(parsed)
+    with pytest.raises(EvidenceAttestationError, match="snapshot"):
+        _materialize_and_validate_evidence(parsed, sources)
+    assert parsed == before
+    source["contentSnapshot"]["text"] = text
+    _materialize_and_validate_evidence(parsed, sources)
+    assert parsed["claimAttribution"]["schemaVersion"] == "5"
+    [first, *rest] = parsed["claimAttribution"]["claims"][0]["supportingEvidence"]
+    assert first["snapshotSha256"] == sha256(text.encode()).hexdigest()
+    assert bool(rest) is mixed
+
+
+@pytest.mark.parametrize("timing", ["before_request", "before_gate", "before_schema_retry"])
+def test_stale_snapshot_is_terminal_without_retry_or_repair(threat_profile_data, timing):
+    from src.core.generation_failures import EvidenceAttestationError
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from src.core.threat_profile_schema import ThreatProfile
+
+    source = _source("Remote access.")
+    original = source["contentSnapshot"]["text"]
+    profile = generated_embedded_profile(threat_profile_data)
+    calls = []
+    if timing == "before_request":
+        source["contentSnapshot"]["text"] += " New material."
+
+    def request(**kwargs):
+        calls.append(kwargs["response_format"])
+        source["contentSnapshot"]["text"] = original + " New material."
+        return SimpleNamespace(parsed={} if timing == "before_schema_retry" else profile)
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = request
+    with pytest.raises(EvidenceAttestationError, match="snapshot") as caught:
+        generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=_catalog([source]),
+            research_response=SimpleNamespace(),
+            research_sources=[source],
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+    assert not caught.value.retryable
+    assert calls == ([] if timing == "before_request" else [ThreatProfile])
+
+
+@pytest.mark.parametrize("heading", ["The following builds were not detected:", "No evidence of:"])
+@pytest.mark.parametrize(
+    "items",
+    [
+        " 1. Marigold. 2. ",
+        " 1) Marigold. 2) ",
+        " • Marigold. • ",
+        " 1. Marigold; 2. ",
+        " 1. Marigold 2. ",
+        "1. Marigold,2. ",
+        "1. Marigold.2. ",
+        "1.Marigold!2. ",
+        "1.Marigold 2) Cedar. 3. ",
+        " *Marigold. *",
+        " (1) Marigold. (2) ",
+        " 10. Marigold; 11. Cedar 12. ",
+        "1. Marigold 2. Cedar / 3. ",
+        " 1. Marigold; 2. Cedar. 3. ",
+        "1. Marigold. 2. Cedar | 3. ",
+        "•Marigold. •",
+        "•Marigold•Cedar 3. ",
+        " product releases 1. Marigold; 2. ",
+    ],
+)
+@pytest.mark.parametrize("selection", ["raw", "id"])
+def test_list_items_cannot_drop_a_negative_heading(heading, items, selection):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    build = "Copperleaf Agent build 4.2.00.397"
+    numbered = f"{heading}{items}{build}."
+    source = _source(
+        "Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host. "
+        + numbered
+        + "\n\nIndependent service event."
+    )
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    choices = ledger.passage_catalog([source])["S1"]
+    parsed = _profile_citing_build(source, build, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert [text for text in choices.values() if build in text] == [numbered]
+    assert "Independent service event." in choices.values()
+    assert ledger.source_passage(source["contentSnapshot"]["text"], build + ".") is None
+
+
+def _profile_citing_build(source, build, selection):
+    from tests.conftest import build_threat_profile_data
+
+    choices = ledger.passage_catalog([source])["S1"]
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    forensic = profile["forensicArtifacts"]
+    forensic["fileSystemArtifacts"] = []
+    forensic["logArtifacts"] = []
+    [artifact] = forensic["networkArtifacts"]
+    artifact["value"] = build
+    quote = {"excerpt": build + "."}
+    if selection == "id":
+        [pid] = [key for key, text in choices.items() if build in text]
+        quote = {"passageId": pid}
+    artifact["supportingEvidence"] = [{"sourceId": "S1", **quote}]
+    return parse_threat_profile_response(_response(profile), sources=[source])
+
+
+@pytest.mark.parametrize("selection", ["raw", "id"])
+@pytest.mark.parametrize(
+    "heading,items",
+    [
+        ("No evidence of:", "Marigold."),
+        ("These builds were not detected.", "Marigold. Windmill."),
+        ("The following builds may be present.", "Marigold. Windmill."),
+        ("These software versions might be affected.", "Marigold. Windmill."),
+        ("No evidence of:", "a. Marigold. b."),
+        ("The following builds were not detected:", "Marigold. Windmill."),
+        ("Note: The following builds were not detected.", "Marigold. Windmill."),
+        ("Possible builds:", "Marigold. Windmill. Snowdrop."),
+    ],
+)
+def test_flattened_lists_do_not_lose_qualifiers(heading, items, selection):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    build = "Copperleaf Agent build 4.2.00.397"
+    text = f"{heading} {items} {build}."
+    source = _source(
+        "Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host. " + text
+    )
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    parsed = _profile_citing_build(source, build, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert ledger.source_passage(source["contentSnapshot"]["text"], build + ".") is None
+    assert text in ledger.passage_catalog([source])["S1"].values()
+
+
+def _capture_html_source(monkeypatch, html):
+    source = {
+        "url": "https://research.vendor-security.com/report",
+        "title": "Malware detection report",
+        "sourceId": "S1",
+    }
+    monkeypatch.setattr(
+        "src.core.source_snapshot.socket.getaddrinfo",
+        lambda *_, **kwargs: [(0, 0, 0, "", ("8.8.8.8", 443))],
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={"content-type": "text/html"}, text=html)
+        )
+    ) as client:
+        snapshot = capture_source_snapshot(source, client=client)
+    [source] = classify_research_sources([{**source, "contentSnapshot": snapshot}])
+    assert snapshot["text"] == visible_source_text(html)
+    return source
+
+
+@pytest.mark.parametrize("capture", ["html", "plain"])
+@pytest.mark.parametrize(
+    "intro",
+    [
+        "These findings may change.",
+        "The following findings may change.",
+        "Note: No attribution has been established.",
+        "Review of these findings is not complete.",
+        "Note: No attribution has been established as of 14:30.",
+        "Note: No attribution was made in 2025.",
+        "No attribution was reported at https://research.example.org/update.",
+    ],
+)
+def test_ordinary_qualification_keeps_later_facts_independently_selectable(
+    monkeypatch, capture, intro
+):
+    title = "Example Threat detection and mitigation report."
+    action = "Monitor service creation."
+    paragraphs = [
+        intro,
+        title,
+        *(f"Investigators reviewed the service records at site {site}." for site in range(12)),
+        action,
+    ]
+    if capture == "html":
+        html = "<html><body>" + "".join(f"<p>{text}</p>" for text in paragraphs) + "</body></html>"
+        source = _capture_html_source(monkeypatch, html)
+    else:
+        source = _source(" ".join(paragraphs))
+    text = source["contentSnapshot"]["text"]
+    assert source["evidencePurpose"] == "operational"
+    assert len(text) > 600
+    choices = ledger.passage_catalog([source])["S1"].values()
+    # Ambiguous list introductions retain the next sentence with the
+    # original qualifier. Neither that sentence nor later facts disappear.
+    if "these" in intro.casefold() or "the following" in intro.casefold():
+        assert ledger.source_passage(text, title) is None
+        title = f"{intro} {title}"
+    for passage in (title, *paragraphs[2:]):
+        assert ledger.source_passage(text, passage) == passage
+        assert passage in choices
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "1. The following builds were not detected:",
+        "Note: No evidence of:",
+        "Assessment: The following builds were not detected:",
+        "2) Findings — Possible builds:",
+        "1. No evidence of:",
+        "2) No evidence of:",
+        "• Possible builds:",
+    ],
+)
+@pytest.mark.parametrize(
+    "items",
+    [
+        "a. Marigold.<br>b. Windmill.<br>c. ",
+        "1. Marigold.<br>b. Windmill.<br>• ",
+        "• Marigold.<br>2. Windmill.<br>",
+        "Marigold.<br>Windmill.<br>",
+    ],
+)
+@pytest.mark.parametrize("selection", ["raw", "id"])
+def test_marked_html_heading_still_governs_ambiguous_list_tail(
+    monkeypatch, heading, items, selection
+):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    build = "Copperleaf Agent build 4.2.00.397"
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"<h2>{heading}</h2><p>{items}{build}.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    parsed = _profile_citing_build(source, build, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert ledger.source_passage(source["contentSnapshot"]["text"], build + ".") is None
+    [choice] = [text for text in ledger.passage_catalog([source])["S1"].values() if build in text]
+    assert choice.startswith(heading)
+
+
+@pytest.mark.parametrize("selection", ["raw", "id"])
+@pytest.mark.parametrize("position", ["first", "last"])
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "These builds were not detected.",
+        "The following builds may be present.",
+        "These applications were never observed.",
+        "Potentially affected packages",
+        "No trace of these releases",
+    ],
+)
+def test_qualified_html_section_protects_each_item_until_the_next_heading(
+    monkeypatch, heading, position, selection
+):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    build = "Copperleaf Agent build 4.2.00.397"
+    items = [build + ".", "Marigold.", "Windmill."]
+    if position == "last":
+        items.reverse()
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"<h2>{heading}</h2><p>{'<br>'.join(items)}</p>"
+        "<h2>Other findings</h2><p>Independent service event.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    parsed = _profile_citing_build(source, build, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    text = source["contentSnapshot"]["text"]
+    assert ledger.source_passage(text, build + ".") is None
+    assert ledger.source_passage(text, "Independent service event.") == "Independent service event."
+    choices = ledger.passage_catalog([source])["S1"].values()
+    [choice] = [passage for passage in choices if build in passage]
+    assert choice.startswith(heading)
+    assert "Independent service event." in choices
+
+
+@pytest.mark.parametrize("selection", ["raw", "id"])
+@pytest.mark.parametrize(
+    "section,intervening,release",
+    [
+        ("<h2>These builds were not detected.</h2>", "<h3>Windows</h3>", "h2"),
+        ("<h2>The following builds may be present.</h2>", "<ul><li>Marigold.</li></ul>", "h2"),
+        (
+            "<h2>These builds were <em>not</em> detected.</h2>",
+            "<h3>Linux</h3><p>Marigold.</p><h3>Windows</h3><h4>Endpoints</h4>",
+            "h1",
+        ),
+        (
+            "<h3>The following builds <span>may be</span> present.</h3>",
+            "<h4>Linux</h4><ol><li>Windmill.<ul><li>Marigold.</li></ul></li></ol>"
+            "<h5>Server</h5><p>Reports.</p><h4>Windows</h4>",
+            "h3",
+        ),
+        (
+            "<h2>Unconfirmed reports. Build findings.</h2>",
+            "<p>Linux.</p><ul><li>Marigold.</li></ul><p>Other products.</p>",
+            "h2",
+        ),
+        (
+            "<h3>Possible products.</h3>",
+            "<h4>These builds were not detected.</h4><h4>Windows</h4>",
+            "h2",
+        ),
+    ],
+)
+def test_qualified_heading_survives_descendants_and_intervening_lists(
+    monkeypatch, section, intervening, release, selection
+):
+    from src.core.evidence_admissibility import assess_profile_evidence
+    from src.core.generation_failures import EvidenceAdmissibilityError, EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    excluded = "Copperleaf Agent build 4.2.00.397"
+    observed = "Sequoia Agent build 5.1.03.405"
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"{section}{intervening}<p>{excluded}.</p>"
+        f"<{release}>Observations</{release}><p>{observed}.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    text = source["contentSnapshot"]["text"]
+    rejected = _profile_citing_build(source, excluded, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(rejected, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert ledger.source_passage(text, excluded + ".") is None
+    choices = ledger.passage_catalog([source])["S1"].values()
+    [passage] = [choice for choice in choices if excluded in choice]
+    assert passage.startswith(visible_source_text(section))
+    assert observed + "." in choices
+    accepted = _profile_citing_build(source, observed, selection)
+    _materialize_and_validate_evidence(accepted, [source])
+    stored, sources = json.loads(json.dumps([accepted, [source]]))
+    assert assess_profile_evidence(stored, sources)["status"] == "passed"
+    assert stored["forensicArtifacts"]["networkArtifacts"] == [observed]
+    # Reassess an older record with a verbatim but decontextualized quote
+    # against the same captured source and digest, bypassing generation.
+    unsafe = json.loads(json.dumps(stored).replace(observed, excluded))
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(unsafe, sources)
+
+
+@pytest.mark.parametrize("selection", ["raw", "id"])
+@pytest.mark.parametrize(
+    "claim", ["Logs recorded a failed login", "Logs recorded Copperleaf Agent build 4.2.00.397"]
+)
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Sample output",
+        "Simulated results",
+        "Hypothetical scenario",
+        "Sample output:",
+        "Simulated results.",
+        "Hypothetical scenario:",
+        "Expected result",
+        "Mock data",
+        "Illustrative output",
+        "Examples",
+        "Example Threat detection and mitigation report",
+        "Assuming a test account",
+        "When login auditing is enabled:",
+        "If the service is enabled.",
+        "Disputed reports.",
+        "Recommendations.",
+        "Monitoring guidance",
+        "Best practices",
+        "Suggested checks",
+        "Would these records appear?",
+    ],
+)
+def test_non_observational_heading_cannot_supply_a_bare_result(
+    monkeypatch, heading, claim, selection
+):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    subsection = "<h3>Windows</h3>" if heading.endswith((":", ".")) else ""
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"<h2>{heading}</h2>{subsection}<p>{claim}.</p>"
+        "<h2>Observations</h2><p>Independent service event.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    parsed = _profile_citing_build(source, claim, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    choices = ledger.passage_catalog([source])["S1"].values()
+    [passage] = [choice for choice in choices if claim in choice]
+    assert passage.startswith(heading)
+    assert ledger.source_passage(source["contentSnapshot"]["text"], claim + ".") != claim + "."
+    assert "Independent service event." in choices
+
+
+@pytest.mark.parametrize("selection", ["raw", "id"])
+@pytest.mark.parametrize(
+    "intro,subheading,claim",
+    [
+        (
+            "<h2>Software findings</h2><p>The following builds were not detected:</p>",
+            "Windows",
+            "Copperleaf Agent build 4.2.00.397",
+        ),
+        (
+            "<h2>Software findings</h2><p>The following builds were <em>not</em> detected:</p>"
+            "<h3>Linux</h3><p>Marigold.</p>",
+            "Windows",
+            "Copperleaf Agent build 4.2.00.397",
+        ),
+        ("<p>Sample output:</p>", "Windows", "Logs recorded a failed login"),
+        (
+            "<p>These builds were not detected.</p>",
+            "Windows",
+            "Copperleaf Agent build 4.2.00.397",
+        ),
+        ("<p><strong>Simulated</strong> results:</p>", "Windows", "Logs recorded a failed login"),
+        ("<h2>Internal findings</h2>", "Disputed reports.", "Logs recorded a failed login"),
+        (
+            "<h2>Internal findings</h2><h3>Linux</h3>",
+            "Sample output",
+            "Logs recorded a failed login",
+        ),
+        (
+            "<h2>Internal findings</h2><p>Logs were collected.</p>",
+            "Recommendations.",
+            "Logs recorded a failed login",
+        ),
+    ],
+)
+def test_introductory_and_nested_qualifications_survive_a_subheading(
+    monkeypatch, intro, subheading, claim, selection
+):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"{intro}<section><div><h3>{subheading}</h3><p>{claim}.</p></div></section>"
+        "<h2>Observations</h2><p>Independent service event.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    parsed = _profile_citing_build(source, claim, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(parsed, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert ledger.source_passage(source["contentSnapshot"]["text"], claim + ".") is None
+    choices = ledger.passage_catalog([source])["S1"].values()
+    [choice] = [text for text in choices if claim in text]
+    assert subheading in choice
+    assert "Independent service event." in choices
+    assert "Remote access." in choices
+
+
+def test_ordinary_prose_before_a_subheading_remains_independent(monkeypatch):
+    html = (
+        "<html><body><h2>Software findings</h2>"
+        "<p>Note: No attribution has been established.</p><h3>Windows</h3>"
+        "<p>Example Threat detection report.</p><p>Monitor service creation.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    choices = ledger.passage_catalog([source])["S1"].values()
+    assert "Note: No attribution has been established." in choices
+    assert "Monitor service creation." in choices
+
+
+def test_cited_instruction_keeps_recommendation_context(monkeypatch):
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+    from tests.conftest import build_threat_profile_data
+
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Isolate affected host. HTTPS callbacks. Process creation.</p>"
+        "<h2>Recommendations</h2><p>Monitor service creation.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    _materialize_and_validate_evidence(parsed, [source])
+    [record] = [
+        row
+        for row in parsed["claimAttribution"]["claims"]
+        if row["claimField"] == "detectionMethods"
+    ]
+    [support] = record["supportingEvidence"]
+    assert support["excerpt"].startswith("Recommendations")
+    assert support["excerpt"].endswith("Monitor service creation.")
+
+
+@pytest.mark.parametrize(
+    "title", ["Threat detection and mitigation report", "Review of findings", "Query results"]
+)
+def test_unqualified_heading_allows_independent_nested_sections(monkeypatch, title):
+    html = (
+        f"<html><body><h2>{title}</h2>"
+        "<p>Remote access.</p><h3>Logs</h3><p>Unexpected service creation.</p>"
+        "<ul><li>Monitor service creation.</li></ul><p>Isolate affected host.</p>"
+        "<h3>Windows</h3><p>Copperleaf Agent build 4.2.00.397.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    choices = ledger.passage_catalog([source])["S1"].values()
+    assert "Remote access." in choices
+    assert "Isolate affected host." in choices
+    assert "Copperleaf Agent build 4.2.00.397." in choices
+
+
+@pytest.mark.parametrize("heading", ["These were not found.", "The following might be present."])
+def test_legacy_intro_retains_qualification_for_its_first_statement(heading):
+    statement = "Copperleaf Agent build 4.2.00.397."
+    text = f"{heading} {statement} Independent service event."
+    assert ledger.source_passage(text, statement) is None
+    assert statement not in ledger.passage_catalog([_source(text)])["S1"].values()
+
+
+@pytest.mark.parametrize(
+    "tag,heading,extra",
+    [
+        ("ul", "No evidence of:", ""),
+        ("ol", "1. No evidence of:", "<li>b. Windmill.</li>"),
+        ("ol", "The following builds were not detected:", "<li>Windmill.</li>"),
+        ("ul", "No evidence of", "<li>Windmill.<ol><li>Snowdrop.</li></ol></li>"),
+    ],
+)
+@pytest.mark.parametrize("selection", ["raw", "id"])
+def test_html_list_protects_all_items_and_releases_following_finding(
+    monkeypatch, tag, heading, extra, selection
+):
+    from src.core.evidence_admissibility import assess_profile_evidence
+    from src.core.generation_failures import EvidenceAttestationError, EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    excluded = "Copperleaf Agent build 4.2.00.397"
+    observed = "Sequoia Agent build 5.1.03.405"
+    html = (
+        "<html><body><p>Example Threat detection and mitigation report. Remote access. example.exe. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host.</p>"
+        f"<p>{heading}</p><{tag}><li>Marigold.</li>{extra}<li>{excluded}.</li></{tag}>"
+        f"<p>{observed}.</p></body></html>"
+    )
+    source = _capture_html_source(monkeypatch, html)
+    snapshot = source["contentSnapshot"]
+    for cut in (snapshot["text"].index("Marigold"), snapshot["text"].index(observed) - 1):
+        assert visible_source_text(html, limit=cut) == snapshot["text"][:cut]
+    assert snapshot["sha256"] == sha256(snapshot["text"].encode()).hexdigest()
+    rejected = _profile_citing_build(source, excluded, selection)
+    with pytest.raises(EvidenceCoverageError) as caught:
+        _materialize_and_validate_evidence(rejected, [source])
+    assert any("networkArtifacts[0]" in finding for finding in caught.value.findings)
+    assert ledger.source_passage(snapshot["text"], excluded + ".") is None
+    accepted = _profile_citing_build(source, observed, selection)
+    _materialize_and_validate_evidence(accepted, [source])
+    stored, sources = json.loads(json.dumps([accepted, [source]]))
+    assert stored["forensicArtifacts"]["networkArtifacts"] == [observed]
+    assert assess_profile_evidence(stored, sources)["status"] == "passed"
+    ledger.assert_claim_attribution_consistent(stored)
+    ledger.assert_source_ledger_consistent(stored, stored["webSearchSources"]["primarySources"])
+    sources[0]["contentSnapshot"]["text"] = " ".join(snapshot["text"].split())
+    with pytest.raises(EvidenceAttestationError):
+        _materialize_and_validate_evidence(accepted, sources)
+
+
+@pytest.mark.parametrize("prefix", ["1. ", "•", "2) "])
+def test_numbered_or_bulleted_heading_keeps_its_own_qualifier(prefix):
+    claim = "Copperleaf Agent build 4.2.00.397."
+    heading = f"{prefix}No evidence of: 1. Marigold; 2. {claim}"
+    source = _source(f"Preamble. {heading}")
+    assert ledger.source_passage(source["contentSnapshot"]["text"], claim) is None
+    choices = ledger.passage_catalog([source])["S1"].values()
+    assert [choice for choice in choices if claim in choice] == [heading]
+
+
+def test_oversized_flat_list_cannot_supply_an_unqualified_tail():
+    claim = "Copperleaf Agent build 4.2.00.397."
+    text = "No evidence of: 1. " + "Marigold " * 70 + "2. " + claim
+    assert ledger.source_passage(text, claim) is None
+    assert all(
+        claim not in choice for choice in ledger.passage_catalog([_source(text)])["S1"].values()
+    )
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    ["Released in 2025.", "Affected version 2.4.301.6.", "Service level 2."],
+)
+def test_numeric_prose_keeps_independent_sentence_boundaries(preamble):
+    event = "Independent service event."
+    text = f"{preamble} {event}"
+    assert ledger.source_passage(text, event) == event
+    assert set(ledger.passage_catalog([_source(text)])["S1"].values()) == {preamble, event}
+
+
+@pytest.mark.parametrize(
+    "claim, passage, supported",
+    [
+        ("Backups were destroyed.", "Preserve backups.", False),
+        ("Backups were destroyed.", "Investigators found intact backups.", False),
+        ("Backups were destroyed.", "If attackers delete backups.", False),
+        ("Backups were destroyed.", "Backups were destroyed.", True),
+        ("example.exe", "Investigators found example.exe.", True),
+    ],
+)
+def test_terminal_punctuation_alone_cannot_support_a_new_claim(claim, passage, supported):
+    from src.core.generation_failures import EvidenceCoverageError
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+    from tests.conftest import build_threat_profile_data
+
+    source = _source(
+        "Example Threat detection and mitigation report. HTTPS callbacks. Process creation. "
+        "Unexpected service creation. Monitor service creation. Isolate affected host. " + passage
+    )
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    choices = ledger.passage_catalog([source])["S1"]
+    [pid] = [key for key, text in choices.items() if text == passage]
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    [risk] = profile["threatIntelligence"]["riskAssessment"]["riskFactors"]
+    risk.update(value=claim, supportingEvidence=[{"sourceId": "S1", "passageId": pid}])
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    if supported:
+        assert ("riskFactors", 0) in _materialize_and_validate_evidence(parsed, [source])
+    else:
+        with pytest.raises(EvidenceCoverageError) as caught:
+            _materialize_and_validate_evidence(parsed, [source])
+        assert any(
+            "riskFactors[0]" in finding and "anchor" in finding for finding in caught.value.findings
+        )
+
+
+def _catalog(sources):
+    passages = ledger.passage_catalog(sources)
+    return json.dumps(
+        [{**source, "passages": passages.get(source["sourceId"], {})} for source in sources]
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "absent",
+        "empty",
+        "malformed",
+        "fabricated",
+        "repeated",
+        "too_long",
+        "duplicate",
+        "lost_before_repair",
+    ],
+)
+def test_no_model_call_without_available_verified_passages(defect, threat_profile_data):
+    from src.core.generation_failures import EvidenceUnavailableError
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from src.core.threat_profile_schema import ThreatProfile
+
+    sources = [_source("Remote access.")]
+    if defect == "absent":
+        sources = []
+    elif defect == "repeated":
+        sources = [_source("Remote access. Remote access.")]
+    elif defect == "too_long":
+        sources = [_source("x" * 601)]
+    elif defect == "duplicate":
+        sources *= 2
+    catalog = _catalog(sources)
+    if defect == "empty":
+        catalog = "[]"
+    elif defect == "malformed":
+        catalog = "[null]"
+    elif defect == "fabricated":
+        catalog = json.dumps([{"sourceId": "S1", "passages": {"0" * 16: "Remote access."}}])
+    calls = []
+
+    def request(**kwargs):
+        calls.append(kwargs["response_format"])
+        if sources:
+            sources[0]["evidencePurpose"] = "context_only"
+        return SimpleNamespace(parsed=threat_profile_data)
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = request
+    with pytest.raises(EvidenceUnavailableError, match="passage") as caught:
+        generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=catalog,
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+    assert caught.value.assessment["status"] == "unassessed"
+    assert caught.value.assessment["blockingFindings"]
+    assert calls == ([ThreatProfile] if defect == "lost_before_repair" else [])

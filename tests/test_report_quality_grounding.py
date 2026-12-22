@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from typing import cast
@@ -1256,6 +1257,7 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
         out = []
         for source in sources:
             if "withheld-post" in source["url"]:
+                withheld_text = "Withheld blog mentions Python/Django."
                 out.append(
                     {
                         **dict(source),
@@ -1264,8 +1266,8 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
                             "capturedAt": "2026-12-18T00:00:00+00:00",
                             "finalUrl": source["url"],
                             "contentType": "text/plain",
-                            "sha256": "f" * 64,
-                            "text": "Withheld blog mentions Python/Django.",
+                            "sha256": sha256(withheld_text.encode()).hexdigest(),
+                            "text": withheld_text,
                         },
                     }
                 )
@@ -1278,7 +1280,7 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
                             "capturedAt": "2026-12-18T00:00:00+00:00",
                             "finalUrl": source["url"],
                             "contentType": "text/plain",
-                            "sha256": "a" * 64,
+                            "sha256": sha256(op_snapshot.encode()).hexdigest(),
                             "text": op_snapshot,
                         },
                     }

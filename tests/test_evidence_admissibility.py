@@ -1,4 +1,6 @@
 from copy import deepcopy
+from hashlib import sha256
+import json
 
 import pytest
 
@@ -398,3 +400,359 @@ def test_ip_indicator_rule_checks_every_address_a_value_covers(value, rule_id):
     from src.core.evidence_admissibility import _classify_indicator
 
     assert _classify_indicator("ips", value)[2] == rule_id
+
+
+_BUILD = "Copperleaf Agent build 2.4.301.6"
+
+
+def _build_claim(claim: str = _BUILD, excerpt: str = _BUILD):
+    source: dict = deepcopy(OPERATIONAL_SOURCE)
+    snapshot = source["contentSnapshot"]
+    snapshot["text"] = f"Threat detection report. {excerpt}"
+    snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
+    profile = {
+        "forensicArtifacts": {"networkArtifacts": [claim]},
+        "claimAttribution": {"schemaVersion": "5", "claims": []},
+    }
+    _append_claim(profile, claim_field="networkArtifacts", claim_index=0, claim=claim)
+    record = profile["claimAttribution"]["claims"][0]
+    record["claimClass"] = "forensic_artifact"
+    record["supportingEvidence"][0].update(excerpt=excerpt, snapshotSha256=snapshot["sha256"])
+    return profile, source
+
+
+def _materialize_build(software, excerpt):
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+
+    def item(value, excerpt):
+        return {
+            "value": value,
+            "evidenceRole": "direct_evidence",
+            "sourceIds": ["S1"],
+            "supportingEvidence": [{"sourceId": "S1", "excerpt": excerpt}],
+        }
+
+    _, source = _build_claim(software, excerpt)
+    other = item("Threat detection", "Threat detection report.")
+    profile = {
+        "webSearchSources": {"primarySources": []},
+        "referencesAndIntelligenceSharing": {},
+        "operationalGuidance": {},
+        "threatIntelligence": {"riskAssessment": {"riskFactors": [other]}},
+        "forensicArtifacts": {"networkArtifacts": [item(software, excerpt)]},
+        "detectionAndMitigation": {"behavioralIndicators": [other]},
+        "mitigationAndResponse": {"preventiveMeasures": [other]},
+    }
+    _materialize_and_validate_evidence(profile, [source])
+    return profile, source
+
+
+@pytest.mark.parametrize("label", ["version", "build"])
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Current",
+        "Affected",
+        "Installed",
+        "Latest",
+        "Vulnerable",
+        "Device",
+        "Firmware",
+        "Previous",
+        "Unsupported",
+        "Patched",
+        "Updated",
+        "Release",
+        "System",
+        "Operating",
+        "Prerelease",
+        "Client",
+        "Current Agent",
+        "Affected Browser",
+        "Device Client",
+        "Unpatched Application",
+        "Logs recorded Current",
+        "Logs recorded Installed",
+        "Logs recorded Device",
+        "Logs recorded Latest",
+        "The user agent reported Vulnerable",
+    ],
+)
+def test_generic_build_descriptions_cannot_identify_a_product(description, label):
+    text = f"{description} {label} 2.4.301.6"
+    with pytest.raises(EvidenceAdmissibilityError) as failure:
+        _materialize_build(text, text + ".")
+    assert failure.value.assessment["indicatorObservations"][0]["ruleId"] == "indicator.ip-invalid"
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        f"{_BUILD} was detected.",
+        f"Observed {_BUILD}.",
+        f"{_BUILD} was recorded.",
+    ],
+)
+def test_version_label_does_not_establish_an_event(claim):
+    with pytest.raises(EvidenceAdmissibilityError):
+        _materialize_build(claim, f"{_BUILD}.")
+
+
+@pytest.mark.parametrize(
+    ("claim", "excerpt"),
+    [
+        (f"{_BUILD} was detected.", f"{_BUILD} was observed."),
+        (f"Observed {_BUILD}.", f"Logs recorded {_BUILD}."),
+        (f"Recorded {_BUILD}.", f"Logs recorded {_BUILD}."),
+        (f"Logs recorded {_BUILD}.", f"The user agent reported {_BUILD}."),
+        (f"The user agent reported {_BUILD}.", f"{_BUILD} was recorded."),
+        (f"Observed {_BUILD} was recorded.", f"Observed {_BUILD} was recorded."),
+    ],
+)
+def test_quoted_version_does_not_license_a_changed_or_ambiguous_event(claim, excerpt):
+    profile, source = _build_claim(claim, excerpt)
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [source])
+
+
+@pytest.mark.parametrize(
+    "observation",
+    [
+        f"{_BUILD}.",
+        "CopperLeaf version 2.4.301.6.",
+        f"Observed {_BUILD}.",
+        f"{_BUILD} was detected.",
+        f"Logs recorded {_BUILD}.",
+        f"The user agent reported {_BUILD}.",
+    ],
+)
+def test_named_version_preserves_the_original_observation(observation):
+    profile, _ = _materialize_build(observation, observation)
+    assert profile["evidenceAdmissibility"]["status"] == "passed"
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("Prerelease", "version"),
+        ("Production", "build"),
+        ("Marigold", "version"),
+        ("PRERELEASE", "build"),
+        ("PreRelease", "build"),
+        ("Staging", "version"),
+        ("Prerelease Agent", "version"),
+        ("Production Client", "build"),
+    ],
+)
+def test_a_reporting_verb_does_not_identify_a_product(name, label):
+    software = f"{name} {label} 4.2.00.397"
+    with pytest.raises(EvidenceAdmissibilityError):
+        _materialize_build(software, f"Logs recorded {software}.")
+
+
+@pytest.mark.parametrize(
+    ("prefix", "excerpt"),
+    [
+        ("Logs did not record ", "product Marigold version 4.2.00.397."),
+        ("No such ", "product Marigold version 4.2.00.397."),
+        ("Product: Marigold. ", "Logs recorded Marigold version 4.2.00.397."),
+        ("", "Product: Marigold version 4.2.00.397 was not observed."),
+    ],
+)
+def test_one_word_product_designation_must_be_affirmative_and_in_the_cited_passage(prefix, excerpt):
+    profile, source = _build_claim("Marigold version 4.2.00.397", prefix + excerpt)
+    support = profile["claimAttribution"]["claims"][0]["supportingEvidence"][0]
+    support["excerpt"] = excerpt
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [source])
+
+
+@pytest.mark.parametrize(
+    ("software", "prefix"),
+    [
+        (_BUILD, "Logs recorded"),
+        ("Copperleaf Agent version 2.4.301.6", "Logs recorded"),
+        ("Copperleaf Agent Build 4.2.00.397", "Logs recorded"),
+        ("Copperleaf Agent Version 4.2.00.397", "Logs recorded"),
+        ("Marigold version 4.2.00.397", "Logs recorded product"),
+        ("Marigold build 4.2.00.397", "Product:"),
+        ("Marigold Browser version 4.2.00.397", "Logs recorded"),
+    ],
+)
+def test_named_version_survives_embedded_evidence_and_reassessment(software, prefix):
+    from src.core.source_ledger import assert_claim_attribution_consistent
+
+    number = software.split()[-1]
+    excerpt = f"{prefix} {software}."
+    profile, source = _materialize_build(software, excerpt)
+    stored = json.loads(json.dumps(profile))
+    assert_claim_attribution_consistent(stored)
+    assert stored["forensicArtifacts"]["networkArtifacts"] == [software]
+    resource = stored["operationalGuidance"]["communityResources"][0]
+    assert excerpt in resource["focus"]
+    assessment = assess_profile_evidence(stored, [source])
+    assert assessment["status"] == "passed"
+    assert assessment["indicatorObservations"] == []
+
+    original_focus = resource["focus"]
+    resource["focus"] = f"Not observed … {excerpt}"
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(stored, [source])
+
+    resource["focus"] = original_focus + f" … Address {number}."
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(stored, [source])
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "2.4.301.6",
+        "Version 2.4.301.6",
+        "Software build 2.4.301.6",
+        "Agent version 4.2.00.397",
+        "Agent version 2.4.301.6",
+        "Suspect Copperleaf Agent version 2.4.301.6",
+        "Application build 4.2.00.397",
+        "Denied Copperleaf Agent build 4.2.00.397",
+        "Suspect Copperleaf Agent version 4.2.00.397",
+        "4.2.00.397",
+        "Destination 4.2.00.397",
+        "Copperleaf Agent version 192.0.02.7",
+        "IP address 2.4.301.6",
+        "Destination build 2.4.301.6",
+        "Server-IP build 2.4.301.6",
+        "User-Agent version 2.4.301.6",
+        "Not-Observed version 2.4.301.6",
+        "No Evidence version 2.4.301.6",
+        "https://2.4.301.6/report",
+        f"{_BUILD}/24",
+        f"{_BUILD}:443",
+        f"{_BUILD}.test",
+        f"{_BUILD}.7",
+        f"{_BUILD}789",
+        f"{_BUILD}x",
+        f"{_BUILD} was the destination.",
+        f"Not {_BUILD}",
+        f"Possibly {_BUILD}",
+        f"Potential {_BUILD}",
+        f"Unlikely {_BUILD}",
+        f"Probably {_BUILD}",
+        f"Conceivably {_BUILD}",
+        f"No Evidence Of {_BUILD}",
+        "Observed Potential Copperleaf version 4.2.00.397",
+        "Unlikely Copperleaf version 4.2.00.397",
+        "Potential Agent build 2.4.301.6",
+        "Probably Client build 2.4.301.6",
+        "Neither Copperleaf build 2.4.301.6",
+        f"{_BUILD} contacted 2.4.301.6.",
+        f"Address 2.4.301.6. {_BUILD}.",
+        f"{_BUILD}. Address 2.4.301.6.",
+        "Copperleaf Agent version 02.4.3.6",
+    ],
+)
+def test_ambiguous_or_mixed_uses_stay_blocked_even_when_quoted(claim):
+    profile, source = _build_claim(claim, claim)
+    with pytest.raises(EvidenceAdmissibilityError) as failure:
+        assess_profile_evidence(profile, [source])
+    assert failure.value.assessment["indicatorObservations"][0]["ruleId"] == "indicator.ip-invalid"
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "Other Agent build 2.4.301.6",
+        "Copperleaf Agent Pro build 2.4.301.6",
+        "Copperleaf Agent build 2.4.301.60",
+        "Copperleaf Agent build 2.4.301.5. Other Agent build 2.4.301.6",
+        "Copperleaf Agent contacted 2.4.301.6",
+        f"{_BUILD} was not observed.",
+        f"{_BUILD} may be installed.",
+        f"{_BUILD} only affects test clients.",
+        f"{_BUILD}. Correction: the value is an address.",
+    ],
+)
+def test_support_must_affirm_the_same_named_version(excerpt):
+    profile, source = _build_claim(excerpt=excerpt)
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [source])
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "other", "hash", "stale", "duplicate", "context", "unbound", "partial"]
+)
+def test_build_exception_requires_claim_and_snapshot_binding(case):
+    profile, source = _build_claim()
+    claims = profile["claimAttribution"]["claims"]
+    if case == "missing":
+        claims.clear()
+    elif case == "other":
+        claims[0]["claim"] = "Another claim"
+    elif case == "hash":
+        claims[0]["supportingEvidence"][0]["snapshotSha256"] = "b" * 64
+    elif case == "stale":
+        # The cited text is intact and both stored hashes agree, but the capture changed.
+        snapshot = source["contentSnapshot"]
+        snapshot["text"] = "Updated report. " + snapshot["text"]
+    elif case == "duplicate":
+        claims.append(deepcopy(claims[0]))
+    elif case == "context":
+        snapshot = source["contentSnapshot"]
+        snapshot["text"] = f"Threat detection. No evidence of {_BUILD}."
+        snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
+        claims[0]["supportingEvidence"][0]["snapshotSha256"] = snapshot["sha256"]
+    elif case == "unbound":
+        profile["summary"] = _BUILD
+    elif case == "partial":
+        profile["forensicArtifacts"]["networkArtifacts"][0] = f"Not observed … {_BUILD}"
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [source])
+
+
+@pytest.mark.parametrize(
+    ("value", "rule"),
+    [
+        ("192.0.2.1", "indicator.ip-documentation"),
+        ("127.0.0.1", "indicator.ip-special-use"),
+        ("10.0.0.1", "indicator.ip-private-context"),
+        ("8.8.8.8", None),
+    ],
+)
+def test_address_rules_keep_precedence_over_version_labels(value, rule):
+    claim = f"Copperleaf Agent version {value}"
+    profile, source = _build_claim(claim, claim)
+    if rule in {"indicator.ip-documentation", "indicator.ip-special-use"}:
+        with pytest.raises(EvidenceAdmissibilityError) as failure:
+            assess_profile_evidence(profile, [source])
+        assessment = failure.value.assessment
+    else:
+        assessment = assess_profile_evidence(profile, [source])
+    assert [row["ruleId"] for row in assessment["indicatorObservations"]] == (
+        [rule] if rule else []
+    )
+
+
+def test_build_prose_does_not_exempt_structured_or_repeated_address():
+    profile, source = _build_claim()
+    profile["detectionAndMitigation"] = {"iocs": {"ips": [_BUILD]}}
+    _append_claim(profile, claim_field="ips", claim_index=0, claim=_BUILD)
+    with pytest.raises(EvidenceAdmissibilityError) as failure:
+        assess_profile_evidence(profile, [source])
+    assert failure.value.assessment["indicatorObservations"][0]["ruleId"] == "indicator.ip-invalid"
+
+
+def test_same_version_cannot_hide_conflicting_support_from_another_source():
+    profile, source = _build_claim()
+    _, other = _build_claim(excerpt=f"Not {_BUILD}.")
+    other["sourceId"] = "S2"
+    claim = profile["claimAttribution"]["claims"][0]
+    claim["sourceIds"].append("S2")
+    claim["supportingEvidence"].append(
+        {
+            "sourceId": "S2",
+            "excerpt": f"Not {_BUILD}.",
+            "snapshotSha256": other["contentSnapshot"]["sha256"],
+        }
+    )
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [source, other])
