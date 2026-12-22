@@ -1174,3 +1174,51 @@ def test_refusal_from_another_section_cancels_pending_evaluator_fallback():
         client.messages.create(**evaluation_request_options(), messages=[], access_denied=denied)
     assert len(requests) == len(client.call_log) == 1
     assert client.call_log[0].retryable is True
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        ({"limit_remaining": 0}, True),
+        ({"limit_remaining": 1, "effective_budget": {"remaining_usd": -0.01}}, True),
+        ({"limit_remaining": None, "effective_budget": {"remaining_usd": 0}}, True),
+        ({"limit_remaining": 2.5, "limit": 5, "usage": 100}, False),
+        ({"limit_remaining": None, "effective_budget": None}, False),
+        ({"limit_remaining": False}, None),
+        ({"limit_remaining": "0"}, None),
+        ({"effective_budget": ["0"]}, None),
+        (None, None),
+    ],
+)
+def test_spending_limit_uses_only_active_budgets(data, expected):
+    requests = []
+    with model_client([(200, {"data": data}, {})], requests) as client:
+        assert client.spending_limit_exhausted() is expected
+        assert not client.call_log
+    [request] = requests
+    assert request.method == "GET"
+    assert str(request.url) == "https://openrouter.test/api/v1/key"
+    assert request.headers["authorization"] == "Bearer test-key"
+    assert not request.content
+    assert max(request.extensions["timeout"].values()) <= 3
+
+
+@pytest.mark.parametrize(
+    "status,content",
+    [
+        (403, b'{"data":{"limit_remaining":0}}'),
+        (200, b"private-detail"),
+        (200, b'{"data":{"limit_remaining":-Infinity}}'),
+    ],
+)
+def test_unconfirmed_spending_limit_returns_unknown_without_provider_details(
+    status, content, caplog
+):
+    def respond(request):
+        return httpx.Response(status, content=content)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        assert client.spending_limit_exhausted() is None
+        assert not client.call_log
+    assert "private-detail" not in caplog.text
+    assert "test-key" not in caplog.text

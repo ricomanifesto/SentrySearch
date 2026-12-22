@@ -6,6 +6,9 @@ import logging
 import re
 from datetime import datetime
 from typing import Any, Mapping
+
+from markdown_it import MarkdownIt
+
 from src.core.evidence_admissibility import reader_evidence_admissibility
 from src.core.evidence_grounding import summarize_evidence_gaps
 from src.core.profile_tables import flatten
@@ -354,6 +357,50 @@ def claim_citations(data: Mapping[str, Any]) -> dict[tuple[str, int], str]:
             suffix = " " + " ".join(links)
         citations[(record.claim_field, index)] = suffix
     return citations
+
+
+def without_evaluation_markdown(markdown: str) -> str:
+    """Hide generated scores while retaining narrative and following source sections."""
+    if "**Quality " not in markdown and "## Quality Assessment Report" not in markdown:
+        return markdown
+
+    # Block positions let us slice the original text without rewriting citations
+    # or treating headings in quotes and fenced examples as report sections.
+    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", markdown)
+    blocks = MarkdownIt("commonmark").disable("inline").parse(markdown)
+    header = True
+    appendix_start = None
+    omitted: list[tuple[int, int]] = []
+    for block in blocks:
+        if block.level or not block.map:
+            continue
+        start, end = block.map
+        if block.type == "hr":
+            header = False
+        elif block.type == "heading_open" and block.tag in {"h1", "h2"}:
+            if appendix_start is not None:
+                omitted.append((appendix_start, start))
+                appendix_start = None
+            if block.tag == "h2":
+                header = False
+                if (
+                    lines[start].rstrip() == "## Quality Assessment Report"
+                    and start + 2 < len(lines)
+                    and lines[start + 2].rstrip() == "### Summary"
+                ):
+                    appendix_start = start
+        elif header and block.type == "paragraph_open" and end == start + 1:
+            if lines[start].startswith(("**Quality Gate**: ", "**Quality Score**: ")):
+                if end < len(lines) and not lines[end].strip():
+                    end += 1
+                omitted.append((start, end))
+    if appendix_start is not None:
+        if appendix_start and not lines[appendix_start - 1].strip():
+            appendix_start -= 1
+        omitted.append((appendix_start, len(lines)))
+    for start, end in reversed(omitted):
+        del lines[start:end]
+    return "".join(lines)
 
 
 def generate_markdown(data):  # noqa: C901 - existing report sections

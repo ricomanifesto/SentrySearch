@@ -64,6 +64,7 @@ from src.domain.reports import (
     complete_generation,
     evaluation_conflict_count,
     fail_generation,
+    has_completed_evaluation_payload,
     is_judgment_eligible,
     is_reuse_eligible,
 )
@@ -1418,10 +1419,19 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 now=datetime.now(timezone.utc),
             )
             self._apply_evaluation_state(report, next_state)
-            if quality_assessment is not None:
-                report.quality_assessment = quality_assessment
-            if evaluation_route is not None:
-                report.evaluation_route = evaluation_route
+            # A preflight stop produced no new judgment to replace a retained one.
+            retain_previous = (
+                error_code == "evaluator_budget_exhausted"
+                and has_completed_evaluation_payload(
+                    quality_score=report.quality_score,
+                    quality_assessment=self._quality_assessment(report),
+                )
+            )
+            if not retain_previous:
+                if quality_assessment is not None:
+                    report.quality_assessment = quality_assessment
+                if evaluation_route is not None:
+                    report.evaluation_route = evaluation_route
             self._refresh_review_status(report)
             session.commit()
             return True

@@ -1275,10 +1275,23 @@ def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
     requests = []
     failures = []
     completed = []
-    leases = iter(["initial", None, "denied", "restored"])
-    phase = "consistency"
+    leases = iter(["budget", None, "still-spent", "initial", "denied", "restored"])
+    preflights = []
+    phase = "spent"
 
     def respond(request):
+        if request.method == "GET":
+            preflights.append(phase)
+            if phase == "spent":
+                return httpx.Response(
+                    200, json={"data": {"limit_remaining": 0, "label": "private-detail"}}
+                )
+            if phase == "consistency":
+                raise httpx.ReadTimeout("private-detail")
+            if phase == "denied":
+                return httpx.Response(403, json={"error": {"message": "private-detail"}})
+            return httpx.Response(200, json={"data": {"limit_remaining": 1, "usage": 100}})
+
         body = json.loads(request.content)
         prompt = body["messages"][0]["content"]
         section = (
@@ -1328,7 +1341,28 @@ def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
         await tasks()
 
     api.run_report_evaluation("saved", "other")
-    assert not requests
+    assert not requests and not preflights
+    api.run_report_evaluation("saved", owner.id)
+    assert preflights == ["spent"]
+    api.run_report_evaluation("saved", owner.id)
+    assert preflights == ["spent"]  # No lease.
+    asyncio.run(retry())
+    assert preflights == ["spent", "spent"]
+    assert not requests and not completed
+    assert [failure["evaluation_lease"] for failure in failures] == ["budget", "still-spent"]
+    for failure in failures:
+        assert failure["error_code"] == "evaluator_budget_exhausted"
+        assert failure["evaluation_route"]["attempts"] == []
+        assessment = failure["quality_assessment"]
+        assert assessment["verdict"] == "unavailable"
+        assert assessment["summary"]["evaluated_sections"] == 0
+        assert assessment["checks_passed"] is assessment["checks_total"] is None
+        assert assessment["overall_score"] is None
+    assert "private-detail" not in caplog.text + str(failures)
+    assert profile == original
+    failures.clear()
+
+    phase = "consistency"
     api.run_report_evaluation("saved", owner.id)
     assert len(requests) == len(SECTION_CRITERIA) + 1
     assert requests[-1][0] is None
@@ -1338,8 +1372,6 @@ def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
 
     requests.clear()
     phase = "denied"
-    api.run_report_evaluation("saved", owner.id)
-    assert not requests  # No lease.
     asyncio.run(retry())
     assert 1 <= len(requests) <= 3  # Only sections already in flight.
     assert all(section for section, _ in requests)
@@ -1359,6 +1391,7 @@ def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
     asyncio.run(retry())
     assert len(requests) == len(SECTION_CRITERIA) + 1
     assert all("tools" not in body for _, body in requests)
+    assert preflights == ["spent", "spent", "consistency", "denied", "restored"]
     assert len(failures) == 2
     [result] = completed
     assert result["evaluation_lease"] == "restored"

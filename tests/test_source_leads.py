@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from src.api import main as api_main
@@ -390,6 +391,33 @@ def test_source_leads_endpoint_serves_failed_gate_report_without_weakening_hando
     detail_response = _run_request("GET", "/api/reports/rep-failed-1", user=owner)
     assert detail_response.status_code == 200
     assert detail_response.json()["eligible_for_handoff"] is False
+
+
+@pytest.mark.parametrize("status", ["failed", "pending"])
+def test_source_leads_retains_evidence_issues_without_prior_evaluator_checks(monkeypatch, status):
+    owner = AuthenticatedUser(user_id="analyst-1", email="analyst@example.org", metadata={})
+    report = _sample_failed_gate_report()
+    report["evaluation_status"] = status
+    report["evaluation_error_code"] = "evaluator_budget_exhausted" if status == "failed" else None
+    monkeypatch.setattr(api_main.report_service, "get_report", lambda *args, **kwargs: report)
+
+    url = f"/api/reports/{report['id']}"
+    response = _run_request("GET", f"{url}/source-leads", user=owner)
+    assert response.status_code == 200
+    leads = response.json()
+    assert leads["evaluation_status"] == status
+    assert leads["evaluation_verdict"] == "unrecorded"
+    assert not leads["eligible_for_handoff"]
+    assert len(leads["sources"]) == 2
+    assert {item["check_id"] for item in leads["failed_checks"]} == {
+        "source.training-scenario",
+        "indicator.ip-documentation",
+        f"evaluation.{status}",
+    }
+    detail = _run_request("GET", url, user=owner).json()
+    assert detail["quality_assessment"] is None
+    assert detail["evaluation_verdict"] == leads["evaluation_verdict"]
+    assert report["quality_assessment"]["verdict"] == "fail"
 
 
 def test_source_leads_endpoint_enforces_auth_ownership_status_and_content_policy(monkeypatch):

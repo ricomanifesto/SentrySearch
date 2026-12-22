@@ -103,6 +103,16 @@ const TONE_WARNING = 'border-[var(--border-warning)] bg-[var(--bg-warning)]';
 const TONE_DANGER = 'border-[var(--border-danger)] bg-[var(--bg-danger)]';
 const TONE_ACCENT = 'border-[var(--accent)] bg-[var(--bg-accent)]';
 
+function evaluationFailureDescription(code?: string | null): string {
+  if (code === 'evaluator_budget_exhausted') {
+    return 'The evaluation provider reached its spending limit. Retry after the limit resets or an administrator raises it. Evaluation uses the saved evidence without repeating research.';
+  }
+  if (code === 'evaluator_access_denied') {
+    return 'The evaluation provider denied access. Retry after access is restored. Evaluation uses the saved evidence without repeating research.';
+  }
+  return getReviewStatusDescription('needs_evaluation');
+}
+
 export function resolveReviewBannerState({
   status,
   evaluationErrorCode,
@@ -155,9 +165,7 @@ export function resolveReviewBannerState({
         tone: TONE_WARNING,
         label: getReviewStatusLabel(status),
         labelClasses: getReviewStatusClasses(status),
-        description: evaluationErrorCode === 'evaluator_access_denied'
-          ? 'The evaluation provider denied access. Retry after access is restored. Evaluation uses the saved evidence without repeating research.'
-          : getReviewStatusDescription(status),
+        description: evaluationFailureDescription(evaluationErrorCode),
         isLiveStatus: false,
         canRetryEvaluation: true,
         retryButtonDisabled: retryDisabled || retryPending,

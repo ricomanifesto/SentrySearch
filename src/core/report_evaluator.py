@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 from src.core.openrouter_client import create_model_client, evaluation_request_options
 from src.core.parallel_section_validator import ParallelSectionValidator
@@ -23,7 +23,7 @@ class SavedReportEvaluation:
     profile: dict[str, Any]
     quality_assessment: dict[str, Any]
     evaluation_route: dict[str, Any]
-    access_denied: bool = False
+    failure_code: Literal["evaluator_access_denied", "evaluator_budget_exhausted"] | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -66,6 +66,14 @@ def evaluate_saved_report(profile: Mapping[str, Any]) -> SavedReportEvaluation:
         if callable(bind):
             bind([])
         validator = ParallelSectionValidator(client)
+        check_limit = getattr(client, "spending_limit_exhausted", None)
+        if callable(check_limit) and check_limit() is True:
+            return SavedReportEvaluation(
+                profile=clean_profile,
+                quality_assessment=validator.unavailable_assessment(),
+                evaluation_route=_evaluation_route(client),
+                failure_code="evaluator_budget_exhausted",
+            )
         assessment = validator.validate_complete_profile(
             clean_profile,
             tool_name=None,
@@ -91,5 +99,7 @@ def evaluate_saved_report(profile: Mapping[str, Any]) -> SavedReportEvaluation:
         profile=clean_profile,
         quality_assessment=assessment,
         evaluation_route=evaluation_route,
-        access_denied=validator.evaluation_access_denied.is_set(),
+        failure_code=(
+            "evaluator_access_denied" if validator.evaluation_access_denied.is_set() else None
+        ),
     )

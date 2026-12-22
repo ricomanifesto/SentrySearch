@@ -1598,3 +1598,154 @@ def test_get_dashboard_review_counts_matches_analytics_review_and_verdict_overvi
         **expected_verdict_overview,
     }
     assert any("reports.reader_state_version IS DISTINCT FROM" in expr for expr in fallback_filters)
+
+
+@pytest.mark.parametrize(
+    "prior_score,prior_assessment",
+    [
+        (None, None),
+        (4.0, {"overall_score": 4.0}),
+        (None, {"evaluation_schema_version": 2, "verdict": "pass"}),
+    ],
+)
+def test_budget_stop_preserves_previous_evaluation_without_granting_reuse(
+    prior_score, prior_assessment
+):
+    from src.api.report_projection import build_report_detail, get_report_sources
+    from src.core.report_content_policy import public_report_content
+
+    lease = uuid.uuid4()
+    prior_route = {"request_count": 3} if prior_assessment else None
+    report = Report(
+        id=uuid.uuid4(),
+        user_id="owner",
+        tool_name="Example",
+        created_at=datetime.now(timezone.utc),
+        status="completed",
+        evaluation_status="pending",
+        evaluation_lease_id=lease,
+        quality_score=prior_score,
+        quality_assessment=prior_assessment,
+        evaluation_route=prior_route,
+        web_sources=[{"url": "https://example.test"}],
+    )
+
+    @contextmanager
+    def session():
+        yield SimpleNamespace(commit=lambda: None)
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, SimpleNamespace(get_session=session))
+    service._locked_report = cast(Any, lambda *_: report)
+    unavailable = {"evaluation_schema_version": 2, "verdict": "unavailable", "overall_score": None}
+    empty_route = {"request_count": 0, "attempts": []}
+    assert service.fail_report_evaluation(
+        str(report.id),
+        evaluation_lease=str(lease),
+        error_code="evaluator_budget_exhausted",
+        quality_assessment=unavailable,
+        evaluation_route=empty_route,
+    )
+    assert report.evaluation_status == "failed"
+    assert report.evaluation_error_code == "evaluator_budget_exhausted"
+    assert report.evaluation_lease_id is None
+    assert report.review_status == "needs_evaluation"
+    assert not report.eligible_for_handoff
+    assert report.quality_score == prior_score
+    assert report.quality_assessment == (prior_assessment or unavailable)
+    assert report.evaluation_route == (prior_route or empty_route)
+    assert report.user_id == "owner"
+    assert report.web_sources == [{"url": "https://example.test"}]
+
+    row = report.to_dict()
+    detail = build_report_detail(
+        row,
+        source_parser=get_report_sources,
+        public_content=public_report_content(row),
+        include_content=True,
+    )
+    assert detail.evaluation_status == "failed"
+    assert detail.evaluation_verdict == EvaluationVerdict.UNRECORDED
+    assert detail.checks_passed is detail.checks_total is detail.quality_score is None
+    assert not detail.eligible_for_acceptance and not detail.eligible_for_handoff
+    assert not detail.quality_assessment or detail.quality_assessment["verdict"] == "unavailable"
+    assert not detail.evaluation_route or detail.evaluation_route.request_count == 0
+
+
+@pytest.mark.parametrize(
+    "assessment",
+    [
+        {"overall_score": 4.0},
+        {
+            "evaluation_schema_version": 2,
+            "verdict": "pass",
+            "checks_passed": 42,
+            "checks_total": 42,
+        },
+    ],
+)
+@pytest.mark.parametrize("status", ["failed", "pending", "completed"])
+@pytest.mark.parametrize("with_sources", [False, True])
+def test_retained_markdown_and_structured_results_follow_current_evaluation(
+    assessment, status, with_sources
+):
+    from src.api.report_projection import build_report_detail, get_report_sources
+    from src.core.markdown_generator import generate_markdown
+    from src.core.report_content_policy import public_report_content
+
+    profile = {
+        "coreMetadata": {"name": "Sample profile"},
+        "comprehensiveWebSearchSources": {
+            "enabled": with_sources,
+            "comprehensiveSourceAnalysis": {
+                "overview": {"description": "Retained source evidence."}
+            },
+        },
+    }
+    note = (
+        "## Analyst notes\n\n**Quality Score**: quoted text\n\n"
+        "## Quality Assessment Report\n\nAnalyst commentary only.\n\n"
+        "```markdown\n## Quality Assessment Report\nExample\n```\n\n"
+    )
+
+    def render(data):
+        text = generate_markdown(data).replace("## Profile Metadata", note + "## Profile Metadata")
+        return text if with_sources else text.replace("\n", "\r\n")
+
+    markdown = render({**profile, "_quality_assessment": assessment})
+    assert "## Quality Assessment Report\n\n### Summary" in markdown.replace("\r\n", "\n")
+    assert ("Retained source evidence." in markdown) == with_sources
+    row = {
+        "id": "saved",
+        "tool_name": "Sample profile",
+        "status": "completed",
+        "created_at": datetime.now(timezone.utc),
+        "evaluation_status": status,
+        "evaluation_error_code": "evaluator_budget_exhausted" if status == "failed" else None,
+        "quality_assessment": assessment,
+        "quality_score": assessment.get("overall_score"),
+        "evaluation_route": {"request_count": 3},
+        "markdown_content": markdown,
+    }
+    detail = build_report_detail(
+        row,
+        source_parser=get_report_sources,
+        public_content=public_report_content(row),
+        include_content=True,
+    )
+    assert row["markdown_content"] == markdown
+    assert detail.evaluation_status == status
+    if status == "completed":
+        assert detail.markdown_content == markdown
+        assert detail.quality_assessment == assessment
+        assert detail.evaluation_route and detail.evaluation_route.request_count == 3
+        assert detail.quality_score == assessment.get("overall_score")
+        assert detail.evaluation_verdict in (
+            EvaluationVerdict.PASS,
+            EvaluationVerdict.LEGACY_LIKERT,
+        )
+    else:
+        assert detail.quality_score is detail.quality_assessment is detail.evaluation_route is None
+        assert detail.evaluation_verdict == EvaluationVerdict.UNRECORDED
+        assert not detail.eligible_for_acceptance and not detail.eligible_for_handoff
+        assert detail.markdown_content == render(profile)

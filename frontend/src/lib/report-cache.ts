@@ -13,6 +13,22 @@ export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ['analytics'] });
 }
 
+const emptyEvaluation = {
+  evaluation_verdict: 'unrecorded',
+  evaluation_schema_version: null,
+  checks_passed: null,
+  checks_total: null,
+  blocking_failures: null,
+  advisory_failures: null,
+  quality_score: null,
+  evaluation_error_code: null,
+  evaluated_at: null,
+  evaluation_route: null,
+  quality_assessment: null,
+  current_disposition: null,
+  analyst_disposition: 'unreviewed',
+} as const;
+
 export function buildQueuedReportDetailSeed({
   reportId,
   toolName,
@@ -32,13 +48,7 @@ export function buildQueuedReportDetailSeed({
     claim_attribution_version: null,
     evidence_admissibility_status: 'unassessed',
     evidence_admissibility_version: null,
-    evaluation_verdict: 'unrecorded',
-    evaluation_schema_version: null,
-    checks_passed: null,
-    checks_total: null,
-    blocking_failures: null,
-    advisory_failures: null,
-    quality_score: null,
+    ...emptyEvaluation,
     created_at: createdAt,
     processing_time_ms: 0,
     status: 'generating',
@@ -48,11 +58,8 @@ export function buildQueuedReportDetailSeed({
     generation_retryable: null,
     generation_failure: null,
     evaluation_status: 'unrecorded',
-    evaluation_error_code: null,
     evaluation_attempts: 0,
-    evaluated_at: null,
     review_status: 'generating',
-    analyst_disposition: 'unreviewed',
     eligible_for_judgment: false,
     eligible_for_acceptance: false,
     eligible_for_handoff: false,
@@ -64,11 +71,8 @@ export function buildQueuedReportDetailSeed({
     generation_route: null,
     research_route: null,
     synthesis_route: null,
-    evaluation_route: null,
-    quality_assessment: null,
     claim_attributions: [],
     evidence_admissibility: null,
-    current_disposition: null,
     disposition_history: [],
   };
 }
@@ -148,18 +152,27 @@ export function applyEvaluationRetryPending(
   queryClient: QueryClient,
   reportId: string,
 ): ReportDetail | undefined {
-  return queryClient.setQueryData<ReportDetail>(['report', reportId], (cached) => {
+  const queryKey = ['report', reportId];
+  const pending = queryClient.setQueryData<ReportDetail>(queryKey, (cached) => {
     if (!cached) {
       return cached;
     }
     return {
       ...cached,
+      ...emptyEvaluation,
+      // The server owns the evaluation-free rendering of scored documents.
+      markdown_content: /^(?:\*\*Quality (?:Gate|Score)\*\*:|## Quality Assessment Report)/m.test(cached.markdown_content ?? '')
+        ? undefined
+        : cached.markdown_content,
+      disposition_history: cached.disposition_history.map((event) => ({ ...event, is_current: false })),
       evaluation_status: 'pending',
-      evaluation_error_code: null,
       review_status: 'evaluation_pending',
       eligible_for_judgment: false,
       eligible_for_acceptance: false,
       eligible_for_handoff: false,
     };
   });
+  // Refetch the active full-detail query even when a fast failure stops polling.
+  void queryClient.invalidateQueries({ queryKey, exact: true });
+  return pending;
 }

@@ -17,6 +17,7 @@ from src.core.evidence_admissibility import (
     contains_virtual_event_promotion,
     reader_evidence_admissibility,
 )
+from src.core.markdown_generator import without_evaluation_markdown
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_VERSION,
     ArtifactPolicyState,
@@ -40,6 +41,7 @@ from src.domain.reports import (
     coerce_evaluation_status,
     derive_review_status,
     extract_evaluation_summary_metrics,
+    has_completed_evaluation_payload,
     is_handoff_eligible,
     is_judgment_eligible,
     is_reuse_eligible,
@@ -283,7 +285,11 @@ def report_response_fields_from_checked(
             if evidence_admissibility is not None
             else None
         ),
-        "quality_score": quality_score,
+        "quality_score": (
+            None
+            if evaluation_status in (EvaluationStatus.FAILED, EvaluationStatus.PENDING)
+            else quality_score
+        ),
         "created_at": report["created_at"],
         "processing_time_ms": report.get("processing_time_ms") or 0,
         "status": report_status,
@@ -311,6 +317,17 @@ def report_response_fields_from_checked(
     }
 
 
+def _has_historical_evaluation(report: Dict[str, Any], status: EvaluationStatus) -> bool:
+    """A queued retry clears the error code before replacing the previous result."""
+    return status in (
+        EvaluationStatus.FAILED,
+        EvaluationStatus.PENDING,
+    ) and has_completed_evaluation_payload(
+        quality_score=get_quality_score(report),
+        quality_assessment=get_quality_assessment(report),
+    )
+
+
 def build_report_detail(
     report: Dict[str, Any],
     *,
@@ -333,16 +350,26 @@ def build_report_detail(
     quality_assessment = public_content.get("quality_assessment")
     if not isinstance(quality_assessment, dict):
         quality_assessment = None
+    evaluation_route = report.get("evaluation_route")
+    if _has_historical_evaluation(report, fields["evaluation_status"]):
+        quality_assessment = None
+        evaluation_route = None
+    markdown = report.get("markdown_content") if include_content else None
+    if markdown and fields["evaluation_status"] in (
+        EvaluationStatus.FAILED,
+        EvaluationStatus.PENDING,
+    ):
+        markdown = without_evaluation_markdown(markdown)
     return ReportDetail(
         **fields,
-        markdown_content=report.get("markdown_content") if include_content else None,
+        markdown_content=markdown,
         threat_data=public_content.get("threat_data"),
         web_sources=sources,
         search_tags=report.get("search_tags", []),
         generation_route=report.get("generation_route"),
         research_route=report.get("research_route"),
         synthesis_route=report.get("synthesis_route"),
-        evaluation_route=report.get("evaluation_route"),
+        evaluation_route=evaluation_route,
         quality_assessment=quality_assessment,
         claim_attributions=get_claim_attributions(report),
         evidence_admissibility=validated_admissibility,
@@ -469,6 +496,8 @@ def build_source_leads_response(
     )
     projected_audit = get_evidence_admissibility(public_content)
     quality_assessment = public_content.get("quality_assessment")
+    if _has_historical_evaluation(report, fields["evaluation_status"]):
+        quality_assessment = None
     safe_report: Dict[str, Any] = {
         "id": fields["id"],
         "tool_name": fields["tool_name"],

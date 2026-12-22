@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { keepPreviousData } from '@tanstack/react-query';
+import { keepPreviousData, QueryObserver } from '@tanstack/react-query';
 
 import { createAppQueryClient, Providers, shouldRetryAppQuery } from '../src/lib/providers';
 import {
@@ -16,6 +16,7 @@ import {
 } from '../src/lib/report-cache';
 import { resolveReportDetailViewState } from '../src/lib/report-detail-machine';
 import { getExportScopeState } from '../src/lib/export-readiness';
+import { splitReportContent } from '../src/lib/report-content';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type {
   PaginatedResponse,
@@ -354,6 +355,79 @@ test('applyEvaluationRetryPending immediately marks cached report evaluation pen
   }
 });
 
+for (const legacy of [true, false]) {
+  test(`accepted retry clears cached ${legacy ? 'legacy' : 'binary'} results before a fast budget stop`, async () => {
+    const client = createAppQueryClient();
+    const previous: ReportDetail = {
+      ...SAMPLE_REPORT,
+      evaluation_verdict: legacy ? 'legacy_likert' : 'pass',
+      quality_score: legacy ? 4.5 : null,
+      quality_assessment: legacy ? { overall_score: 4.5 } : SAMPLE_REPORT.quality_assessment,
+      markdown_content: [
+        '# Report',
+        legacy ? '**Quality Score**: 4.5/5.0' : '**Quality Gate**: PASS (28/28 checks passed)',
+        '---',
+        '## Saved narrative',
+        'Retained evidence.',
+        '## Quality Assessment Report',
+        '### Summary',
+        legacy ? '- **Overall Quality Score**: 4.5/5.0' : '- **Quality Gate Verdict**: PASS',
+      ].join('\n\n'),
+    };
+    const key = ['report', previous.id];
+    client.setQueryData(key, previous);
+    const narrative = '# Report\n\n## Saved narrative\n\nRetained evidence.';
+    let reads = 0;
+    const observer = new QueryObserver<ReportDetail>(client, {
+      queryKey: key,
+      queryFn: async () => {
+        reads += 1;
+        return {
+          ...previous,
+          evaluation_status: 'failed',
+          evaluation_error_code: 'evaluator_budget_exhausted',
+          evaluation_verdict: 'unrecorded',
+          review_status: 'needs_evaluation',
+          quality_score: null,
+          quality_assessment: null,
+          checks_passed: null,
+          checks_total: null,
+          markdown_content: narrative,
+        };
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      assert.equal(reads, 0);
+      const pending = applyEvaluationRetryPending(client, previous.id);
+      assert.ok(pending);
+      assert.equal(pending.evaluation_verdict, 'unrecorded');
+      assert.equal(pending.quality_score, null);
+      assert.equal(pending.quality_assessment, null);
+      assert.equal(pending.evaluation_schema_version, null);
+      assert.equal(pending.checks_passed, null);
+      assert.equal(pending.checks_total, null);
+      assert.equal(pending.evaluation_route, null);
+      assert.equal(pending.evaluated_at, null);
+      assert.doesNotMatch(pending.markdown_content ?? '', /Quality (Score|Gate|Assessment)/);
+      assert.deepEqual(pending.web_sources, previous.web_sources);
+      assert.equal(reads, 1);
+      await client.getQueryCache().find({ queryKey: key })?.promise;
+      const latest = client.getQueryData<ReportDetail>(key);
+      assert.ok(latest);
+      assert.equal(latest.evaluation_error_code, 'evaluator_budget_exhausted');
+      assert.equal(latest.evaluation_status, 'failed');
+      assert.deepEqual(splitReportContent(latest.markdown_content ?? ''), {
+        narrative,
+        appendices: '',
+      });
+    } finally {
+      unsubscribe();
+      client.clear();
+    }
+  });
+}
+
 test('invalidateReportSummaryQueries invalidates reports and analytics namespaces non-blockingly', () => {
   const client = createAppQueryClient();
   const invalidatedKeys: unknown[][] = [];
@@ -449,6 +523,9 @@ test('generate and report detail routes wire post-commit cache helpers without p
   assert.match(detailSource, /pruneDeletedReportFromCache\(/);
   assert.match(detailSource, /reconcileReportDetailMetadata\(/);
   assert.match(detailSource, /applyEvaluationRetryPending\(/);
+  const retry = detailSource.slice(detailSource.indexOf('const evaluationMutation'), detailSource.indexOf('const dispositionMutation'));
+  assert.match(detailSource, /queryFn: \(\) => api\.getReport\(reportId, true\)/);
+  assert.doesNotMatch(retry, /reconcileReportDetailMetadata|getReport\(reportId, false\)/);
   assert.match(detailSource, /api\.getReport\(reportId, false\)/);
   assert.doesNotMatch(detailSource, /useOptimistic/);
 });

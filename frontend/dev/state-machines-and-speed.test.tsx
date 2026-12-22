@@ -671,3 +671,15 @@ test('evaluation refusal explains when to retry without exposing provider text',
   });
   assert.doesNotMatch(other.description, /denied access|private-detail/i);
 });
+
+test('exhausted spending limit explains how to resume scoring saved evidence', () => {
+  const spent = resolveReviewBannerState({
+    status: 'needs_evaluation',
+    evaluationErrorCode: 'evaluator_budget_exhausted',
+  });
+  assert.match(spent.description, /spending limit/i);
+  assert.match(spent.description, /retry after/i);
+  assert.match(spent.description, /saved evidence/i);
+  assert.doesNotMatch(spent.description, /denied access/i);
+  assert.equal(spent.canRetryEvaluation, true);
+});

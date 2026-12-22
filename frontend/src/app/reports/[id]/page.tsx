@@ -699,11 +699,6 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     mutationFn: () => api.retryReportEvaluation(reportId),
     onSuccess: () => {
       applyEvaluationRetryPending(queryClient, reportId);
-      void reconcileReportDetailMetadata(
-        queryClient,
-        reportId,
-        () => api.getReport(reportId, false),
-      );
       invalidateReportSummaryQueries(queryClient);
     },
   });

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from threading import Event, Lock
 import time
@@ -292,6 +293,38 @@ class ModelClient:
 
         self.call_log = calls
         return calls
+
+    def spending_limit_exhausted(self) -> bool | None:
+        """Check the active key once. Unknown metadata must not disable scoring."""
+        try:
+            response = self._get_http_client().get(
+                "/key", headers=self._headers(), timeout=min(self.timeout, 2.0)
+            )
+            if response.status_code != 200:
+                return None
+            body = response.json()
+        except (httpx.RequestError, ValueError, RecursionError):
+            return None
+
+        data = body.get("data") if isinstance(body, dict) and not body.get("error") else None
+        if not isinstance(data, dict):
+            return None
+        # Lifetime usage is unrelated to remaining credit in a reset window.
+        # An enforced workspace budget can also block an unlimited key.
+        effective = data.get("effective_budget")
+        remaining = [data.get("limit_remaining")]
+        if isinstance(effective, dict):
+            remaining.append(effective.get("remaining_usd"))
+        known = "limit_remaining" in data and effective is None and remaining[0] is None
+        for value in remaining:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if isinstance(value, float) and not math.isfinite(value):
+                continue
+            if value <= 0:
+                return True
+            known = True
+        return False if known else None
 
     def create_message(
         self, *, access_denied: Event | None = None, **kwargs: Any

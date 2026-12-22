@@ -51,6 +51,12 @@ class ParallelSectionValidator(SectionValidator):
         self.max_concurrent_validations = max_concurrent_validations
         self.max_concurrent_enhancements = max_concurrent_enhancements
 
+    def unavailable_assessment(self) -> dict[str, Any]:
+        """Record a preflight stop without inventing section attempts or scores."""
+        return self._finalize_validation_results(
+            {"section_validations": {}, "validation_attempts": {}, "skipped_sections": []}
+        )
+
     def validate_complete_profile(
         self,
         profile: dict,
