@@ -333,3 +333,33 @@ test('reader, comparison and both exports distinguish descriptions from observat
     assert.match(html, /Reported observation/);
   }
 });
+
+test('reopening a saved schema summary shows the quoted fields and excludes added attribution', async () => {
+  const report = saved('schema');
+  const entry = briefingClaim(
+    'North River access logs record client roles such as reader and request modes such as batch.',
+    ['S1'],
+    'forensic_artifact',
+  );
+  const source =
+    'Records in River access logs include ClientRole = reader, and responses include RequestMode = batch.';
+  entry.supporting_evidence![0].excerpt = source;
+  report.claim_attributions = [entry];
+  const original = structuredClone(report);
+  const changed = structuredClone(report);
+  changed.claim_attributions[0].claim = entry.claim.replace('reader', 'owner');
+  for (const record of [report, changed, report]) {
+    const [result] = await load([record]);
+    const html = renderToStaticMarkup(<ExecutiveBriefing briefing={result.briefing} />);
+    assert.match(html, /Limited confidence/);
+    assert.doesNotMatch(html, /North River|Reported observation|Moderate confidence/);
+    if (record === changed) {
+      assert.ok(html.includes('Unverified details · Source passage · ' + source));
+      assert.doesNotMatch(html, /such as owner/);
+    } else {
+      assert.ok(html.includes('Source description · ' + source));
+      assert.match(html, /does not establish.*vendor/);
+    }
+  }
+  assert.deepEqual(report, original);
+});

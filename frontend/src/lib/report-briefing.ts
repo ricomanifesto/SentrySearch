@@ -1,4 +1,5 @@
 import type { ClaimAttributionEntry, ReportDetail } from './api-contracts';
+import { sourceDescriptionReason } from './briefing-descriptions';
 import { getSafeExternalUrl } from '../components/report/report-links';
 import { CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION } from './schema-versions';
 import { parseSourceHash } from './source-jump';
@@ -224,6 +225,9 @@ const hypothetical =
 const tentative =
   /^(?:if|unless|whenever|would|could|might|may|can|cannot|will|must|shall|possible|possibly|potential|potentially|probable|probably|suspected|likely|unlikely|unconfirmed|unverified|alleged|allegedly|reportedly)$/;
 
+const qualifier =
+  /^(?:no|not|never|neither|without|cannot|denied|might|may|could|possible|possibly|suspected|potential|potentially|unconfirmed|unverified|unlikely|likely|alleged|allegedly|reportedly|if|when|whenever|unless|except|before|after|until|only)$/;
+
 // Require a measured unit and the entire scope. A query can contain
 // columns or thresholds without showing any results.
 function measuredCount(statement: string) {
@@ -287,8 +291,6 @@ function statesResult(statement: string, alongsideAdvice: boolean) {
 function wordingMatch(claim: string, required: string[], sentence: string) {
   if (assertion(claim) === assertion(sentence)) return 'literal';
   const words = terms(sentence);
-  const qualifier =
-    /^(?:no|not|never|neither|without|cannot|denied|might|may|could|possible|possibly|suspected|potential|potentially|unconfirmed|unverified|unlikely|likely|alleged|allegedly|reportedly|if|when|whenever|unless|except|before|after|until|only)$/;
   if (!required.length) return;
   const wanted = new Set(required);
   const caveat = words.some((word) => qualifier.test(word) && !wanted.has(word));
@@ -390,13 +392,30 @@ function instructionText(text: string) {
   return `${action} ${object} ${when.toLowerCase()} ${condition}`;
 }
 
+// Even after an audience heading, "Inventory and patch records" can be
+// a compound subject. Require a complete action and its object, so a
+// following predicate still goes through ordinary contradiction checks.
+function inventoryInstruction(sentence: string) {
+  const action = sentence
+    .trim()
+    .match(
+      /^(?:(?:teams|operators|administrators|organizations):\s*|please\s+)inventory and (?:[a-z]+ly )?(?:patch|rotate|update|review|verify|secure|remove|replace|disable|monitor) ([a-z -]+)(?:, assuming [^.!?]+)?[.!]?$/i,
+    );
+  return (
+    !!action &&
+    /^(?:(?:the|all|your) )?(?:(?:affected|exposed|outdated|vulnerable) )?(?:(?:application|network|service) )?(?:accounts|assets|certificates|credentials|devices|keys|servers|services|systems|tokens|vulnerabilities)$/i.test(
+      action[1],
+    )
+  );
+}
+
 function isGuidance(sentence: string) {
   // “Query shows …” uses query as a noun.
   if (/^query /i.test(sentence.trim()) && statementForm(sentence)?.measured) return false;
   const advice =
     /\b(?:should|recommend(?:s|ed|ation|ations)?|suggest(?:s|ed|ion|ions)?|advis(?:e|es|ed)|best practice|sample query|collection guidance|monitoring guidance)\b/i;
   const instruction =
-    /^(?:please\s+)?(?:monitor|watch|check|search|query|review|inspect|collect|look for|alert on|enable|consider|verify|correlate|capture|track|filter|create|configure|set up|run (?:a |the )?(?:log )?quer(?:y|ies))\b/i;
+    /^(?:please\s+)?(?:establish|monitor|watch|check|search|query|review|inspect|collect|look for|alert on|enable|consider|verify|correlate|capture|track|filter|create|configure|set up|run (?:a |the )?(?:log )?quer(?:y|ies))\b/i;
   // "Review of the records" and "Query returned..." describe results.
   const result =
     /^review complete[.!]?$|^\w+\s+(?:of|was|is|returned|recorded|showed|confirmed|revealed|found)\b/i;
@@ -407,7 +426,11 @@ function isGuidance(sentence: string) {
     .replace(/^(?:[-*+•‣▪–—]|\d+[.)])\s*/u, '')
     .replace(/^[\p{L}][\p{L} -]{0,48}:\s*(?=\S)/u, '')
     .replace(/^(?:for|to|before|after|assuming)\s+[^,;:]+[,;:]\s*/i, '');
-  return advice.test(sentence) || (instruction.test(clause) && !result.test(clause));
+  return (
+    advice.test(sentence) ||
+    inventoryInstruction(sentence) ||
+    (instruction.test(clause) && !result.test(clause))
+  );
 }
 
 function illustrativePassage(excerpt: string) {
@@ -474,6 +497,23 @@ function passageBasis(
   return advice ? 'guidance' : 'unverified';
 }
 
+function quotedDescription(entry: ClaimAttributionEntry, excerpt: string) {
+  const claim = assertion(entry.claim);
+  const source = assertion(excerpt);
+  if (!claim || !source || claim.length > 600 || source.length > 600) return;
+  // A location introduced by "can be found" still needs the exact path.
+  const text = claim + ' ' + source.replace(/\bcan be found (in|at) (?=[\w -]+\\)/, 'located $1 ');
+  if (
+    /[\r\n.!?;]|\b(?:none|observed|confirmed|recorded)\b/i.test(text) ||
+    illustrativePassage(excerpt) ||
+    terms(text).some(
+      (word) => qualifier.test(word) || tentative.test(word) || hypothetical.test(word),
+    )
+  )
+    return;
+  return sourceDescriptionReason(entry.claim_class, claim, source);
+}
+
 function assess(entry: ClaimAttributionEntry, evidence: Citation[]): BriefingJudgment {
   const claim = entry.claim.trim();
   const required = terms(claim);
@@ -522,18 +562,25 @@ function assess(entry: ClaimAttributionEntry, evidence: Citation[]): BriefingJud
       action: 'Check local records and collection coverage before drawing a conclusion.',
     };
   }
-  if (descriptions.size && !proposed && !supporting.length && !qualification) {
-    return {
-      ...common,
-      basis: 'description',
-      headline: 'Source description · ' + claim,
-      confidence: 'limited',
-      reason:
-        'The description matches ' +
+  if (!proposed && !supporting.length && !qualification) {
+    // Display a condensed summary only for an established match. Otherwise
+    // keep the complete passage and never count it as an observation.
+    const match = descriptions.size > 0;
+    const reason = match
+      ? 'The description matches ' +
         [...descriptions].join(', ') +
-        '. It does not establish that an event occurred.',
-      action: actions[entry.claim_class],
-    };
+        '. It does not establish that an event occurred.'
+      : evidence.length === 1 && quotedDescription(entry, evidence[0].excerpt);
+    if (reason) {
+      return {
+        ...common,
+        basis: 'description',
+        headline: 'Source description · ' + (match ? claim : evidence[0].excerpt),
+        confidence: 'limited',
+        reason,
+        action: actions[entry.claim_class],
+      };
+    }
   }
   if (proposed || !supporting.length || qualification)
     return {

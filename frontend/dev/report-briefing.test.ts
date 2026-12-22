@@ -1337,3 +1337,427 @@ test('measurement disputes preserve the subject, unit, date and conditions', () 
   source.excerpt = "The log doesn't show 3 failed logins on 7 May.";
   assert.equal(buildReportBriefing(report).judgments[0].confidence, 'disputed');
 });
+
+test('condensed technical descriptions keep the source wording and its limits', async (t) => {
+  const path = 'Event Logs\\Cedar Relay\\Worker\\Status';
+  const location = 'Cedar Relay worker logs stored in ' + path;
+  const events = 'ExportAudit object-level events for ZIP uploads through Relay';
+  const schema =
+    'North Cedar audit logs record export format types such as archive and delivery methods such as bulk copy.';
+  const pattern =
+    'a single agent sending a high volume of requests across many distinct API routes in a 9-second window with a high 4xx/5xx error ratio and at least one 2xx success, which is typical of repeated polling that finds a live endpoint.';
+  const detailed =
+    'A single agent generating a high volume of requests across many distinct API routes within a 9-second window with a high 4xx/5xx error ratio and at least one 2xx success indicating repeated polling.';
+  const brief =
+    'High-volume requests across many distinct API routes in a 9-second window with elevated error ratios and successful responses, indicating repeated polling.';
+  for (const { name, field, excerpt, claim, changes } of [
+    {
+      name: 'event log channel',
+      field: 'forensic_artifact',
+      excerpt: 'The data file that logs information can be found in ' + path + '.',
+      claim: location,
+      changes: [
+        location.replace('Status', 'status'),
+        location.replace('Cedar', 'Elm'),
+        location.replace('stored', 'not stored'),
+        location + ' since July 14',
+      ],
+    },
+    {
+      name: 'event class with trailing field names',
+      field: 'forensic_artifact',
+      excerpt:
+        'ExportAudit Object-level events for every ZIP upload through Relay: user, upload size, file name',
+      claim: events,
+      changes: [
+        events.replace('ExportAudit', 'ImportAudit'),
+        events.replace('ZIP', 'TAR'),
+        events.replace('through', 'bypassing'),
+        events + ' and retries',
+      ],
+    },
+    {
+      name: 'schema examples without asserting vendor identity or field timing',
+      field: 'forensic_artifact',
+      excerpt:
+        'An export appears in Cedar audit logs as a row with ExportFormat set to archive, and later entries carry OriginalDeliveryMethod set to bulk copy.',
+      claim: schema,
+      changes: [
+        schema.replace('Cedar', 'Pine'),
+        schema.replace('bulk copy', 'local copy'),
+        schema.replace('export format', 'export method'),
+        schema.replace('record', 'recorded'),
+        schema.replace('archive', 'bulk copy').replace('as bulk copy.', 'as archive.'),
+      ],
+    },
+    {
+      name: 'complete request pattern',
+      field: 'detection_indicator',
+      excerpt: pattern,
+      claim: detailed,
+      changes: [
+        detailed.replace('single agent', 'single account'),
+        detailed.replace('at least one', 'exactly one'),
+        detailed.replace('2xx', '3xx'),
+        detailed.replace('4xx/5xx', '5xx'),
+        detailed.replace('indicating', 'confirming'),
+        detailed.replace('generating', 'generated'),
+      ],
+    },
+    {
+      name: 'abbreviated request pattern',
+      field: 'detection_indicator',
+      excerpt: pattern,
+      claim: brief,
+      changes: [
+        brief.replace('9-second', '9-hour'),
+        brief.replace('9-second', '8-second'),
+        brief.replace(' and successful responses', ''),
+        brief.replace('many distinct', 'all'),
+        brief.replace('repeated polling', 'a data leak'),
+        'Analysts observed ' + brief,
+      ],
+    },
+  ] as const) {
+    await t.test(name, () => {
+      const report = briefingFixture();
+      const entry = briefingClaim(claim, ['S1'], field);
+      report.claim_attributions = [entry];
+      const support = entry.supporting_evidence![0];
+      support.excerpt = excerpt;
+      const {
+        judgments: [item],
+        gaps,
+      } = buildReportBriefing(report);
+      assert.equal(item.basis, 'description');
+      assert.equal(item.confidence, 'limited');
+      assert.equal(item.headline, 'Source description · ' + excerpt);
+      assert.match(item.reason, /does not establish/);
+      assert.match(gaps.join(' '), /No directly supported findings/);
+      for (const changed of changes) {
+        entry.claim = changed;
+        assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified', changed);
+      }
+      entry.claim = claim;
+      for (const altered of ['Only if enabled, ' + excerpt, excerpt + ' Not on July 14.']) {
+        support.excerpt = altered;
+        assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified', altered);
+      }
+    });
+  }
+});
+
+test('baseline and audience instructions keep the action, timing and assumptions', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('', ['S1'], 'mitigation_action');
+  report.claim_attributions = [entry];
+  const support = entry.supporting_evidence![0];
+  support.excerpt = 'Before changing retention, establish a 14-day baseline of archive activity.';
+  entry.claim = 'Establish a 14-day baseline of archive activity before changing retention.';
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.basis, 'guidance');
+  assert.equal(item.headline, 'Suggested check · ' + entry.claim);
+  for (const changed of [
+    entry.claim.replace('before', 'after'),
+    entry.claim.replace('14-day', '30-day'),
+    'Operators established a 14-day baseline of archive activity.',
+  ]) {
+    entry.claim = changed;
+    assert.equal(
+      buildReportBriefing(report).judgments[0].headline,
+      'Suggested check · ' + support.excerpt,
+    );
+  }
+
+  support.excerpt = 'Teams: inventory and promptly rotate keys, assuming backups can take hours.';
+  for (const text of [
+    'Teams should inventory and promptly rotate keys assuming slow backups.',
+    'Managers should inventory and promptly rotate keys.',
+    'The team rotated the keys.',
+  ]) {
+    entry.claim = text;
+    const [advice] = buildReportBriefing(report).judgments;
+    assert.equal(advice.basis, 'guidance');
+    assert.equal(advice.confidence, 'limited');
+    assert.equal(advice.headline, 'Suggested check · ' + support.excerpt);
+  }
+});
+
+test('source-only matching excludes caveats, altered ownership and added scope', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('', ['S1'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  const support = entry.supporting_evidence![0];
+  const schema =
+    'An export appears in Cedar audit logs as a row with ExportFormat set to archive, and later entries carry OriginalDeliveryMethod set to bulk copy.';
+  support.excerpt = schema;
+  entry.claim =
+    'UnknownVendor Cedar audit logs record export formats such as archive and delivery methods such as bulk copy.';
+  const [quote] = buildReportBriefing(report).judgments;
+  assert.equal(quote.headline, 'Source description · ' + schema);
+  assert.doesNotMatch(quote.headline + quote.reason, /UnknownVendor/);
+  for (const excerpt of [
+    schema.replace('An export', 'An example export'),
+    schema.replace('An export', 'A suspected export'),
+    schema.replace('An export appears', 'An export cannot appear'),
+    schema.replace('An export appears', 'An export does not appear'),
+    schema.replace('An export appears', 'An export doesn’t appear'),
+    schema.replace('later entries', 'only later entries'),
+    schema.replace('later entries', 'entries on May 6'),
+    schema.replace('later entries', 'entries on August 6'),
+    schema.replace('carry', 'may carry'),
+  ]) {
+    support.excerpt = excerpt;
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified', excerpt);
+  }
+  entry.claim = 'FileAudit file-level events for image transfers via Bridge';
+  support.excerpt =
+    'FileAudit File-level events for each image transfer via Bridge: actor, file size, except drafts';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+});
+
+test('a numeric HTTP pattern retains the operator, response classes and bounds', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'High-volume requests across distinct file names in a 3-minute window with high error rates and successful responses, indicating rapid retries.',
+    ['S1'],
+    'detection_indicator',
+  );
+  report.claim_attributions = [entry];
+  const support = entry.supporting_evidence![0];
+  const source =
+    'A single worker generating a high volume of requests across distinct file names in a 3-minute window with a high 5xx error rate and at least 2 2xx successes, which is typical of rapid retries.';
+  support.excerpt = source;
+  assert.equal(buildReportBriefing(report).judgments[0].headline, 'Source description · ' + source);
+  for (const excerpt of [
+    source.replace('at least 2', 'at most 2'),
+    source.replace('at least 2', 'at least 0'),
+    source.replace('5xx', '3xx'),
+    source.replace('2xx', '1xx'),
+    source.replace('3-minute', '2-minute'),
+    source.replace('successes', 'successes unless the queue is empty'),
+  ]) {
+    support.excerpt = excerpt;
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified', excerpt);
+  }
+});
+
+test('a recorded inventory result remains distinct from an instruction', () => {
+  const report = briefingFixture();
+  report.claim_attributions = [briefingClaim('Inventory checks were completed on June 6.')];
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'reported');
+});
+
+test('source descriptions keep exact channels, field bindings and event scope across phrasing', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('', ['S1'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  const support = entry.supporting_evidence![0];
+  for (const [claim, excerpt] of [
+    [
+      'Oak router logs located at Channels\\Oak\\Router\\Main',
+      'The file logging activity is located at Channels\\Oak\\Router\\Main.',
+    ],
+    [
+      'ChangeFeed row-level events for database updates via Store',
+      'ChangeFeed Row-level events for each database update via Store: database name, tenant, owner',
+    ],
+    [
+      'River access logs record client roles such as reader and request modes such as batch.',
+      'Records in River access logs include ClientRole = reader, and responses include RequestMode = batch.',
+    ],
+  ]) {
+    entry.claim = claim;
+    support.excerpt = excerpt;
+    assert.equal(
+      buildReportBriefing(report).judgments[0].headline,
+      'Source description · ' + excerpt,
+    );
+  }
+  support.excerpt = 'Logs in '.repeat(10000) + support.excerpt;
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+});
+
+test('inventory as part of a compound subject preserves reported results and disputes', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('', ['S1'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  for (const subject of [
+    'Inventory and audit logs',
+    'Inventory and patch records',
+    'Inventory and all backups',
+  ]) {
+    entry.claim = subject + ' were lost on June 6.';
+    const support = entry.supporting_evidence![0];
+    support.excerpt = entry.claim.replace('were lost', 'were not lost');
+    const [rebuttal] = buildReportBriefing(report).judgments;
+    assert.equal(rebuttal.confidence, 'disputed', subject);
+    assert.equal(rebuttal.basis, 'unverified');
+    support.excerpt = entry.claim;
+    const [observation] = buildReportBriefing(report).judgments;
+    assert.equal(observation.basis, 'reported', subject);
+    assert.equal(observation.headline, entry.claim);
+  }
+});
+
+test('source descriptions cannot drop a condition or reassign a field to another log', async (t) => {
+  const path = 'Channels\\Oak\\Router\\Main';
+  const schema = 'Records in River access logs include ClientRole = reader, and ';
+  const activity =
+    'High-volume requests across distinct routes in a 3-minute window with high error rates and successful responses';
+  for (const [name, claim, excerpts] of [
+    [
+      'channel owner',
+      'Oak router logs located at ' + path,
+      [
+        'The report about log rotation is located at ' + path,
+        'The Elm gateway log is located at ' + path,
+        'The log file for other systems is stored at ' + path,
+      ],
+    ],
+    [
+      'later record owner',
+      'River access logs record client roles such as reader and request modes such as batch.',
+      [
+        'Pine backup logs carry',
+        'entries from another session include',
+        'responses from Pine carry',
+      ].map((prefix) => schema + prefix + ' RequestMode = batch.'),
+    ],
+    [
+      'field exclusion',
+      'River access logs record client roles such as reader and request modes such as batch.',
+      [
+        'later entries lack',
+        'responses omit',
+        'later entries exclude',
+        'records previously carried',
+      ].map((prefix) => schema + prefix + ' RequestMode = batch.'),
+    ],
+    [
+      'first field exclusion',
+      'River access logs record client roles such as reader and request modes such as batch.',
+      ['lack', 'omit', 'exclude'].map(
+        (verb) => schema.replace('include', verb) + 'responses include RequestMode = batch.',
+      ),
+    ],
+    [
+      'event scope',
+      'FileAudit file-level events for image transfers via Bridge',
+      [
+        'excluding drafts',
+        'excluding user',
+        'EXCLUDING user',
+        'omitting retries',
+        'except archived files',
+        'during maintenance',
+        'restricted to administrators',
+      ].map(
+        (scope) =>
+          'FileAudit File-level events for each image transfer via Bridge: actor, file size, ' +
+          scope,
+      ),
+    ],
+    [
+      'pattern limitation',
+      activity + ', indicating rapid retries.',
+      [
+        'stopped in 2024',
+        'affects one tenant',
+        'finds a live endpoint during testing',
+        'finds a disabled endpoint',
+        'finds a working 2024 path',
+        'finds a working restricted path',
+      ].map(
+        (condition) => activity + ', which is typical of rapid retries that ' + condition + '.',
+      ),
+    ],
+  ] as const) {
+    await t.test(name, () => {
+      const report = briefingFixture();
+      const entry = briefingClaim(
+        claim,
+        ['S1'],
+        name === 'pattern limitation' ? 'detection_indicator' : 'forensic_artifact',
+      );
+      report.claim_attributions = [entry];
+      for (const excerpt of excerpts) {
+        entry.supporting_evidence![0].excerpt = excerpt;
+        const [item] = buildReportBriefing(report).judgments;
+        assert.equal(item.basis, 'unverified', excerpt);
+        assert.equal(item.headline, 'Unverified details · Source passage · ' + excerpt);
+        assert.equal(item.confidence, 'limited');
+      }
+    });
+  }
+});
+
+test('a successful target cannot be dropped from a pattern without another success condition', () => {
+  const report = briefingFixture();
+  const traffic =
+    'High-volume requests across distinct hosts in a 5-minute window with high error rates';
+  const entry = briefingClaim(
+    traffic + ', indicating repeated polling.',
+    ['S1'],
+    'detection_indicator',
+  );
+  entry.supporting_evidence![0].excerpt =
+    traffic + ', which is typical of repeated polling that reaches a live endpoint.';
+  report.claim_attributions = [entry];
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+});
+
+test('addressing a team cannot turn an inventory dispute into instructions', () => {
+  const report = briefingFixture();
+  for (const [subject, verb] of [
+    ['Teams: Inventory and patch records', 'do'],
+    ['Operators: Inventory and review notes', 'will'],
+    ['Administrators: Inventory and update logs', 'can'],
+    ['Organizations: Inventory and monitor reports', 'did'],
+  ]) {
+    const positive = subject + ' ' + verb + ' match.';
+    const negative = subject + ' ' + verb + ' not match.';
+    for (const [claim, excerpt] of [
+      [positive, negative],
+      [negative, positive],
+    ]) {
+      const entry = briefingClaim(claim, ['S1'], 'forensic_artifact');
+      entry.supporting_evidence![0].excerpt = excerpt;
+      report.claim_attributions = [entry];
+      const [item] = buildReportBriefing(report).judgments;
+      assert.equal(item.confidence, 'disputed', claim);
+      assert.equal(item.basis, 'unverified');
+      assert.ok(item.headline.includes(excerpt));
+    }
+
+    report.claim_attributions = [
+      briefingClaim(positive, ['S1'], 'forensic_artifact'),
+      briefingClaim(negative, ['S2'], 'forensic_artifact'),
+    ];
+    const { conflicts, judgments } = buildReportBriefing(report);
+    assert.equal(conflicts.length, 1, positive);
+    for (const item of judgments) {
+      assert.equal(item.confidence, 'disputed');
+      assert.notEqual(item.basis, 'guidance');
+    }
+  }
+});
+
+test('addressed inventory instructions require a clear target', () => {
+  const report = briefingFixture();
+  for (const claim of [
+    'Teams: Inventory and patch records differ.',
+    'Teams: Inventory and patch records cover devices.',
+    'Teams: Inventory and patch systems do match.',
+    'Operators: Inventory and review notes mention keys.',
+  ]) {
+    report.claim_attributions = [briefingClaim(claim)];
+    assert.notEqual(buildReportBriefing(report).judgments[0].basis, 'guidance', claim);
+  }
+  const instruction = 'Operators: inventory and update the affected devices.';
+  report.claim_attributions = [briefingClaim(instruction, ['S1'], 'mitigation_action')];
+  assert.equal(
+    buildReportBriefing(report).judgments[0].headline,
+    'Suggested check · ' + instruction,
+  );
+});
