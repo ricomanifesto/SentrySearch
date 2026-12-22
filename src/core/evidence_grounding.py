@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 # Paragraph, sentence, and contrast-clause splitters for target-scoped evidence extraction.
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n+")
-_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*")
+_CLAUSE_BOUNDARY_RE = re.compile(
+    r"(?<=[.!?])\s+|\n+|;\s*|(?P<join>(?:,\s+(?P<while>while)|,?\s+(?:whereas|but|and))\s+)",
+    re.IGNORECASE,
+)
+_PASSIVE_DEPENDENCY_RE = re.compile(
+    r"\s+required\s+by\s+([\w.+#-]+(?:\s+[\w.+#-]+)?)", re.IGNORECASE
+)
 _NAV_BAR_RE = re.compile(r"(?:\||•|·|»)")
 _CHROME_BOILERPLATE_RE = re.compile(
     r"(?:©|\bcopyright\b|\ball\s+rights\s+reserved\b|\bprivacy\s+policy\b|"
@@ -27,11 +33,16 @@ _FIRST_PERSON_SUBJECT_RE = re.compile(
     r"^(?:we|our\s+[a-z0-9_-]+|the\s+(?:company|agency|team|blog|website|site|portal|storefront))\b",
     re.IGNORECASE,
 )
+_BEHAVIOR_VERB = (
+    r"exports?|collects?|records?|logs?|stores?|sends?|receives?|forwards?|generates?|"
+    r"writes?|reads?|transmits?|communicates?|connects?|exposes?|produces?|processes|reports?|emits?"
+)
 _OTHER_NAMED_SUBJECT_RE = re.compile(
-    r"^(?:(?:also|separately|meanwhile|likewise|alternatively|compare|unlike)\s*,?\s+)?"
-    r"([A-Z][A-Za-z0-9.+#_-]{2,}(?:\s+[A-Z][A-Za-z0-9.+#_-]{1,})?)\s+"
-    r"(?:is|was|are|uses?|using|runs?|built|written|powers?|powered|developed|backed|hosted|"
-    r"deployed|supports?|requires?|depends?|provides?|offers?|serves?)\b"
+    r"(?:(?:also|separately|meanwhile|likewise|alternatively|compare|unlike)\s*,?\s+)?"
+    r"([A-Z][\w.+#-]{2,}(?:\s+(?:[A-Z][\w.+#-]*|v?\d[\w.+-]*)){0,3})\s+"
+    r"(?:can|cannot|could|may|might|must|should|will|would|does|did|has|had|"
+    r"(?P<state>is|was|are)|uses?|using|runs?|built|written|powers?|powered|developed|backed|hosted|"
+    rf"deployed|supports?|requires?|depends?|provides?|offers?|serves?|{_BEHAVIOR_VERB})\b"
 )
 _TARGET_ANAPHOR_START_RE = re.compile(
     r"^(?:it|its|this\s+(?:tool|platform|application|software|product|system|service|"
@@ -43,16 +54,62 @@ _TARGET_ANAPHOR_START_RE = re.compile(
     re.IGNORECASE,
 )
 _CONTRAST_NEGATION_SPLIT_RE = re.compile(
-    r",?\s+\b(?:but\s+not|and\s+not|rather\s+than|instead\s+of|without|unlike|nor|not)\b",
+    # A bare "not" may negate the subject itself ("version 15 is not supported").
+    # Split only at a contrast boundary. Otherwise check polarity on the entire clause.
+    r"(?:(?P<ambiguous>[,–—]\s*not)|,?\s+(?:but\s+not|and\s+not|rather\s+than|instead\s+of|without|unlike|nor))\b",
     re.IGNORECASE,
 )
 _NEGATION_MARKER_RE = re.compile(
-    r"\b(?:not|no|never|neither|nor|without|doesn't|does\s+not|don't|do\s+not|"
-    r"didn't|did\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|"
-    r"weren't|were\s+not|cannot|can't|unsupported|unrelated\s+to|unlike|excludes?|excluding)\b",
+    r"\b(?:not|no|never|neither|nor|without|[a-z]+n['’]t|cannot|unsupported|"
+    r"unrelated\s+to|unlike|excludes?|excluding|rather\s+than|instead\s+of)\b",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+# Restrict label compatibility to short noun phrases. A previously unseen
+# verb, a passive construction or a change of polarity must not skip grounding.
+_TECHNICAL_LABEL_RE = re.compile(
+    r"(?:[a-z][a-z+#-]* ){0,3}architecture\.?|(?:[a-z]+ )?capability|"
+    r"(?:[a-z][a-z-]* ){0,4}(?:access|api|execution|handling|reuse|staging|validation)",
+    re.IGNORECASE,
+)
+_LABEL_PREDICATE_RE = re.compile(
+    rf"\b(?:is|are|was|were|be|can|could|may|must|has|have|via|supports?|{_BEHAVIOR_VERB})\b",
+    re.IGNORECASE,
+)
+_GENERIC_PURPOSE_RE = re.compile(
+    r"(?:(?:symmetric|asymmetric) )?(?:encryption|authentication|validation) is used for "
+    r"(?:(?:data|payload|message) )?(?:protection|integrity|confidentiality)",
+    re.IGNORECASE,
+)
+
+_PROTECTION_TOPIC_RE = re.compile(
+    r"\b(?:[a-z]*encrypt[a-z]*|authenticat[a-z]*|validat[a-z]*|protect[a-z]*|"
+    r"integrity|confidentiality|plain[ -]?text|clear[ -]?text|payloads?)\b",
+    re.IGNORECASE,
+)
+# Only promote an explicit relative clause. A coordinated verb could apply
+# to the product instead of its interface.
+_INTERFACE_RE = re.compile(
+    r"(?:It|[A-Z][\w-]*(?: [A-Z][\w-]*){0,2}) exposes (?:a|an|the) "
+    r"(?P<component>[\w -]{1,80} (?:endpoint|API)) that (?P<action>parses .+)"
+)
+_PROCESSING_GAP = "This report did not verify parsing of "
+
+_ADVICE_RE = re.compile(
+    r"\bshould\b|^(?:monitor|review|check|inspect|verify|investigate)\b", re.IGNORECASE
+)
+_ENVIRONMENT_CAVEAT_RE = re.compile(
+    r"\b(?:if|unless|when|while|only|except|may|might|could|possibly|optional|unconfirmed)\b",
+    re.IGNORECASE,
+)
+# A parenthetical list of sample field names may be omitted as a unit. Do
+# not strip arbitrary parentheses, which often contain limits or exceptions.
+_FIELD_NAME = r"[A-Za-z][A-Za-z0-9_]{0,63}"
+_FIELD_EXAMPLES_RE = re.compile(
+    rf"(?<=\bfields) \((?:e\.g\.,|for example,) {_FIELD_NAME}"
+    rf"(?:(?:, |,? and ){_FIELD_NAME}){{0,12}}\)"
+)
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9.+#_-]*", re.IGNORECASE)
 _WINDOWS_EXECUTABLE_RE = re.compile(r"\b[a-z0-9_.-]+\.(?:exe|dll|sys|ps1|bat)\b", re.IGNORECASE)
@@ -173,14 +230,37 @@ _CVE_OR_MITRE_RE = re.compile(r"^(?:cve-\d{4}-\d+|t\d{4}(?:\.\d{3})?)$", re.IGNO
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*$")
 
 
+def _sentence_key(text: str) -> str:
+    # Field identifiers can differ in case alone.
+    return " ".join(text.split()).removesuffix(".")
+
+
+@dataclass(frozen=True, slots=True)
+class AffirmativeClause:
+    tokens: frozenset[str]
+    affirmative_text: str
+    # Keep the complete wording only for checking a whole relationship,
+    # where deleting the contrast could change the claim.
+    sentence: str
+
+    def supports_relation(self, claim: str) -> bool:
+        if self.sentence == claim or (
+            "fields (" in self.sentence and _FIELD_EXAMPLES_RE.sub("", self.sentence) == claim
+        ):
+            return True
+        interface = _INTERFACE_RE.fullmatch(self.sentence)
+        return bool(interface and claim == f"The {interface['component']} {interface['action']}")
+
+
 @dataclass(frozen=True, slots=True)
 class AffirmativeEvidenceIndex:
     """Target-scoped positive clause index built exclusively from raw captured operational snapshots."""
 
     has_snapshots: bool
     tokens: frozenset[str]
-    clauses: tuple[frozenset[str], ...]
+    clauses: tuple[AffirmativeClause, ...]
     has_windows_binary: bool
+    mentions_protection: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +271,11 @@ class ContentGroundingReport:
 
 
 def _distinctive_target_tokens(target_tokens: frozenset[str]) -> frozenset[str]:
-    distinctive = frozenset(t for t in target_tokens if t not in _GENERIC_TARGET_SUFFIXES)
+    distinctive = frozenset(
+        t
+        for t in target_tokens
+        if t not in _GENERIC_TARGET_SUFFIXES and not _PURE_NUMBER_RE.fullmatch(t.removeprefix("v"))
+    )
     return distinctive or target_tokens
 
 
@@ -206,10 +290,35 @@ def _is_chrome_line(text: str) -> bool:
     return False
 
 
+def _source_clauses(paragraph: str) -> Iterator[str]:
+    """Split a conjunction only if it introduces a named subject and predicate."""
+    start = 0
+    for boundary in _CLAUSE_BOUNDARY_RE.finditer(paragraph):
+        if boundary["join"]:
+            subject = _OTHER_NAMED_SUBJECT_RE.match(paragraph, boundary.end())
+            if not subject:
+                continue
+            # A state after "while" can be a condition ("while X is enabled").
+            # Split a passive requirement only if it names a separate owner.
+            if (
+                boundary["while"]
+                and subject["state"]
+                and not _PASSIVE_DEPENDENCY_RE.match(paragraph, subject.end())
+            ):
+                continue
+        yield paragraph[start : boundary.start()]
+        start = boundary.end()
+    yield paragraph[start:]
+
+
 def _clause_mentions_other_subject(clause: str, distinctive_target: frozenset[str]) -> bool:
     stripped = clause.strip()
     if _OTHER_SECTION_HEADING_RE.match(stripped) or _FIRST_PERSON_SUBJECT_RE.match(stripped):
         return True
+    # In passive requirements the named consumer follows the dependency.
+    owner = _PASSIVE_DEPENDENCY_RE.search(stripped)
+    if owner:
+        return not bool(_expand_tokens(owner.group(1)) & distinctive_target)
     match = _OTHER_NAMED_SUBJECT_RE.match(stripped)
     if not match:
         return False
@@ -240,6 +349,22 @@ def _expand_tokens(text: str) -> set[str]:
     return found
 
 
+def _affirmative_lead(clause: str) -> str:
+    contrast = _CONTRAST_NEGATION_SPLIT_RE.search(clause)
+    if not contrast:
+        return clause
+    lead = clause[: contrast.start()].strip()
+    # Punctuation alone cannot distinguish "uses X, not Y" from a product
+    # label followed by its status. Require an affirmative predicate first.
+    if contrast["ambiguous"] and not (
+        _GENERAL_STACK_PREDICATE_RE.search(lead)
+        or _STRONG_STACK_PREDICATE_RE.search(lead)
+        or re.search(r"\b(?:supports?|supported|compatible with)\b", lead, re.IGNORECASE)
+    ):
+        return ""
+    return lead
+
+
 def build_affirmative_evidence_index(
     operational_sources: Sequence[Mapping[str, Any]] | None = None,
     *,
@@ -268,7 +393,10 @@ def build_affirmative_evidence_index(
             if isinstance(text, str) and text.strip():
                 raw_texts.append(text)
     if isinstance(evidence_text, str) and evidence_text.strip():
-        raw_texts.append(evidence_text)
+        # Enhancement receives a source-labelled excerpt or the captured text
+        # followed by a serialized catalog. Metadata cannot attest a relation.
+        excerpts = evidence_text.partition("\n\nATTESTED SOURCE CATALOG\n")[0]
+        raw_texts.append(re.sub(r"(?m)^\[S\d+\]\s+", "", excerpts))
 
     if not raw_texts:
         return AffirmativeEvidenceIndex(
@@ -276,7 +404,7 @@ def build_affirmative_evidence_index(
         )
 
     distinctive_target = _distinctive_target_tokens(target_tokens)
-    affirmative_clauses: list[frozenset[str]] = []
+    affirmative_clauses: list[AffirmativeClause] = []
     affirmative_tokens: set[str] = set()
     has_windows_binary = False
 
@@ -299,29 +427,31 @@ def build_affirmative_evidence_index(
             ):
                 continue
             subject_is_other = False
-            for clause in _CLAUSE_SPLIT_RE.split(paragraph):
+            for clause in _source_clauses(paragraph):
                 clause = clause.strip()
                 if not clause or _is_chrome_line(clause):
                     continue
-                # Split contrast clauses ("uses SQLite, not PostgreSQL"): only the leading
-                # segment before an explicit contrast negation can affirmatively attest terms.
-                parts = _CONTRAST_NEGATION_SPLIT_RE.split(clause)
-                lead = parts[0].strip()
+                lead = _affirmative_lead(clause)
                 if not lead:
                     continue
                 lead_tokens = _expand_tokens(lead)
                 mentions_target = bool(distinctive_target and (lead_tokens & distinctive_target))
-                if mentions_target:
-                    subject_is_other = False
-                elif _clause_mentions_other_subject(lead, distinctive_target):
+                # A different named subject can mention the target as an object.
+                if _clause_mentions_other_subject(lead, distinctive_target):
                     subject_is_other = True
                     continue
+                if mentions_target:
+                    subject_is_other = False
                 elif subject_is_other:
                     continue
                 if _NEGATION_MARKER_RE.search(lead):
                     continue
                 clause_set = frozenset(lead_tokens)
-                affirmative_clauses.append(clause_set)
+                # Retain the original order. A token set cannot distinguish
+                # which component produced a record or when it was recorded.
+                affirmative_clauses.append(
+                    AffirmativeClause(clause_set, _sentence_key(lead), _sentence_key(clause))
+                )
                 affirmative_tokens.update(clause_set)
                 if _WINDOWS_EXECUTABLE_RE.search(lead):
                     has_windows_binary = True
@@ -331,6 +461,9 @@ def build_affirmative_evidence_index(
         tokens=frozenset(affirmative_tokens),
         clauses=tuple(affirmative_clauses),
         has_windows_binary=has_windows_binary,
+        # Even negated passages excluded from affirmative clauses can rule out
+        # treating encryption or protection as generic background.
+        mentions_protection=any(_PROTECTION_TOPIC_RE.search(text) for text in raw_texts),
     )
 
 
@@ -341,19 +474,6 @@ def _is_token_attested(token: str, index: AffirmativeEvidenceIndex) -> bool:
     if not lowered:
         return True
     if lowered in index.tokens:
-        return True
-    if lowered == "windows" and index.has_windows_binary:
-        return True
-    return False
-
-
-def _is_token_in_clause(
-    token: str, clause: frozenset[str], index: AffirmativeEvidenceIndex
-) -> bool:
-    lowered = token.casefold().strip("._-")
-    if not lowered:
-        return True
-    if lowered in clause:
         return True
     if lowered == "windows" and index.has_windows_binary:
         return True
@@ -393,8 +513,17 @@ def _is_list_item_attested(
     required = _nontrivial_list_tokens(item)
     if not required:
         return False
+    # Keep a version bound to its product, even if the same clause names
+    # several products with different versions.
+    versioned = any(char.isdigit() for char in item)
+    phrase = re.compile(
+        r"(?<![\w.+-])" + re.escape(_sentence_key(item)) + r"(?![\w.+-])", re.IGNORECASE
+    )
     return any(
-        all(_is_token_in_clause(tok, clause, index) for tok in required) for clause in index.clauses
+        clause.tokens.issuperset(required)
+        and (not versioned or phrase.search(clause.affirmative_text))
+        and not _ENVIRONMENT_CAVEAT_RE.search(clause.sentence)
+        for clause in index.clauses
     )
 
 
@@ -470,22 +599,96 @@ def _target_name_tokens(profile: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(_expand_tokens(name))
 
 
+def _technical_text_supported(
+    sentence: str,
+    index: AffirmativeEvidenceIndex,
+    *,
+    field: str,
+    target_tokens: frozenset[str],
+    candidates: Sequence[str],
+) -> bool:
+    if _ADVICE_RE.search(sentence):
+        return False
+    key = _sentence_key(sentence)
+    if any(clause.supports_relation(key) for clause in index.clauses):
+        return True
+    if (
+        _NEGATION_MARKER_RE.search(sentence)
+        or _ENVIRONMENT_CAVEAT_RE.search(sentence)
+        or _expand_tokens(sentence) & _distinctive_target_tokens(target_tokens)
+    ):
+        return False
+    if (
+        _TECHNICAL_LABEL_RE.fullmatch(sentence)
+        and (
+            key.endswith((" architecture", " capability"))
+            or _expand_tokens(key) <= _ORDINARY_PROSE_WORDS
+        )
+        and len(candidates) <= 1
+        and not _LABEL_PREDICATE_RE.search(key)
+        and not _GENERAL_STACK_PREDICATE_RE.search(key)
+    ):
+        return True
+    return (
+        field == "architecture"
+        and not candidates
+        and index.has_snapshots
+        and not index.mentions_protection
+        and bool(_GENERIC_PURPOSE_RE.fullmatch(key))
+    )
+
+
+def _processing_gap(sentence: str, index: AffirmativeEvidenceIndex) -> str:
+    """Name a documented input without retaining an unsupported operation."""
+    key = _sentence_key(sentence)
+    if key.startswith(_PROCESSING_GAP):
+        inputs = key.removeprefix(_PROCESSING_GAP)
+    else:
+        _, _, inputs = key.partition(" parses ")
+    if not re.fullmatch(r"[\w-]{1,40} (?:headers|fields|records|messages)", inputs):
+        return ""
+    phrase = re.compile(r"(?<![\w-])" + re.escape(inputs) + r"(?![\w-])")
+    if any(phrase.search(clause.affirmative_text) for clause in index.clauses):
+        return f"{_PROCESSING_GAP}{inputs}."
+    return ""
+
+
 def _unattested_prose_claims(
     text: str,
     index: AffirmativeEvidenceIndex,
     *,
     target_tokens: frozenset[str],
+    technical_field: str = "",
 ) -> tuple[str, list[str]]:
     sentences = [seg.strip() for seg in _SENTENCE_SPLIT_RE.split(text.strip()) if seg.strip()]
     kept: list[str] = []
+    gaps: list[str] = []
     removed: list[str] = []
     for sentence in sentences:
         candidates = _extract_prose_tech_candidates(sentence, target_tokens=target_tokens)
         unattested = [tok for tok in candidates if not _is_token_attested(tok, index)]
+        if technical_field in {"architecture", "capabilities"} and not _technical_text_supported(
+            sentence,
+            index,
+            field=technical_field,
+            target_tokens=target_tokens,
+            candidates=candidates,
+        ):
+            gap = _processing_gap(sentence, index) if technical_field == "architecture" else ""
+            if gap:
+                gaps.append(gap)
+            if gap != sentence:
+                removed.append("unsupported technical relationship")
+            continue
         if unattested:
             removed.extend(unattested)
         else:
             kept.append(sentence)
+    # A gap alone cannot populate a required technical field.
+    if kept:
+        kept.extend(dict.fromkeys(gaps))
+    elif gaps and not removed:
+        removed.append("missing technical relationship")
     return " ".join(kept).strip(), removed
 
 
@@ -517,14 +720,22 @@ def find_unattested_section_claims(
                     if not text:
                         continue
                     _, unattested = _unattested_prose_claims(
-                        text, index, target_tokens=target_tokens
+                        text,
+                        index,
+                        target_tokens=target_tokens,
+                        technical_field=prose_list,
                     )
                     if unattested:
                         findings.append(f"technicalDetails.{prose_list}: {text}")
         for prose_field in ("architecture", "encryption", "obfuscation"):
             value = section_content.get(prose_field)
             if isinstance(value, str) and value.strip():
-                _, unattested = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+                _, unattested = _unattested_prose_claims(
+                    value,
+                    index,
+                    target_tokens=target_tokens,
+                    technical_field=prose_field,
+                )
                 if unattested:
                     findings.append(
                         f"technicalDetails.{prose_field}: {', '.join(dict.fromkeys(unattested))}"
@@ -567,8 +778,11 @@ def rewrite_introduces_unattested_claims(
         )
     # Without snapshot text, build a baseline index from the already-persisted section so
     # an evaluator rewrite cannot smuggle in brand-new unverified stack claims.
-    baseline_text = " ".join(
-        str(val) for val in original_content.values() if isinstance(val, (str, list))
+    baseline_text = "\n".join(
+        item
+        for value in original_content.values()
+        for item in (value if isinstance(value, list) else [value])
+        if isinstance(item, str)
     )
     baseline_index = build_affirmative_evidence_index(
         evidence_text=baseline_text, target_tokens=target_tokens
@@ -649,7 +863,12 @@ def enforce_grounded_report_content(
                 text = str(item).strip()
                 if not text:
                     continue
-                _, unattested = _unattested_prose_claims(text, index, target_tokens=target_tokens)
+                _, unattested = _unattested_prose_claims(
+                    text,
+                    index,
+                    target_tokens=target_tokens,
+                    technical_field=prose_list,
+                )
                 if unattested:
                     removed_claims.append(f"technicalDetails.{prose_list}: {text}")
                 else:
@@ -670,7 +889,12 @@ def enforce_grounded_report_content(
             value = technical.get(prose_field)
             if not isinstance(value, str) or not value.strip():
                 continue
-            cleaned, removed = _unattested_prose_claims(value, index, target_tokens=target_tokens)
+            cleaned, removed = _unattested_prose_claims(
+                value,
+                index,
+                target_tokens=target_tokens,
+                technical_field=prose_field,
+            )
             if removed:
                 removed_claims.append(
                     f"technicalDetails.{prose_field}: {', '.join(dict.fromkeys(removed))}"
@@ -749,6 +973,8 @@ def summarize_evidence_gaps(threat_data: Mapping[str, Any] | None) -> list[str]:
             gaps.append(
                 "This report did not verify technical architecture details from captured sources."
             )
+        if not _non_empty_list(technical, "capabilities"):
+            gaps.append("This report did not verify technical capabilities from captured sources.")
         missing_env = [
             label
             for field, label in (

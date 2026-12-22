@@ -7,10 +7,13 @@ import json
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
+
 from src.api import report_jobs
 from src.core.evidence_grounding import (
     enforce_grounded_report_content,
     format_report_content_preview,
+    rewrite_introduces_unattested_claims,
     summarize_evidence_gaps,
 )
 from src.core.markdown_generator import generate_markdown
@@ -108,6 +111,331 @@ def test_positive_evidence_rejects_family_bleed_unknown_frameworks_negated_text_
     assert profile["technicalDetails"]["persistence"] == ["Repeated session token reuse"]
     assert profile["technicalDetails"]["capabilities"] == ["Unauthorized invoice API session reuse"]
     assert len(report.removed_technical_claims) >= 6
+
+
+def test_technical_relations_preserve_one_qualified_passage_and_exact_versions():
+    architecture = "Fictional ERP runs on Linux 9."
+    capability = "It may export invoices to the audit log only when reporting is enabled."
+    conditional = "Fictional ERP requires PostgreSQL 15 while reporting is enabled."
+    sources = _sparse_fictional_sources(
+        f"{architecture} It requires PostgreSQL 15. {capability} {conditional} "
+        "It sends quarterly summaries to the archive. Audit logs record the batch status."
+    )
+    details = {
+        "architecture": (
+            f"{architecture} {conditional} Fictional ERP requires PostgreSQL 15. "
+            "Fictional ERP runs on Linux 9 with PostgreSQL 15. "
+            "Fictional ERP runs on PostgreSQL 15."
+        ),
+        "capabilities": [
+            capability,
+            "Audit logs record the batch status.",
+            "It exports invoices to the audit log.",
+            "It sends invoices to the archive.",
+            "It sends the archive to quarterly summaries.",
+        ],
+        "operatingSystems": ["Linux 9", "Linux 10"],
+        "dependencies": ["PostgreSQL 15", "PostgreSQL 16", "PostgreSQL 9"],
+    }
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+
+    enforce_grounded_report_content(profile, sources)
+
+    assert details == {
+        "architecture": f"{architecture} {conditional}",
+        "capabilities": [capability, "Audit logs record the batch status."],
+        "operatingSystems": ["Linux 9"],
+        "dependencies": ["PostgreSQL 15"],
+    }
+
+
+def test_passive_technical_claims_need_the_original_action_and_condition():
+    source = "Fictional ERP exports invoices only when reporting is enabled."
+    inventions = [
+        "Invoices are exported unconditionally.",
+        "Invoices cannot be exported.",
+        "Invoices are exported hourly.",
+        "Invoices are deleted.",
+        "Transactions are blocked.",
+        "Transactions are blocked",
+        "Invoices disappear.",
+        "Invoices grant unlimited access.",
+    ]
+    details = {"architecture": " ".join(inventions[:3]), "capabilities": [source, *inventions]}
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(source))
+    assert details == {"architecture": "", "capabilities": [source]}
+
+    validator = SectionValidator(None)
+    validator.profile_evidence_text = source
+    for claim in inventions:
+        assert not validator._rewrite_is_grounded(
+            "technicalDetails", details, {"capabilities": [claim]}, profile
+        )
+    passive = "Invoices are exported only when reporting is enabled."
+    validator.profile_evidence_text = f"{source} {passive}"
+    assert validator._rewrite_is_grounded(
+        "technicalDetails", details, {"capabilities": [passive]}, profile
+    )
+
+
+def test_modal_on_another_product_changes_the_subject_until_target_returns():
+    capabilities = [
+        "Fictional ERP generates invoices.",
+        "OtherApp can export invoices.",
+        "It exports invoices hourly.",
+        "OtherApp can export Fictional ERP invoices.",
+        "It archives invoices after approval.",
+        "Fictional ERP may export invoices after approval.",
+    ]
+    details = {"capabilities": capabilities}
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(" ".join(capabilities)))
+    assert details["capabilities"] == [capabilities[0], capabilities[-1]]
+
+
+def test_a_shared_version_does_not_identify_the_product():
+    text = "Fictional ERP v2 uses PostgreSQL 14, and OtherApp v2 uses PostgreSQL 15."
+    details = {"dependencies": ["PostgreSQL 14", "PostgreSQL 15"]}
+    profile = {"coreMetadata": {"name": "Fictional ERP v2"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(text))
+    assert details["dependencies"] == ["PostgreSQL 14"]
+
+
+def test_technical_versions_keep_prerelease_and_build_suffixes():
+    details = {"dependencies": ["PostgreSQL 15", "PostgreSQL 15-beta", "SQLite 3", "SQLite 3+dev"]}
+    source = "Fictional ERP uses PostgreSQL 15-beta. It requires SQLite 3+dev."
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(source))
+    assert details["dependencies"] == ["PostgreSQL 15-beta", "SQLite 3+dev"]
+
+
+@pytest.mark.parametrize(
+    "source, supported",
+    [
+        *[
+            (
+                f"Fictional ERP requires PostgreSQL 14, while {product} requires PostgreSQL 15.",
+                ["PostgreSQL 14"],
+            )
+            for product in ("OtherApp 2", "OtherApp v2", "OtherApp 3.0", "OtherApp Server Edition")
+        ],
+        (
+            "Fictional ERP requires PostgreSQL 14, and OtherApp uses PostgreSQL 15.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "Fictional ERP requires PostgreSQL 14, whereas OtherApp uses PostgreSQL 15.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "Fictional ERP requires PostgreSQL 14 and OtherApp supports PostgreSQL 15.",
+            ["PostgreSQL 14"],
+        ),
+        ("Fictional ERP uses PostgreSQL 14, and OtherApp uses PostgreSQL 15.", ["PostgreSQL 14"]),
+        (
+            "OtherApp uses PostgreSQL 15, but Fictional ERP supports PostgreSQL 14.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "Fictional ERP requires PostgreSQL 14 and supports PostgreSQL 15.",
+            ["PostgreSQL 14", "PostgreSQL 15"],
+        ),
+        ("Fictional ERP uses PostgreSQL 14 while OtherApp is enabled.", []),
+        ("Fictional ERP uses PostgreSQL 14, while OtherApp is enabled.", []),
+        (
+            "Fictional ERP does not use PostgreSQL 14, and OtherApp supports PostgreSQL 15.",
+            [],
+        ),
+        (
+            "Fictional ERP may require PostgreSQL 14, whereas OtherApp uses PostgreSQL 15.",
+            [],
+        ),
+        (
+            "Fictional ERP requires PostgreSQL 14, while OtherApp requires PostgreSQL 15.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "OtherApp requires PostgreSQL 15, whereas Fictional ERP requires PostgreSQL 14.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "Fictional ERP requires PostgreSQL 14. PostgreSQL 15 is required by OtherApp.",
+            ["PostgreSQL 14"],
+        ),
+        (
+            "PostgreSQL 15 is required by OtherApp, while PostgreSQL 14 is required by Fictional ERP.",
+            ["PostgreSQL 14"],
+        ),
+        ("PostgreSQL 14 is required by Fictional ERP.", ["PostgreSQL 14"]),
+        ("Fictional ERP requires PostgreSQL 15 while reporting is enabled.", []),
+        (
+            "Fictional ERP requires PostgreSQL 14, while PostgreSQL 15 is required  by OtherApp.",
+            ["PostgreSQL 14"],
+        ),
+        ("Fictional ERP uses PostgreSQL 14, not PostgreSQL 15.", ["PostgreSQL 14"]),
+        ("Fictional ERP uses PostgreSQL 14 rather than PostgreSQL 15.", ["PostgreSQL 14"]),
+        ("Fictional ERP uses PostgreSQL 14 instead of PostgreSQL 15.", ["PostgreSQL 14"]),
+        ("PostgreSQL 15 is not supported.", []),
+        ("PostgreSQL 15 — not supported.", []),
+        ("PostgreSQL 15, not supported by Fictional ERP.", []),
+        ("Fictional ERP does not require PostgreSQL 15.", []),
+        ("PostgreSQL 15 isn’t supported.", []),
+        ("Fictional ERP uses PostgreSQL 15, not PostgreSQL 14.", ["PostgreSQL 15"]),
+        (
+            "Fictional ERP supports PostgreSQL 14 and PostgreSQL 15.",
+            ["PostgreSQL 14", "PostgreSQL 15"],
+        ),
+    ],
+)
+def test_only_affirmative_versions_survive_generation_and_rewrite(source, supported):
+    details = {"dependencies": ["PostgreSQL 14", "PostgreSQL 15"]}
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(source))
+    accepted = [
+        version
+        for version in ("PostgreSQL 14", "PostgreSQL 15")
+        if not rewrite_introduces_unattested_claims(
+            "technicalDetails",
+            {},
+            {"dependencies": [version]},
+            evidence_text=source,
+            target_tokens=frozenset({"fictional", "erp"}),
+        )
+    ]
+    assert (details["dependencies"], accepted) == (supported, supported)
+
+
+def test_interface_description_requires_the_exact_processing_relationship():
+    claim = "The invoice API endpoint parses reverse-proxy headers."
+    profile = {"coreMetadata": {"name": "Fictional ERP"}}
+    validator = SectionValidator(None)
+    for description, supported in (
+        ("that parses reverse-proxy headers.", True),
+        ("and discards reverse-proxy headers.", False),
+        ("and only sometimes parses reverse-proxy headers.", False),
+        ("that parses reverse-proxy headers in test mode.", False),
+        ("that does not parse reverse-proxy headers.", False),
+    ):
+        text = f"It exposes an invoice API endpoint {description}"
+        proposed = {"architecture": claim}
+        validator.profile_evidence_text = text
+        assert (
+            validator._rewrite_is_grounded("technicalDetails", {}, proposed, profile) is supported
+        )
+        enforce_grounded_report_content(
+            {**profile, "technicalDetails": proposed}, _sparse_fictional_sources(text)
+        )
+        assert proposed["architecture"] == (claim if supported else "")
+
+
+def test_processing_gap_names_only_a_whole_attested_input_and_survives_revalidation():
+    architecture = "Fictional ERP reads audit logs."
+    sources = _sparse_fictional_sources(f"{architecture} It discards untrusted headers.")
+    for description, expected in (
+        ("trusted headers", architecture),
+        (
+            "untrusted headers",
+            f"{architecture} This report did not verify parsing of untrusted headers.",
+        ),
+    ):
+        details = {"architecture": f"{architecture} The service parses {description}."}
+        profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+        for _ in range(2):
+            enforce_grounded_report_content(profile, sources)
+            assert details["architecture"] == expected
+
+
+def test_generic_purpose_cannot_override_evidence_about_the_same_mechanism():
+    claim = "Symmetric encryption is used for payload protection."
+    for text in (
+        "Fictional ERP does not use encryption.",
+        "Fictional ERP sends payloads in plaintext.",
+        "Fictional ERP may use symmetric encryption for payload protection.",
+    ):
+        details = {"architecture": claim}
+        profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+        enforce_grounded_report_content(profile, _sparse_fictional_sources(text))
+        assert details["architecture"] == ""
+
+
+def test_technical_summary_can_omit_field_examples_but_not_conditions_or_change_identifiers():
+    source = (
+        "Fictional ERP writes audit fields (e.g., InvoiceID and BatchID) to the journal "
+        "only when reporting is enabled."
+    )
+    concise = "Fictional ERP writes audit fields to the journal only when reporting is enabled."
+    details = {
+        "architecture": concise,
+        "capabilities": [
+            source,
+            source.replace("InvoiceID", "InvoiceId"),
+            "Fictional ERP writes audit fields to the journal.",
+            concise.replace("only when", "even when"),
+        ],
+    }
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+    enforce_grounded_report_content(profile, _sparse_fictional_sources(source))
+    assert details == {"architecture": concise, "capabilities": [source]}
+
+    validator = SectionValidator(None)
+    validator.profile_evidence_text = (
+        f"S1\n{source}\n\nATTESTED SOURCE CATALOG\n" '{"title": "Fictional ERP uses Redis."}'
+    )
+    assert validator._rewrite_is_grounded("technicalDetails", {}, details, profile)
+    assert not validator._rewrite_is_grounded(
+        "technicalDetails", details, {**details, "dependencies": ["Redis"]}, profile
+    )
+
+
+def test_technical_rewrite_checks_relations_in_excerpts_and_original_text():
+    validator = SectionValidator(None)
+    architecture = "Fictional ERP runs on Linux."
+    capability = "It can export invoices when billing is enabled."
+    original = {"architecture": architecture, "capabilities": [capability]}
+    profile = {"coreMetadata": {"name": "Fictional ERP"}}
+    validator.profile_evidence_text = (
+        f"[S1] {architecture}\n[S2] {capability}\n[S3] It requires PostgreSQL 15."
+    )
+    supported = {**original, "architecture": f"{architecture} It requires PostgreSQL 15."}
+
+    assert validator._rewrite_is_grounded("technicalDetails", original, supported, profile)
+    for evidence in (validator.profile_evidence_text, ""):
+        validator.profile_evidence_text = evidence
+        for changed in (
+            {"architecture": "Fictional ERP runs on PostgreSQL 15."},
+            {"capabilities": ["It exports invoices."]},
+        ):
+            assert not validator._rewrite_is_grounded(
+                "technicalDetails", supported, {**supported, **changed}, profile
+            )
+
+
+def test_unverified_technical_relationships_remain_gaps():
+    sources = _sparse_fictional_sources(
+        "Fictional ERP may run on Linux in test deployments. "
+        "Analysts should review the audit logs. "
+        "OtherApp exports billing records."
+    )
+    withheld = _sparse_fictional_sources("Fictional ERP exports quarterly summaries.")[0]
+    withheld.update(sourceId="S2", evidencePurpose="context_only")
+    details = {
+        "architecture": "Fictional ERP runs on Linux.",
+        "operatingSystems": ["Linux"],
+        "capabilities": [
+            "Fictional ERP exports quarterly summaries.",
+            "Analysts should review the audit logs.",
+            "OtherApp exports billing records.",
+        ],
+    }
+    profile = {"coreMetadata": {"name": "Fictional ERP"}, "technicalDetails": details}
+
+    enforce_grounded_report_content(profile, [*sources, withheld])
+
+    assert details == {"architecture": "", "operatingSystems": [], "capabilities": []}
+    gaps = summarize_evidence_gaps(profile)
+    assert any("technical architecture" in gap for gap in gaps)
+    assert any("capabilities" in gap for gap in gaps)
 
 
 def test_missing_captured_snapshot_fails_closed_on_generated_product_claims(threat_profile_data):
@@ -321,6 +649,8 @@ def test_sentence_initial_lowercase_and_passive_tech_claims_caught_without_suppr
         in profile["technicalDetails"]["architecture"]
     )
     assert "reverse-proxy headers" in profile["technicalDetails"]["architecture"]
+    assert "parses" not in profile["technicalDetails"]["architecture"]
+    assert "did not verify" in profile["technicalDetails"]["architecture"]
     assert len(report.removed_technical_claims) >= 2
 
     # SectionValidator rewrite rejection must log count only, never rejected claim content.
@@ -744,6 +1074,7 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
         "Products | Solutions | Python | Django | Contact\n\n"
         "Security Advisory and Vulnerability Mitigation for Northstar ERP. "
         "Northstar ERP serves worldwide enterprise operating environments. "
+        "Northstar ERP can export invoices only when reporting is enabled. "
         "During active exploitation of CVE-2026-44102, Northstar ERP exposes an invoice API "
         "endpoint that logged repeated session tokens when reverse-proxy headers were forwarded. "
         "Defenders should monitor and audit invoice API access logs for unauthorized intrusion "
@@ -791,7 +1122,11 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
         "encryption": "HTTPS",
         "obfuscation": "",
         "persistence": [],
-        "capabilities": ["Invoice API session reuse via reverse-proxy headers"],
+        "capabilities": [
+            "Invoice API session reuse via reverse-proxy headers",
+            "Northstar ERP can export invoices only when reporting is enabled.",
+            "Northstar ERP exports invoices.",
+        ],
     }
     synthesized["commandAndControl"]["commonCommands"] = []
     synthesized["threatIntelligence"]["riskAssessment"]["riskFactors"] = [
@@ -994,6 +1329,8 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
     assert captured_prompts
     assert "according to a blog post" not in captured_prompts[0]
     assert "Withheld blog mentions" not in captured_prompts[0]
+    assert "one complete sentence" in captured_prompts[0]
+    assert "component, its action and the observable result" in captured_prompts[0]
 
     saved = service.get_report(report_id, include_content=True, owner_user_id="user-a")
     assert saved is not None
@@ -1005,6 +1342,9 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
     assert saved_td["dependencies"] == []
     assert saved_td["operatingSystems"] == []
     assert saved_td["architecture"] == ""
+    assert saved_td["capabilities"] == [
+        "Northstar ERP can export invoices only when reporting is enabled."
+    ]
     assert saved["threat_data"]["mitigationAndResponse"]["detectionMethods"]
     assert "Python/Django" not in saved["markdown_content"]
     assert "Worldwide enterprise operating environments" not in saved["markdown_content"]
