@@ -4,6 +4,7 @@ import { resolveReviewBannerState } from '@/lib/review-state-machine';
 
 type ReviewStatusBannerProps = {
   status: ReviewStatus;
+  evaluationErrorCode?: string | null;
   retryPending?: boolean;
   retryDisabled?: boolean;
   retryError?: boolean;
@@ -18,6 +19,7 @@ const secondaryButtonClass =
 
 export function ReviewStatusBanner({
   status,
+  evaluationErrorCode,
   retryPending = false,
   retryDisabled = false,
   retryError = false,
@@ -28,6 +30,7 @@ export function ReviewStatusBanner({
 }: ReviewStatusBannerProps) {
   const banner = resolveReviewBannerState({
     status,
+    evaluationErrorCode,
     analystDisposition,
     acceptanceEligible,
     retryPending,

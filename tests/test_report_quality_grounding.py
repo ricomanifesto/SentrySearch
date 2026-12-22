@@ -798,7 +798,11 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
         _make_embedded(
             "Unauthorized session token reuse on the invoice API endpoint",
             "invoice API endpoint that logged repeated session tokens",
-        )
+        ),
+        _make_embedded(
+            "Repeated session tokens on the invoice API endpoint",
+            "invoice API endpoint that logged repeated session tokens",
+        ),
     ]
     synthesized["forensicArtifacts"] = {
         "fileSystemArtifacts": [],
@@ -993,6 +997,10 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
 
     saved = service.get_report(report_id, include_content=True, owner_user_id="user-a")
     assert saved is not None
+    # Repeated tokens alone cannot establish unauthorized use.
+    assert saved["threat_data"]["threatIntelligence"]["riskAssessment"]["riskFactors"] == [
+        "Repeated session tokens on the invoice API endpoint"
+    ]
     saved_td = saved["threat_data"]["technicalDetails"]
     assert saved_td["dependencies"] == []
     assert saved_td["operatingSystems"] == []

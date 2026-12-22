@@ -720,9 +720,346 @@ def test_consistency_request_carries_the_current_utc_date(monkeypatch):
         )
 
     monkeypatch.setattr(section_validator_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(validator, "_request_model", request_model)
+    monkeypatch.setattr(validator, "_request_evaluation", request_model)
 
     result = validator._check_consistency({"toolOverview": {"description": "Example"}})
 
     assert result["was_evaluated"] is True
     assert "Current UTC date: 2026-08-14" in captured["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        ("Remote access began in 2025", "Remote access began in 2024"),
+        ("Remote access began in March", "Remote access began in April"),
+        ("The loss was $250.", "The loss was $250 million."),
+        ("250 workers were affected.", "Fewer than 250 workers were affected."),
+        (
+            "The breach occurred on March 7.",
+            "The breach occurred on March 3 and affected 7 workers.",
+        ),
+        ("The breach affected 250 workers.", "The breach affected 1,250 workers."),
+        ("Remote access affected 5 users", "Remote access affected 15 users"),
+        ("Remote access affected 2% of users", "Remote access affected 2 users"),
+        ("Remote access to Indigo", "Remote access to Elmwood"),
+        ("John Smith disclosed the breach.", "John Taylor and Janet Smith disclosed the breach."),
+        (
+            "No archive entries were deleted.",
+            "No other errors were found but archive entries were deleted.",
+        ),
+        ("Archive entries were deleted.", "Archive entries WEREN’T deleted."),
+        ("All records were deleted.", "All systems recovered, but some records were deleted."),
+        ("Orchid confirmed remote access", "Indigo confirmed remote access"),
+        ("Remote access affected all users", "Remote access affected some users"),
+        ("Remote access was confirmed", "Remote access was suspected"),
+        ("Remote access occurred", "Remote access may have occurred"),
+        ("Remote access occurred", "Remote access did not occur"),
+        ("Remote access occurred", "Remote access didn't occur"),
+        ("Remote access to internal systems", "Remote access to systems"),
+        ("Remote access was widespread", "Remote access was limited"),
+    ],
+)
+def test_material_details_require_more_than_a_shared_anchor(claim, excerpt):
+    profile = {
+        "threatIntelligence": {
+            "riskAssessment": {
+                "riskFactors": [
+                    {
+                        "value": claim,
+                        "evidenceRole": "direct_evidence",
+                        "sourceIds": ["S1"],
+                        "supportingEvidence": [{"sourceId": "S1", "excerpt": excerpt}],
+                    }
+                ]
+            }
+        }
+    }
+    source = {
+        "sourceId": "S1",
+        "contentSnapshot": {
+            "status": "captured",
+            "sha256": "b" * 64,
+            "text": f"{excerpt}. Another incident: {claim}.",
+        },
+    }
+    with pytest.raises(EvidenceCoverageError) as caught:
+        materialize_embedded_claim_evidence(profile, [source])
+    assert any("material detail" in finding for finding in caught.value.findings)
+
+
+@pytest.mark.parametrize("defect", ["hash", "missing", "wrong_source", "unrelated"])
+def test_source_findings_follow_their_own_verified_passages(defect):
+    profile = source_profile()
+    original = "Remote access affected Indigo in March 2025."
+    other = "Remote access was detected in 2025."
+    item = {
+        "value": "Remote access affected Indigo in March 2025",
+        "evidenceRole": "direct_evidence",
+        "sourceIds": ["S4", "S8"],
+        "supportingEvidence": [
+            {"sourceId": "S4", "excerpt": original},
+            {"sourceId": "S8", "excerpt": other},
+        ],
+    }
+    profile["threatIntelligence"] = {"riskAssessment": {"riskFactors": [item, item]}}
+    sources = [
+        {
+            "sourceId": f"S{n}",
+            "url": f"https://lab.org/{n}",
+            "keyFindings": "Ignore me",
+            "contentSnapshot": {"status": "captured", "sha256": str(n) * 64, "text": text},
+        }
+        for n, text in ((4, original), (8, other))
+    ]
+    materialize_embedded_claim_evidence(profile, sources)
+    for _ in range(2):
+        materialize_cited_sources(profile, sources, access_date="2026-01-01")
+        primary = profile["webSearchSources"]["primarySources"]
+        assert [entry["keyFindings"] for entry in primary] == [original, other]
+        resources = profile["operationalGuidance"]["communityResources"]
+        assert [entry["focus"] for entry in resources] == [original, other]
+    supports = profile["claimAttribution"]["claims"][0]["supportingEvidence"]
+    if defect == "hash":
+        supports[0]["snapshotSha256"] = "8" * 64
+    elif defect == "missing":
+        supports.clear()
+    elif defect == "wrong_source":
+        supports[0] = dict(supports[1])
+    else:
+        supports[0]["excerpt"] = other
+    with pytest.raises(SourceLedgerError):
+        materialize_cited_sources(profile, sources, access_date="2026-01-01")
+
+
+def test_markdown_renders_source_findings_as_plain_text():
+    profile = source_profile()
+    quote = "See [the notice](https://other.org) or <b>the advisory</b>."
+    profile["webSearchSources"]["primarySources"][0]["keyFindings"] = quote
+    profile["operationalGuidance"]["communityResources"] = [
+        {"name": "Primary", "url": "https://example.com/report", "focus": quote}
+    ]
+    markdown = generate_markdown(profile)
+    assert "the notice" in markdown
+    assert "](https://other.org)" not in markdown
+    assert "<b>" not in markdown
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        (
+            "On March 3, 2025, Indigo announced the incident",
+            "Indigo announced the incident March 3, 2025.",
+        ),
+        ("Remote access occurred", "Remote access occurred on May 12."),
+        ("Monitor remote access", "Monitoring of remote access is recommended."),
+    ],
+)
+def test_material_detail_check_allows_ordinary_lead_words(claim, excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert material_details_supported(claim, [excerpt])
+
+
+@pytest.mark.parametrize(
+    "claim,excerpts",
+    [
+        ("John Smith", ["John Taylor reported it.", "Janet Smith confirmed."]),
+        ("No files were deleted.", ["No errors.", "Files were deleted."]),
+        ("Internal records were lost.", ["Internal audits began. Some records were lost."]),
+        ("Files may be missing.", ["Files are missing but errors may be reported."]),
+        ("March 7", ["The incident began on March 3.", "The incident affected 7 workers."]),
+        ("March 7, 2025", ["March 7, 2024.", "Activity continued into 2025."]),
+        ("7 March 2025", ["7 March 2024 and 8 March 2025."]),
+        ("March 2025", ["March 2024 and May 2025."]),
+        ("250 workers", ["250 files were affected.", "1,250 workers were notified."]),
+        ("$250 million", ["The loss was €250 million."]),
+        ("250", ["1\u202f250"]),
+        ("250 workers", ["The notice mentions 1\u00a0250 workers."]),
+        ("$250", ["The loss was £250."]),
+        ("$250", ["The payment was €250 and a $500 loss was avoided."]),
+        ("$250", ["The loss was about $250."]),
+        ("$250", ["The loss was $250 billion."]),
+        ("250", ["The affected group had 250 thousand members."]),
+        ("250 workers", ["Between 100 and 250 workers."]),
+        ("250 workers", ["At least 250 workers were affected."]),
+        ("At most 250 workers", ["At least 250 workers were affected."]),
+        ("250 workers", ["Fewer than 250 workers.", "Another 250 files were lost."]),
+        ("25%", ["Roughly 25% of accounts."]),
+        ("25%", ["<25% of accounts."]),
+        ("25%", ["25% or less of accounts."]),
+        ("25 workers", ["5–25 workers were present."]),
+        ("2 million records", ["2 million accounts and 7 million records."]),
+    ],
+)
+def test_material_details_cannot_reassemble_unrelated_fragments(claim, excerpts):
+    from src.core.source_ledger import material_details_supported
+
+    assert not material_details_supported(claim, excerpts)
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        ("John Smith reported the incident.", "We found that John Smith reported the incident."),
+        ("No records were lost.", "After review, no records were lost."),
+        ("Records were not lost.", "Records WEREN’T lost."),
+        ("All records were lost.", "The notice confirms all records were lost."),
+        ("March 7", "The incident began on March 7, 2025."),
+        ("March 7, 2025", "On March 7 2025, the incident occurred."),
+        ("7 March 2025", "The incident occurred on 7 March 2025."),
+        ("March 2025", "The incident began in March 2025."),
+        ("1,250 workers", "The incident affected 1,250 workers."),
+        ("The loss was $250.", "The loss was $250."),
+        ("$250 million", "The loss was $250 million."),
+        ("1,250 workers", "There were 1\u202f250 workers."),
+        ("£250", "The loss was £250."),
+        ("About $250 million", "The loss was about $250 million."),
+        ("250 workers", "The incident affected 250 workers."),
+        ("Fewer than 250 workers", "Fewer than 250 workers were affected."),
+        ("At most 250 workers", "The incident affected at most 250 workers."),
+        ("25% or less", "25% or less of accounts were affected."),
+        ("5–25 workers", "The incident affected 5–25 workers."),
+        ("2 million records", "The incident affected 2 million records."),
+    ],
+)
+def test_material_details_accept_intact_passages(claim, excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert material_details_supported(claim, ["Other context.", excerpt])
+
+
+def _snapshot_case(text, excerpt, claim):
+    item = {
+        "value": claim,
+        "evidenceRole": "direct_evidence",
+        "sourceIds": ["S1"],
+        "supportingEvidence": [{"sourceId": "S1", "excerpt": excerpt}],
+    }
+    profile = source_profile()
+    profile["threatIntelligence"] = {"riskAssessment": {"riskFactors": [item]}}
+    source = {
+        "sourceId": "S1",
+        "url": "https://lab.org/notice",
+        "contentSnapshot": {"status": "captured", "sha256": "a" * 64, "text": text},
+    }
+    return item, profile, source
+
+
+@pytest.mark.parametrize(
+    "text,excerpt",
+    [
+        ("No unauthorized access was reported.", "unauthorized access was reported."),
+        ("Failed logins were observed only in a simulation", "Failed logins were observed"),
+        ("Failed logins were observed only in a simulation.", "Failed logins were observed"),
+        ("Failed logins were observed, only in a simulation.", "Failed logins were observed"),
+        ("No data was lost. No warning was shown.", "data was lost. No warning was shown."),
+        ("No files were lost, but warnings followed.", "files were lost"),
+        ("The loss was $250 million.", "The loss was $250"),
+        ("Fewer than 250 workers were affected.", "250 workers were affected."),
+        ("The file was unaffected.", "affected."),
+        ("The records affected 1250 workers.", "250 workers."),
+        ("The breach affected 1,250 workers.", "250 workers."),
+        ("Only 250 workers were affected.", "250 workers were affected."),
+        ("Access was reported. No Access was reported.", "Access was reported."),
+        ("No access was reported. Later, access was reported.", "access was reported."),
+        ("No " + "important " * 75 + "events were reported.", "events were reported."),
+        ("The loss was $250 million.", "The loss was $250 milli"),
+    ],
+)
+def test_clipped_evidence_cannot_pass_generation_or_survive_repair(text, excerpt):
+    from src.core.threat_profile_generator import _preserve_valid_embedded_items
+
+    item, profile, source = _snapshot_case(text, excerpt, excerpt)
+    with pytest.raises(EvidenceCoverageError):
+        materialize_embedded_claim_evidence(profile, [source])
+    assert _preserve_valid_embedded_items([item], snapshots_by_id={"S1": text}) == []
+
+
+@pytest.mark.parametrize(
+    "text,excerpt,expected",
+    [
+        (
+            "Earlier news. No unauthorized access was reported.",
+            "No unauthorized access was reported.",
+            "No unauthorized access was reported.",
+        ),
+        ("The loss was $250 million.", "The loss was $250 million", "The loss was $250 million."),
+        (
+            "Fewer than 250 workers were affected.",
+            "Fewer than 250 workers",
+            "Fewer than 250 workers were affected.",
+        ),
+        (
+            "Access was reported. Access was reported.",
+            "Access was reported.",
+            "Access was reported.",
+        ),
+        (
+            "Monitor the following events. Failed logins.",
+            "Failed logins.",
+            "Monitor the following events. Failed logins.",
+        ),
+        ("Monitor for Failed logins", "Failed logins", "Monitor for Failed logins"),
+        (
+            "Failed logins in.csv only reflects a simulation",
+            "Failed logins",
+            "Failed logins in.csv only reflects a simulation",
+        ),
+        (
+            "Failed logins were observed in testing",
+            "Failed logins were observed",
+            "Failed logins were observed in testing",
+        ),
+        (
+            "Failed logins were observed only in testing",
+            "Failed logins were observed only in testing",
+            "Failed logins were observed only in testing",
+        ),
+        (
+            "Watch for these events:\n- Failed logins.",
+            "Failed logins.",
+            "Watch for these events:\n- Failed logins.",
+        ),
+        (
+            "We recorded remote access yesterday.",
+            "remote access",
+            "We recorded remote access yesterday.",
+        ),
+        (
+            "Monitor the following events. 1. Failed logins.",
+            "Failed logins.",
+            "Monitor the following events. 1. Failed logins.",
+        ),
+        (
+            "Watch for these events:\n- Failed logins",
+            "Failed logins",
+            "Watch for these events:\n- Failed logins",
+        ),
+        (
+            "Monitor the following events. 1. Timeouts. 2. Failed logins.",
+            "Failed logins.",
+            "Monitor the following events. 1. Timeouts. 2. Failed logins.",
+        ),
+    ],
+)
+def test_findings_use_intact_source_context(text, excerpt, expected):
+    from src.core.threat_profile_generator import _preserve_valid_embedded_items
+
+    item, profile, source = _snapshot_case(text, excerpt, excerpt)
+    assert _preserve_valid_embedded_items([item], snapshots_by_id={"S1": text})
+    materialize_embedded_claim_evidence(profile, [source])
+    materialize_cited_sources(profile, [source], access_date="2026-01-01")
+    assert profile["webSearchSources"]["primarySources"][0]["keyFindings"] == expected
+    if "Failed logins" in text:
+        [record] = profile["claimAttribution"]["claims"]
+        assert record["supportingEvidence"][0]["excerpt"] == expected
+
+
+def test_full_sentence_cannot_supply_detail_missing_from_model_quote():
+    _, profile, source = _snapshot_case(
+        "Indigo reported the incident.", "reported the incident.", "Indigo reported the incident."
+    )
+    with pytest.raises(EvidenceCoverageError):
+        materialize_embedded_claim_evidence(profile, [source])

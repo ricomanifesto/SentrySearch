@@ -153,7 +153,9 @@ def run_report_evaluation(
             report_service.fail_report_evaluation(
                 report_id,
                 evaluation_lease=evaluation_lease,
-                error_code="evaluator_unavailable",
+                error_code=(
+                    "evaluator_access_denied" if result.access_denied else "evaluator_unavailable"
+                ),
                 quality_assessment=assessment,
                 evaluation_route=evaluation_route,
             )

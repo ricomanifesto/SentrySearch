@@ -34,7 +34,7 @@ def operational(item, passage=None):
     }
 
 
-def run_capture(items, fetch=operational, limit=12, corroborate=True):
+def run_capture(items, fetch=operational, limit=12, corroborate=True, target="Atlas"):
     from src.core.research_capture import capture_evidence
 
     batches = []
@@ -45,7 +45,7 @@ def run_capture(items, fetch=operational, limit=12, corroborate=True):
 
     catalog, coverage = capture_evidence(
         attach_source_ids(items),
-        "Atlas",
+        target,
         capture=capture,
         classify=classify_research_sources,
         limit=limit,
@@ -224,3 +224,124 @@ def test_unanswered_question_targets_its_search_when_all_searches_are_represente
     assert batches[1] == ["S10"]
     assert coverage["questionSignals"] == [9, 9, 0]
     assert len(coverage["remainingGaps"]) == 1
+
+
+@pytest.mark.parametrize(
+    "target,passage,expected",
+    [
+        ("Alderstone compromise", "Alderstone reported HTTPS artifacts in a campaign.", [1, 1, 1]),
+        ("ALDERSTONE security incident", "Alderstone reported a campaign.", [0, 0, 1]),
+        ("North Vale data breach", "North Vale recorded forensic artifacts.", [0, 1, 0]),
+        ("North Vale compromise", "North recorded forensic artifacts.", [0, 0, 0]),
+        ("Alderstone compromise", "NotAlderstone reported a campaign.", [0, 0, 0]),
+        ("Alderstone compromise", "Alderstone-labs reported a campaign.", [0, 0, 0]),
+        ("Alderstone compromise", "Alderstone did not report a campaign.", [0, 0, 0]),
+        (
+            "Alderstone compromise",
+            "Alderstone issued a notice. Elm reported a campaign.",
+            [0, 0, 0],
+        ),
+        ("Alderstone compromise", "Alderstone.org describes another campaign.", [0, 0, 0]),
+        ("account compromise", "Account logs included forensic artifacts.", [0, 0, 0]),
+        ("supply chain attack", "Supply chain analysis reports a campaign.", [0, 0, 0]),
+        ("ABC breach", "ABC reported a campaign.", [0, 0, 0]),
+        ("ABC breach", "ABC breach forensic artifacts.", [0, 1, 0]),
+        ("Alderstone connector", "Alderstone reported a campaign.", [0, 0, 0]),
+    ],
+)
+def test_incident_signals_use_the_whole_distinct_name_only_for_nearby_cues(
+    target, passage, expected
+):
+    _, catalog, coverage = run_capture(
+        [candidate(1)],
+        lambda item: operational(item, passage + " Malware detection."),
+        target=target,
+    )
+    assert catalog[0]["evidencePurpose"] == "operational"
+    assert coverage["questionSignals"] == expected
+
+
+@pytest.mark.parametrize("limit", [6, 12])
+def test_incident_signals_target_only_the_missing_question_within_budget(limit):
+    initial_count = limit - limit // 3
+    items = _shared_hits()[:initial_count] + [
+        candidate(10, 0, "other.org", title="Roundup"),
+        *[candidate(i, 2, "industry.org", title="Roundup") for i in range(11, 23)],
+    ]
+    batches, _, coverage = run_capture(
+        items,
+        lambda item: operational(
+            item, f"Alderstone malware HTTPS forensic artifacts {item['sourceId']}."
+        ),
+        limit=limit,
+        corroborate=False,
+        target="Alderstone compromise",
+    )
+    assert len(batches) == 2
+    assert f"S{initial_count + 1}" not in batches[1]
+    assert coverage["followUpAttempts"] == limit // 3
+    assert coverage["attempts"] == limit
+    assert coverage["questionSignals"] == [limit, limit, 0]
+    assert len(coverage["remainingGaps"]) == 2
+    assert "topical cue" in coverage["remainingGaps"][0]
+    assert "entity name alone" in coverage["remainingGaps"][1]
+
+
+def test_approximate_match_note_does_not_drive_extra_fetches():
+    items = _shared_hits()
+    batches, _, coverage = run_capture(
+        items,
+        lambda item: operational(
+            item, f"Alderstone malware HTTPS forensic artifacts in campaign {item['sourceId']}."
+        ),
+        limit=6,
+        corroborate=False,
+        target="Alderstone compromise",
+    )
+    assert len(batches) == 1
+    assert coverage["questionSignals"] == [4, 4, 4]
+    [note] = coverage["remainingGaps"]
+    assert "entity name alone" in note and "verify" in note
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Our team identified a security incident.",
+        "Alderstone security incident response guide for customers.",
+        "Alderstone incident response services.",
+        "Alderstone detected a breach at Elmwood, our customer.",
+        "Alderstone Help. We detected a security incident affecting Elmwood.",
+        "Alderstone reported an incident involving a customer.",
+        "Alderstone reported an incident at our client Elmwood.",
+        "Alderstone help. How we can help you respond to a security incident.",
+        "Alderstone team. Our response to the Elmwood breach.",
+        "Alderstone support. " + "Other content. " * 64 + "We detected a security incident.",
+    ],
+)
+def test_first_person_notices_require_local_entity_and_relevant_response(text):
+    from src.core.research_capture import statement_candidates
+
+    [source] = attach_source_ids([candidate(1, host="help.alderstone.org")])
+    source = operational(source, text + " Malware mitigation.")
+    source["contentSnapshot"]["finalUrl"] = source["url"]
+    assert statement_candidates(classify_research_sources([source]), "Alderstone breach") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alderstone identified a security incident affecting our systems.",
+        "Alderstone detected a breach at Alderstone.",
+        "Alderstone incident update for our customers.",
+    ],
+)
+def test_incident_statements_keep_explicit_target_and_customer_updates(text):
+    from src.core.research_capture import statement_candidates
+
+    [source] = attach_source_ids([candidate(1, host="help.alderstone.org")])
+    source = operational(source, text + " Malware mitigation.")
+    source["contentSnapshot"]["finalUrl"] = source["url"]
+    assert statement_candidates(classify_research_sources([source]), "Alderstone compromise") == [
+        "S1"
+    ]

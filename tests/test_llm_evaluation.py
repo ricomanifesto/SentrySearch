@@ -1251,3 +1251,116 @@ def test_render_quality_assessment_renders_v2_binary_report_and_retained_v1_clea
     assert "None/5.0" not in v1_markdown
     assert v1_markdown.index("Detection And Mitigation") < v1_markdown.index("Forensic Artifacts")
     assert v1_markdown.index("Forensic Artifacts") < v1_markdown.index("Technical Details")
+
+
+def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
+    monkeypatch, threat_profile_data, caplog
+):
+    import asyncio
+    import json
+
+    import httpx
+    from fastapi import BackgroundTasks
+
+    from src.api import main as api
+    from src.auth.supabase_auth import AuthenticatedUser
+    from src.core.openrouter_client import ModelClient
+    from src.core.source_ledger import canonicalize_profile_sources
+
+    profile, _ = canonicalize_profile_sources(threat_profile_data)
+    original = deepcopy(profile)
+    owner = AuthenticatedUser(
+        user_id="owner", email="owner@example.test", metadata={"role": "analyst"}
+    )
+    requests = []
+    failures = []
+    completed = []
+    leases = iter(["initial", None, "denied", "restored"])
+    phase = "consistency"
+
+    def respond(request):
+        body = json.loads(request.content)
+        prompt = body["messages"][0]["content"]
+        section = (
+            prompt.split("Section name: ", 1)[1].splitlines()[0]
+            if "Section name: " in prompt
+            else None
+        )
+        requests.append((section, body))
+        if phase == "denied" or (phase == "consistency" and not section):
+            return httpx.Response(403, json={"error": {"error_type": "private-detail"}})
+        payload = section_judge_payload(section) if section else consistency_payload().model_dump()
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(payload)}}]}
+        )
+
+    monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "legacy")
+    monkeypatch.setattr(
+        "src.core.report_evaluator.create_model_client",
+        lambda: ModelClient(api_key="test", transport=httpx.MockTransport(respond)),
+    )
+    monkeypatch.setattr(
+        api.report_service,
+        "get_report",
+        lambda report_id, **kwargs: {"id": report_id, "user_id": owner.id, "threat_data": profile},
+    )
+    monkeypatch.setattr(api.report_service, "has_runtime_dispatch", lambda _id: False)
+    monkeypatch.setattr(
+        api.report_service, "begin_report_evaluation", lambda _id, user_id: user_id == owner.id
+    )
+    monkeypatch.setattr(
+        api.report_service, "claim_report_evaluation", lambda _id, user_id: next(leases)
+    )
+    monkeypatch.setattr(
+        api.report_service, "fail_report_evaluation", lambda _id, **kwargs: failures.append(kwargs)
+    )
+    monkeypatch.setattr(
+        api.report_service,
+        "complete_report_evaluation",
+        lambda _id, **kwargs: completed.append(kwargs),
+    )
+
+    async def retry():
+        tasks = BackgroundTasks()
+        response = await api.retry_report_evaluation("saved", tasks, owner)
+        assert response["evaluation_status"] == "pending"
+        assert [task.func for task in tasks.tasks] == [api.run_report_evaluation]
+        await tasks()
+
+    api.run_report_evaluation("saved", "other")
+    assert not requests
+    api.run_report_evaluation("saved", owner.id)
+    assert len(requests) == len(SECTION_CRITERIA) + 1
+    assert requests[-1][0] is None
+    assert failures[0]["quality_assessment"]["summary"]["evaluated_sections"] == len(
+        SECTION_CRITERIA
+    )
+
+    requests.clear()
+    phase = "denied"
+    api.run_report_evaluation("saved", owner.id)
+    assert not requests  # No lease.
+    asyncio.run(retry())
+    assert 1 <= len(requests) <= 3  # Only sections already in flight.
+    assert all(section for section, _ in requests)
+    assert len(failures[1]["evaluation_route"]["attempts"]) == len(requests)
+    assert [failure["evaluation_lease"] for failure in failures] == ["initial", "denied"]
+    for failure in failures:
+        assert failure["error_code"] == "evaluator_access_denied"
+        assessment = failure["quality_assessment"]
+        assert assessment["verdict"] == "unavailable"
+        assert assessment["checks_passed"] is assessment["checks_total"] is None
+        assert assessment["overall_score"] is None
+    assert "private-detail" not in caplog.text + str(failures)
+    assert not completed
+
+    phase = "restored"
+    requests.clear()
+    asyncio.run(retry())
+    assert len(requests) == len(SECTION_CRITERIA) + 1
+    assert all("tools" not in body for _, body in requests)
+    assert len(failures) == 2
+    [result] = completed
+    assert result["evaluation_lease"] == "restored"
+    assert result["quality_assessment"]["checks_total"] > 0
+    assert result["threat_data"] == profile == original

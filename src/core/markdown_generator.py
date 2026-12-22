@@ -56,6 +56,11 @@ def _humanize_section_name(section_name: str) -> str:
     return words.replace("_", " ").title()
 
 
+def _source_text(value: Any) -> str:
+    """Keep quoted snapshot text from creating Markdown links or HTML."""
+    return re.sub(r"([\\[\]()<>`*_])", r"\\\1", " ".join(str(value).splitlines()))
+
+
 def _markdown_table_cell(value: Any) -> str:
     """Keep dynamic values inside one Markdown table cell."""
 
@@ -470,7 +475,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         domain = source.get("domain", "Unknown Domain")
                         relevance = source.get("relevanceScore", "Unknown")
                         content_type = source.get("contentType", "Unknown")
-                        findings = source.get("keyFindings", "No findings listed")
+                        findings = _source_text(source.get("keyFindings", "No findings listed"))
                         access_date = source.get("accessDate", "Unknown")
 
                         md.append(f"**{title}**")
@@ -989,7 +994,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         name = resource.get("name", "Unknown Resource")
                         url = resource.get("url", "")
                         resource_type = resource.get("resourceType", "Unknown")
-                        focus = resource.get("focus", "")
+                        focus = _source_text(resource.get("focus", ""))
 
                         if url:
                             md.append(f"- **{name}** ({resource_type}) - [{url}]({url}) - {focus}")

@@ -24,6 +24,7 @@ import {
 
 export type ReviewBannerInput = {
   status: ReviewStatus;
+  evaluationErrorCode?: string | null;
   analystDisposition?: AnalystDisposition;
   acceptanceEligible?: boolean;
   retryPending?: boolean;
@@ -104,6 +105,7 @@ const TONE_ACCENT = 'border-[var(--accent)] bg-[var(--bg-accent)]';
 
 export function resolveReviewBannerState({
   status,
+  evaluationErrorCode,
   analystDisposition = 'unreviewed',
   acceptanceEligible = false,
   retryPending = false,
@@ -153,7 +155,9 @@ export function resolveReviewBannerState({
         tone: TONE_WARNING,
         label: getReviewStatusLabel(status),
         labelClasses: getReviewStatusClasses(status),
-        description: getReviewStatusDescription(status),
+        description: evaluationErrorCode === 'evaluator_access_denied'
+          ? 'The evaluation provider denied access. Retry after access is restored. Evaluation uses the saved evidence without repeating research.'
+          : getReviewStatusDescription(status),
         isLiveStatus: false,
         canRetryEvaluation: true,
         retryButtonDisabled: retryDisabled || retryPending,

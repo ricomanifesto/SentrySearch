@@ -207,7 +207,7 @@ def captured_research_sources(monkeypatch):
                         "Remote access. example.exe. HTTPS callbacks. Process creation. "
                         "Unexpected service creation. Application control. Monitor service creation. "
                         "Isolate affected host. Rebuild compromised systems. "
-                        "Example Threat malware analysis and mitigation."
+                        "Example Threat malware analysis and mitigation. No unauthorized access was reported."
                     ),
                     "pageAge": source.get("page_age"),
                 },
@@ -800,7 +800,14 @@ def test_generation_separates_web_research_from_structured_synthesis(
 
 @pytest.mark.parametrize(
     "invalid_evidence",
-    ["unknown_source", "nonverbatim_excerpt", "parallel_map", "schema_shape"],
+    [
+        "unknown_source",
+        "nonverbatim_excerpt",
+        "material_detail",
+        "clipped_context",
+        "parallel_map",
+        "schema_shape",
+    ],
 )
 def test_generation_retries_one_invalid_embedded_item_without_weakening_attestation(
     monkeypatch, threat_profile_data, invalid_evidence
@@ -855,6 +862,11 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
         if invalid_evidence == "unknown_source":
             first_item["sourceIds"] = ["S99"]
             first_item["supportingEvidence"][0]["sourceId"] = "S99"
+        elif invalid_evidence == "material_detail":
+            first_item["value"] += " was confirmed in 2034"
+        elif invalid_evidence == "clipped_context":
+            first_item["value"] = "unauthorized access was reported."
+            first_item["supportingEvidence"][0]["excerpt"] = first_item["value"]
         else:
             first_item["supportingEvidence"][0]["excerpt"] = "Not present in captured content"
     profiles = [invalid_profile, valid_profile]
@@ -909,6 +921,13 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert result["claimAttribution"]["schemaVersion"] == "5"
     assert result["claimAttribution"]["generationShape"] == "embedded_evidence_items"
     assert len(requests) == 2
+    assert "2034" not in result["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+    if invalid_evidence == "clipped_context":
+        assert result["threatIntelligence"]["riskAssessment"]["riskFactors"] == ["Remote access"]
+        assert (
+            "unauthorized access"
+            not in result["webSearchSources"]["primarySources"][0]["keyFindings"]
+        )
     initial_content = requests[0]["messages"][0]["content"]
     correction_content = requests[1]["messages"][0]["content"]
     assert correction_content[0]["cache_control"] == {"type": "ephemeral"}
@@ -1182,3 +1201,132 @@ def test_quality_enhancement_never_rewrites_claim_bound_sections(monkeypatch, th
 
     assert enhanced_sections == ["technicalDetails"]
     assert set(enhancements) == {"technicalDetails"}
+
+
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "Alderstone detected a security incident in our network logs. Remote access.",
+        "Alderstone Help Desk. Our response to a data breach. Remote access.",
+        "Alderstone Support. Our team discovered and contained a security incident. Remote access.",
+        "Alderstone Updates. We recently detected unauthorized access. Remote access.",
+    ],
+)
+def test_generation_prioritizes_admitted_statement_without_forcing_citation(
+    monkeypatch, threat_profile_data, used, notice
+):
+    monkeypatch.setattr("src.core.threat_profile_generator.create_model_client", SimpleNamespace)
+    generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+    generator.enable_quality_control = False
+    from unittest.mock import Mock
+    from src.api import main as api_main
+    from src.core.report_content_policy import public_report_content
+
+    target = "Alderstone compromise"
+    other = "Remote access. example.exe. HTTPS callbacks. Process creation. Unexpected service creation."
+    items = [
+        ("journal.org", "journal.org", other),
+        ("alderstone.org", "help.alderstone.org", notice),
+        ("alderstone.org", "outside.org", notice),
+        ("alderstone.org.impostor.org", "alderstone.org.impostor.org", notice),
+        ("fakealderstone.org", "fakealderstone.org", notice),
+        ("alderstone.org", "alderstone.org", "Alderstone publishes technical documentation."),
+        ("alderstone.org", "alderstone.org", "Alderstone news. Elmwood reported a breach."),
+        ("alderstone.org", "alderstone.org", "Alderstone analyzes the Elmwood breach."),
+    ]
+    research = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=other)],
+        web_search_sources=[
+            {"url": f"https://{host}/{i}", "title": "Official Alderstone incident report"}
+            for i, (host, _, _) in enumerate(items)
+        ],
+        tool_events=[],
+        response_id="research",
+        usage=SimpleNamespace(),
+    )
+    monkeypatch.setattr(generator, "_research_evidence", lambda _target: research)
+
+    def capture(batch):
+        result = []
+        for item in batch:
+            _, destination, text = items[int(item["url"].rsplit("/", 1)[1])]
+            result.append(
+                {
+                    **item,
+                    "contentSnapshot": {
+                        "status": "captured",
+                        "finalUrl": f"https://{destination}/notice",
+                        "sha256": item["sourceId"][1:] * 64,
+                        "text": text
+                        + " Malware detection and mitigation. Application control. Monitor service creation. Isolate affected host. Rebuild compromised systems.",
+                    },
+                }
+            )
+        return result
+
+    monkeypatch.setattr("src.core.threat_profile_generator.capture_source_snapshots", capture)
+    requests = []
+
+    def synthesize(**kwargs):
+        requests.append(kwargs)
+        profile = generated_embedded_profile(threat_profile_data)
+        if used:
+            risk = profile["threatIntelligence"]["riskAssessment"]["riskFactors"][0]
+            risk["sourceIds"] = ["S2"]
+            risk["supportingEvidence"] = [{"sourceId": "S2", "excerpt": notice}]
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps(profile))],
+            parsed=ThreatProfile.model_validate(profile),
+            response_id="synthesis",
+            model="synthetic",
+            provider="offline",
+            usage=SimpleNamespace(),
+            tool_events=[],
+        )
+
+    monkeypatch.setattr(generator, "_request_model", synthesize)
+    reports = Mock()
+    reports.list_reports.return_value = []
+    reports.get_report.return_value = None
+    reports.categorize_tool.return_value = ("technology", "application")
+    monkeypatch.setattr(api_main, "report_service", reports)
+    monkeypatch.setattr(api_main, "ThreatProfileGenerator", lambda: generator)
+    api_main.generate_report_artifact("report-1", target, "owner-1")
+    saved = reports.finalize_report.call_args.args[1]
+    result = public_report_content(saved)["threat_data"]
+    [request] = requests
+    prompt = request["messages"][0]["content"][0]["text"]
+    catalog = json.loads(
+        prompt.split("BEGIN ATTESTED OPERATIONAL SOURCE CATALOG")[1].split(
+            "END ATTESTED OPERATIONAL SOURCE CATALOG"
+        )[0]
+    )
+    assert [source["sourceId"] for source in catalog] == [
+        "S2",
+        "S1",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7",
+        "S8",
+    ]
+    assert "Possible first-party statements: S2." in prompt
+    primary = result["webSearchSources"]["primarySources"]
+    assert [source["sourceId"] for source in primary] == (["S1", "S2"] if used else ["S1"])
+    if used:
+        assert primary[1]["keyFindings"] == notice
+    assert len(primary[0]["keyFindings"]) <= 600
+    assert "service creation" in primary[0]["keyFindings"]
+    gaps = result["researchPlan"]["remainingGaps"]
+    assert all(gap in saved["markdown_content"] for gap in gaps)
+    assert [entry["keyFindings"] for entry in saved["web_sources"]] == [
+        entry["keyFindings"] for entry in primary
+    ]
+    omissions = [gap for gap in gaps if "admitted" in gap]
+    assert omissions == (
+        []
+        if used
+        else ["S2 was admitted as a possible first-party statement. No retained claim cites it."]
+    )

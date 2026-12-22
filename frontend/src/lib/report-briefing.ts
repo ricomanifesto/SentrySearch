@@ -13,7 +13,10 @@ type Citation = {
 };
 
 export type BriefingJudgment = {
+  // Keep the saved wording for exact comparisons. Only the headline is for display.
   claim: string;
+  headline: string;
+  basis: 'reported' | 'guidance' | 'unverified';
   claimClass: ClaimClass;
   confidence: 'limited' | 'moderate' | 'disputed';
   reason: string;
@@ -161,6 +164,16 @@ function readEvidence(report: ReportDetail, entry: ClaimAttributionEntry): Citat
   return evidence;
 }
 
+// Hosted projects identify the publisher in the tenant label. Never use a
+// substring, page title or path as a publisher signal.
+function publisherKey(url: string) {
+  const host = new URL(url).hostname.replace(/\.$/, '');
+  const labels = host.split('.');
+  const hosted = host.endsWith('.github.io');
+  const country = /\.(?:co|com|org|net|gov|ac)\.[a-z]{2}$/.test(host);
+  return labels.at(hosted || country ? -3 : -2) ?? host;
+}
+
 // A passage may link two previously separate groups, for example by sharing
 // a domain with one and wording with the other. Join every match before
 // counting groups. Keep the original passages intact for conflict review.
@@ -175,12 +188,11 @@ function countEvidenceGroups(evidence: Citation[]) {
     return index;
   }
   for (const [index, item] of evidence.entries()) {
-    const domain = new URL(item.url).hostname.replace(/\.$/, '').split('.').slice(-2).join('.');
     const passage = foldedText(item.excerpt)
       .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .trim();
     for (const key of [
-      'domain:' + domain,
+      'publisher:' + publisherKey(item.url),
       'snapshot:' + item.snapshotSha256.toLowerCase(),
       'passage:' + passage,
     ]) {
@@ -192,22 +204,191 @@ function countEvidenceGroups(evidence: Citation[]) {
   return new Set(parent.map(root)).size;
 }
 
+// A snapshot link authenticates a passage, not every detail of a paraphrase.
+// Require one sentence to carry the material terms together, including dates,
+// names, quantities and qualifiers. Fall back to the source's own wording.
+function terms(text: string) {
+  const normalized = text.replace(/\bMay(?=\s+\d)/g, 'MayDate').replace(/n['’]t\b/gi, ' not');
+  return normalized.toLowerCase().match(/[\p{L}\p{N}]+(?:[./:_-][\p{L}\p{N}]+)*%?/gu) ?? [];
+}
+
+const observer =
+  /^(?:(?:for )?detection )?(?:the |a )?(?:we|analysts?|investigators?|researchers?|team|lab|monitoring|logs?|records?|sensors?|systems?|(?:log )?query|collection)(?: reviewed (?:logs|records) and)?$/;
+const resultVerb =
+  /^(?:observed|recorded|confirmed|detected|documented|reported|identified|found|logged|showed|returned)$/;
+
+// A list item can repeat the exact claim without asserting anything. Require
+// a subject followed by a predicate before crediting a literal statement.
+function statesResult(words: string[], alongsideAdvice: boolean) {
+  return words.some((word, i) => {
+    if (i === 0) return false;
+    const next = words[i + 1];
+    if (/^(?:is|are|was|were|has|have|did|does)$/.test(word)) return Boolean(next);
+    if (resultVerb.test(word) && observer.test(words.slice(0, i).join(' '))) return true;
+    if (alongsideAdvice) return false;
+    if (word.endsWith('ed') && (!next || /^(on|in)$/.test(next))) return true;
+    return /(?:ed|s)$/.test(word) && /^(?:the|an?|each|\d+)$/.test(next);
+  });
+}
+
+function wordingMatch(claim: string, required: string[], sentence: string) {
+  if (assertion(claim) === assertion(sentence)) return 'literal';
+  const words = terms(sentence);
+  const qualifier =
+    /^(?:no|not|never|neither|without|cannot|denied|might|may|could|possible|possibly|suspected|potential|potentially|unconfirmed|unverified|unlikely|likely|alleged|allegedly|reportedly|if)$/;
+  if (!required.length) return;
+  const wanted = new Set(required);
+  const caveat = words.some((word) => qualifier.test(word) && !wanted.has(word));
+  // Reuse numeric claims only as full source statements. Even a contiguous
+  // substring can omit a currency, multiplier, bound or unit of measurement.
+  if (caveat || /\p{N}/u.test(claim)) {
+    // A loose overlap can lower confidence, never establish a fact.
+    const present = new Set(words);
+    if (required.every((word) => present.has(word))) return 'qualified';
+    return;
+  }
+  // A label in a longer sentence needs a direct result, even if the text
+  // is not a recognized instruction. A heading or example is insufficient.
+  const phrase = required.join(' ');
+  const passage = words.join(' ');
+  if (passage === phrase) return 'literal';
+  if (passage.endsWith(' ' + phrase)) {
+    const prefix = words.slice(0, -required.length);
+    const verb = prefix.pop();
+    // Require an observer, not an adjective as in "a list of recorded events".
+    if (verb && resultVerb.test(verb) && observer.test(prefix.join(' '))) return 'match';
+  }
+  if (passage.startsWith(phrase + ' ')) {
+    const passive = passage
+      .slice(phrase.length + 1)
+      .match(/^(?:was|were|has been|have been) (\w+)$/);
+    if (passive && resultVerb.test(passive[1])) return 'match';
+  }
+  // Preserve an explicit link between a subject and a result, e.g.
+  // "review of the audit confirms logging is enabled".
+  const linked = passage.match(/^review of the ([a-z]+) confirms ([a-z]+ (?:is|are|was|were) .+)$/);
+  if (linked && linked[1] + ' ' + linked[2] === phrase) return 'match';
+}
+
+function isGuidance(sentence: string) {
+  const advice =
+    /\b(?:should|recommend(?:s|ed|ation|ations)?|suggest(?:s|ed|ion|ions)?|advis(?:e|es|ed)|best practice|sample query|collection guidance|monitoring guidance)\b/i;
+  const instruction =
+    /^(?:please\s+)?(?:monitor|watch|check|search|query|review|inspect|collect|look for|alert on|enable|consider|verify|correlate|capture|track|filter|create|configure|set up|run (?:a |the )?(?:log )?quer(?:y|ies))\b/i;
+  // "Review of the records" and "Query returned..." describe results.
+  const result = /^\w+\s+(?:of|was|is|returned|recorded|showed|confirmed|revealed|found)\b/i;
+  // Strip presentation and scope only for classification. The displayed quote
+  // keeps the exact text, and a purpose clause alone never implies advice.
+  const clause = sentence
+    .trim()
+    .replace(/^(?:[-*+•‣▪–—]|\d+[.)])\s*/u, '')
+    .replace(/^[\p{L}][\p{L} -]{0,48}:\s*(?=\S)/u, '')
+    .replace(/^(?:for|to)\s+[^,;:]+[,;:]\s*/i, '');
+  return advice.test(sentence) || (instruction.test(clause) && !result.test(clause));
+}
+
+// Keep the whole quoted passage as the evidence unit. A heading and its
+// list share context even across newlines. Only an affirmative result for
+// this claim can independently support it alongside advice.
+function passageBasis(claim: string, required: string[], excerpt: string) {
+  let advice = false;
+  let observed = false;
+  let literal = false;
+  for (const sentence of excerpt.trim().split(/(?<=[.!?])\s+|\n+/)) {
+    if (isGuidance(sentence)) {
+      advice = true;
+      continue;
+    }
+    if (/\?|\bwhether\b/i.test(sentence)) continue;
+    const match = wordingMatch(claim, required, sentence);
+    if (match === 'qualified') return 'qualified';
+    if (match === 'match') observed = true;
+    if (match === 'literal') literal = true;
+  }
+  if (observed || (literal && statesResult(required, advice))) return 'reported';
+  return advice ? 'guidance' : 'unverified';
+}
+
 function assess(entry: ClaimAttributionEntry, evidence: Citation[]): BriefingJudgment {
-  const multiple = countEvidenceGroups(evidence) > 1;
+  const claim = entry.claim.trim();
+  const required = terms(claim);
+  const guidance = new Map<string, string>();
+  const caveats = new Map<string, string>();
+  const supporting: Citation[] = [];
+  for (const item of evidence) {
+    const basis = passageBasis(claim, required, item.excerpt);
+    if (basis === 'guidance') guidance.set(item.sourceId, item.excerpt);
+    if (basis === 'qualified') caveats.set(item.sourceId, item.excerpt);
+    if (basis === 'reported') supporting.push(item);
+  }
   const sourceIds = [...new Set(evidence.map((item) => item.sourceId))];
+  const common = { claim, claimClass: entry.claim_class, sourceIds, evidence };
+  const proposed = isGuidance(claim);
+  const suggestion = guidance.values().next().value;
+  const qualification = caveats.values().next().value;
+  if (suggestion && (proposed || (!supporting.length && !qualification))) {
+    return {
+      ...common,
+      basis: 'guidance',
+      headline: 'Suggested check · ' + suggestion,
+      confidence: 'limited',
+      reason: 'Monitoring or collection guidance alone cannot establish that an event occurred.',
+      action: 'Check local records and collection coverage before drawing a conclusion.',
+    };
+  }
+  if (proposed || !supporting.length || qualification)
+    return {
+      ...common,
+      basis: 'unverified',
+      headline: 'Unverified details · Source passage · ' + (qualification ?? evidence[0].excerpt),
+      confidence: 'limited',
+      reason: proposed
+        ? 'The report suggests a check. The cited text does not make that recommendation.'
+        : qualification
+          ? 'Check the qualification or negation in ' + [...caveats.keys()].join(', ') + '.'
+          : 'No single passage confirms all the details in the saved wording.',
+      action: 'Check the original source for names, dates, quantities and scope.',
+    };
+  const multiple = countEvidenceGroups(supporting) > 1;
+  const supportingIds = new Set(supporting.map((item) => item.sourceId));
+  const advisoryIds = [...guidance.keys()].filter((id) => !supportingIds.has(id));
+  const reason = multiple
+    ? 'Distinct captured passages on different domains support this claim. Editorial independence remains unverified.'
+    : supportingIds.size > 1
+      ? 'These citations share a publisher signal, snapshot or passage. Treat them as one line of evidence.'
+      : 'Only one captured source supports this claim.';
   return {
-    claim: entry.claim.trim(),
-    claimClass: entry.claim_class,
+    ...common,
+    basis: 'reported',
+    headline: claim,
     confidence: multiple ? 'moderate' : 'limited',
-    reason: multiple
-      ? 'Distinct captured passages on different domains support this claim. Editorial independence remains unverified.'
-      : sourceIds.length > 1
-        ? 'These citations share a domain, snapshot or passage. Treat them as one line of evidence.'
-        : 'Only one captured source supports this claim.',
+    reason: advisoryIds.length
+      ? reason + ' Guidance only in ' + advisoryIds.join(', ') + '.'
+      : reason,
     action: actions[entry.claim_class],
-    sourceIds,
-    evidence,
   };
+}
+
+export function sourceSummaries(findings: BriefingJudgment[]) {
+  const excerpts = new Map<string, Set<string>>();
+  for (const { evidence } of findings) {
+    for (const { sourceId, excerpt } of evidence) {
+      const passages = excerpts.get(sourceId) ?? new Set<string>();
+      passages.add(excerpt.trim());
+      excerpts.set(sourceId, passages);
+    }
+  }
+  const summaries = new Map<string, string>();
+  for (const [id, passages] of excerpts) {
+    const selected: string[] = [];
+    for (const quote of [...passages].sort((a, b) => b.length - a.length)) {
+      if (selected.some((previous) => previous.includes(quote))) continue;
+      if ([...selected, quote].join(' … ').length <= 600) selected.push(quote);
+      if (selected.length === 2) break;
+    }
+    if (selected.length) summaries.set(id, selected.join(' … '));
+  }
+  return summaries;
 }
 
 // Match explicit negation only. Preserve qualifiers, versions, dates and
@@ -256,16 +437,26 @@ function flagConflicts(findings: BriefingJudgment[]) {
   const conflicts: ReportBriefing['conflicts'] = [];
   const byClaim = new Map<string, BriefingJudgment[]>();
   for (const item of findings) {
+    if (item.basis === 'guidance' || isGuidance(item.claim)) continue;
     const text = assertion(item.claim);
     if (!text) continue;
     const key = claimKey(item.claimClass, text);
     byClaim.set(key, [...(byClaim.get(key) ?? []), item]);
   }
   for (const item of findings) {
+    if (isGuidance(item.claim)) continue;
     const ids = [...new Set(opposingSources(item))];
-    if (ids.length) dispute(item, 'An excerpt contradicts this finding in ' + ids.join(', ') + '.');
+    if (ids.length) {
+      // An exact rebuttal takes precedence even in a passage that also gives advice.
+      if (item.basis !== 'reported') {
+        item.basis = 'unverified';
+        item.headline = item.claim;
+      }
+      dispute(item, 'An excerpt contradicts this finding in ' + ids.join(', ') + '.');
+    }
   }
   for (const right of findings) {
+    if (right.basis === 'guidance' || isGuidance(right.claim)) continue;
     const text = assertion(right.claim);
     if (!text) continue;
     const positive = positiveForm(text);
@@ -326,16 +517,18 @@ export function buildReportBriefing(report: ReportDetail): ReportBriefing {
   const conflicts = flagConflicts(findings);
   if (incomplete)
     gaps.push('Some claims lack complete, admissible snapshot links and were omitted.');
-  const order = { disputed: 0, moderate: 1, limited: 2 };
+  const order = (item: BriefingJudgment) => {
+    if (item.confidence === 'disputed') return 0;
+    if (item.confidence === 'moderate') return 1;
+    return item.basis === 'reported' ? 2 : 3;
+  };
   const ranked = plan
     ? [plan.lead, ...priorities.filter((type) => type !== plan.lead)]
     : priorities;
   const groups = ranked.map((type) =>
-    findings
-      .filter((item) => item.claimClass === type)
-      .sort((a, b) => order[a.confidence] - order[b.confidence]),
+    findings.filter((item) => item.claimClass === type).sort((a, b) => order(a) - order(b)),
   );
-  const missing = ranked.filter((_, i) => groups[i].length === 0);
+  const missing = ranked.filter((_, i) => !groups[i].some((item) => item.basis === 'reported'));
   if (missing.length)
     gaps.push(
       'No directly supported findings for ' +

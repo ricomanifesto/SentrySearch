@@ -9,6 +9,7 @@ import { SourceJumpFocus } from './source-jump-focus';
 
 type SourceEvidenceProps = {
   sources: ReportSource[];
+  summaries?: ReadonlyMap<string, string>;
   heading?: string;
   dateLabel?: 'Accessed' | 'Captured';
   attributionStatus?: ClaimAttributionStatus;
@@ -16,8 +17,17 @@ type SourceEvidenceProps = {
   evidenceAdmissibility?: EvidenceAdmissibility | null;
 };
 
+function sourceNote(source: ReportSource, summaries?: ReadonlyMap<string, string>) {
+  const note = source.key_findings?.trim();
+  const passage = source.source_id && summaries?.get(source.source_id);
+  const missing = !note || /^No (?:separate finding summary|findings) recorded\.?$/i.test(note);
+  if (!missing && note !== passage) return summaries ? 'Saved note · ' + note : note;
+  return passage ? 'Captured passage · ' + passage : 'No linked passage available.';
+}
+
 export function SourceEvidence({
   sources,
+  summaries,
   heading = 'Source evidence',
   dateLabel = 'Accessed',
   attributionStatus,
@@ -52,8 +62,8 @@ export function SourceEvidence({
         <p className="mt-2 text-sm leading-6 text-emerald-700">
           {attributionVersion === '5'
             ? evidenceAdmissibility?.status === 'passed'
-              ? 'Every stored high-risk field item is covered by snapshot-verified attribution schema 5.'
-              : 'Attribution schema 5 records captured support for every stored high-risk field item; admissibility is reported separately below.'
+              ? 'Attribution schema 5 links claims to captured passages. Check the wording and scope against each source.'
+              : 'Attribution schema 5 records captured passages. See the separate evidence check below.'
             : `Selected high-risk claims link to this source ledger through legacy attribution schema ${attributionVersion ?? '2'}.`}
         </p>
       ) : attributionStatus === 'unattributed' ? (
@@ -133,13 +143,15 @@ export function SourceEvidence({
                       <p className="font-medium leading-6 text-zinc-950">{source.title}</p>
                     )}
                     <p className="mt-0.5 break-words font-mono text-sm text-zinc-500">{source.domain}</p>
-                    <p className="mt-1.5 text-sm leading-6 text-zinc-600">{source.key_findings}</p>
+                    <p className="mt-1.5 text-sm leading-6 text-zinc-600 [overflow-wrap:anywhere]">
+                      {sourceNote(source, summaries)}
+                    </p>
                     <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-zinc-500 tabular-nums">
                       <span>{source.content_type}</span>
                       <span>Relevance {source.relevance_score}</span>
                       <span>{dateLabel} {source.access_date}</span>
                       {source.evidence_snapshot_status === 'captured' ? (
-                        <span>Captured content verified</span>
+                        <span>Snapshot captured</span>
                       ) : null}
                       {source.evidence_page_age ? (
                         <span>Source page age {source.evidence_page_age}</span>

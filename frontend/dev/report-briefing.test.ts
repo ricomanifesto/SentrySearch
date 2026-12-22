@@ -373,3 +373,384 @@ test('linked domains, snapshots and copied passages form one group regardless of
   assert.equal(linked.confidence, 'limited');
   assert.equal(linked.evidence.length, 4);
 });
+
+test('publisher signals join exact hosted owners to their site without merging unrelated tenants', () => {
+  for (const [site, project, expected] of [
+    ['docs.firgrove.example', 'firgrove.github.io', 'limited'],
+    ['updates.firgrove.example', 'docs.firgrove.github.io', 'limited'],
+    ['firgrove.github.io', 'elm.github.io', 'moderate'],
+    ['docs.firgrove.example', 'firgrove-news.github.io', 'moderate'],
+    ['firgrove.other.example', 'firgrove.github.io', 'moderate'],
+    ['docs.firgrove.example', 'firgrove.github.io.other.example', 'moderate'],
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim('A seal was recorded.', ['S1', 'S2'])];
+    report.web_sources[0].evidence_snapshot_final_url = 'https://' + site + '/notice';
+    report.web_sources[1].evidence_snapshot_final_url = 'https://' + project + '/firgrove';
+    const [item] = buildReportBriefing(report).findings;
+    assert.equal(item.confidence, expected, project);
+    if (expected === 'limited') assert.match(item.reason, /publisher/i);
+  }
+});
+
+test('guidance alone cannot establish activity, even across two publications', () => {
+  for (const guidance of [
+    'Monitor the archive for new seals.',
+    'Operators should query the logs for new seals.',
+    'Collect archive records to check for new seals.',
+    'Suggested log query for new seals.',
+    'We recommend monitoring archive seals.',
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim('A new seal was observed.', ['S1', 'S2'], 'forensic_artifact');
+    entry.supporting_evidence![0].excerpt = guidance;
+    entry.supporting_evidence![1].excerpt = 'Archive guide. ' + guidance;
+    report.claim_attributions = [entry];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.confidence, 'limited', guidance);
+    assert.match(item.reason, /guidance/i);
+    assert.match(item.action, /collect|check/i);
+  }
+});
+
+test('only supporting accounts count when guidance and recorded observations coexist', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'Monitoring recorded an archive seal.',
+    ['S1', 'S2'],
+    'detection_indicator',
+  );
+  report.claim_attributions = [entry];
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+  const other = entry.supporting_evidence![1];
+  other.excerpt = 'Monitor the archive for seals.';
+  const [mixed] = buildReportBriefing(report).judgments;
+  assert.equal(mixed.confidence, 'limited');
+  assert.match(mixed.reason, /guidance.*S2|S2.*guidance/i);
+  assert.deepEqual(mixed.sourceIds, ['S1', 'S2']);
+  other.excerpt += ' Monitoring recorded an archive seal.';
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+});
+
+test('a suggested check cannot dispute a finding, but a contrary observation still can', () => {
+  const report = briefingFixture();
+  const observed = briefingClaim('The seal is valid.');
+  const other = briefingClaim('The seal is not valid.', ['S2']);
+  other.supporting_evidence![0].excerpt = 'Check whether the seal is valid.';
+  report.claim_attributions = [observed, other];
+  assert.equal(buildReportBriefing(report).conflicts.length, 0);
+  observed.supporting_evidence![0].excerpt += ' Monitor for changes. The seal is not valid.';
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'disputed');
+});
+
+test('log queries and collection can describe actual results or suggested actions', () => {
+  for (const [claim, expected] of [
+    ['A log query returned two results.', 'reported'],
+    ['Monitoring confirmed an export.', 'reported'],
+    ['Collection recorded two samples.', 'reported'],
+    ['Review of the records identified a discrepancy.', 'reported'],
+    ['Run a log query for seal changes.', 'guidance'],
+    ['Query the logs for new seals.', 'guidance'],
+    ['Operators should collect audit logs.', 'guidance'],
+    ['Consider monitoring archive activity.', 'guidance'],
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(claim, ['S1', 'S2'], 'detection_indicator')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, expected, claim);
+    assert.equal(item.confidence, expected === 'reported' ? 'moderate' : 'limited');
+  }
+});
+
+test('a tentative or negated source cannot verify an unqualified report statement', () => {
+  for (const passage of [
+    'An archive seal was possibly recorded.',
+    'An archive seal was never recorded.',
+    'An archive seal was not recorded in the audit.',
+    'An archive seal may have been recorded.',
+  ]) {
+    const report = briefingFixture();
+    const claim = briefingClaim('An archive seal was recorded.');
+    report.claim_attributions = [claim];
+    claim.supporting_evidence![0].excerpt = passage;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', passage);
+    assert.ok(item.headline.includes(passage));
+  }
+});
+
+test('an explicit rebuttal outweighs suggestions in the same passage', () => {
+  const report = briefingFixture();
+  const item = briefingClaim('The seal is valid.');
+  item.supporting_evidence![0].excerpt = 'Monitor the archive. The seal is not valid.';
+  report.claim_attributions = [item];
+  const [finding] = buildReportBriefing(report).judgments;
+  assert.equal(finding.confidence, 'disputed');
+  assert.doesNotMatch(finding.headline, /Suggested check/);
+  assert.match(finding.headline, /seal is valid/);
+});
+
+test('guidance alone leaves an observation gap and ranks after direct evidence', () => {
+  const report = briefingFixture();
+  const advice = briefingClaim('Monitor archive changes.');
+  const record = briefingClaim('The seal was recorded.');
+  report.claim_attributions = [advice];
+  assert.match(buildReportBriefing(report).gaps.join(' '), /threat activity/i);
+  report.claim_attributions.push(record);
+  assert.equal(buildReportBriefing(report).judgments[0].claim, record.claim);
+});
+
+test('tenant subdomains count once alongside documentation and a separate account', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('An archive was sealed.', ['S1', 'S2', 'S3']);
+  report.claim_attributions = [entry];
+  entry.supporting_evidence![2].excerpt = 'Independent follow-up. An archive was sealed.';
+  report.web_sources[0].evidence_snapshot_final_url = 'https://docs.firgrove.example/notice';
+  report.web_sources[1].evidence_snapshot_final_url = 'https://project.firgrove.github.io/';
+  report.web_sources[2].evidence_snapshot_final_url = 'https://help.firgrove.github.io/';
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'limited');
+  report.web_sources[2].evidence_snapshot_final_url = 'https://help.rowan.github.io/';
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+});
+
+test('negative wording cannot confirm an affirmative statement', () => {
+  for (const negative of ["didn't", 'didn’t', 'cannot', 'can’t', "won't", 'do not']) {
+    const report = briefingFixture();
+    const entry = briefingClaim('The logs confirm the seal.', ['S1', 'S2']);
+    report.claim_attributions = [entry];
+    for (const support of entry.supporting_evidence!) {
+      support.excerpt = 'The logs ' + negative + ' confirm the seal.';
+    }
+    const [item] = buildReportBriefing(report).judgments;
+    assert.notEqual(item.basis, 'reported', negative);
+    assert.ok(item.headline.includes(negative));
+    assert.notEqual(item.confidence, 'moderate');
+  }
+});
+
+test('another publication cannot erase a qualification attached to the same wording', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('The logs confirm the seal.', ['S1', 'S2']);
+  entry.supporting_evidence![1].excerpt = 'The logs cannot confirm the seal.';
+  report.claim_attributions = [entry];
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.confidence, 'limited');
+  assert.match(item.reason, /S2/);
+  assert.match(item.headline, /cannot confirm/);
+});
+
+test('dates, counts, names and negations must stay together in their source sentence', () => {
+  for (const [claim, excerpt] of [
+    ['John Smith disclosed the breach.', 'John confirms Smith disclosed the breach.'],
+    ['John Smith disclosed the breach.', 'John Taylor and Janet Smith disclosed the breach.'],
+    [
+      'No archive entries were deleted.',
+      'No other errors were found but archive entries were deleted.',
+    ],
+    ['The breach affected 250 workers.', 'The breach affected 250 sites and 5 workers.'],
+    ['The breach occurred on March 7.', 'The breach occurred on March 3 and affected 7 workers.'],
+    ['The breach affected 250 workers.', 'The breach affected 1,250 workers.'],
+    ['The breach affected 1,250 workers.', 'The breach affected 1 team of 250 workers.'],
+    ['The breach affected 250 workers.', 'The breach affected 1\u202f250 workers.'],
+    ['The breach occurred on 7 March.', 'The breach occurred on 7 February and ended in March.'],
+    [
+      'The breach occurred on March 7, 2025.',
+      'The breach occurred on March 7, 2024 and was reported in 2025.',
+    ],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim);
+    report.claim_attributions = [entry];
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'reported', claim);
+    entry.supporting_evidence![0].excerpt = excerpt;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', excerpt);
+    assert.ok(item.headline.includes(excerpt));
+  }
+});
+
+test('list markers and purpose clauses do not turn instructions into independent observations', () => {
+  for (const [first, second] of [
+    ['• Monitor for failed logins.', '- Collect records of failed logins.'],
+    ['For detection, monitor for failed logins.', 'To detect incidents, monitor failed logins.'],
+    [
+      '1) To detect incidents, query logs for failed logins.',
+      '* For detection: monitor failed logins.',
+    ],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim('Failed logins', ['S1', 'S2'], 'detection_indicator');
+    const [a, b] = entry.supporting_evidence!;
+    report.claim_attributions = [entry];
+    a.excerpt = first;
+    b.excerpt = second;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'guidance', first);
+    assert.equal(item.confidence, 'limited');
+    assert.equal(item.evidence[0].excerpt, first);
+    b.excerpt = '- Monitoring recorded failed logins.';
+    const [mixed] = buildReportBriefing(report).judgments;
+    assert.equal(mixed.basis, 'reported');
+    assert.equal(mixed.confidence, 'limited');
+    a.excerpt = 'For detection, analysts reviewed logs and identified failed logins.';
+    assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+  }
+});
+
+test('a retained numeric statement cannot drop a unit, scale, currency or bound', () => {
+  for (const [claim, excerpt] of [
+    ['The loss was $250.', 'The loss was $250 million.'],
+    ['The loss was $250.', 'The loss was €250.'],
+    ['The loss was $250.', 'The loss was $1\u202f250.'],
+    ['The loss was $1,250.', 'The loss was €1,250.'],
+    ['The loss was $250.', 'The loss was $250 per worker.'],
+    ['250 workers were affected.', 'Fewer than 250 workers were affected.'],
+    ['250 workers were affected.', 'At least 250 workers were affected.'],
+    ['250 workers were affected.', 'Approximately 250 workers were affected.'],
+    ['250 workers were affected.', '≥250 workers were affected.'],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1', 'S2']);
+    report.claim_attributions = [entry];
+    assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate', claim);
+    const [first, next] = entry.supporting_evidence!;
+    first.excerpt = excerpt;
+    next.excerpt = 'Records review. ' + excerpt;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', excerpt);
+    assert.equal(item.confidence, 'limited');
+    assert.ok(item.headline.includes(excerpt));
+  }
+});
+
+test('indicator labels require an observed result when embedded in a longer passage', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('Failed logins', ['S1', 'S2'], 'detection_indicator');
+  report.claim_attributions = [entry];
+  const [first, second] = entry.supporting_evidence!;
+  for (const [a, b, basis] of [
+    [
+      'Detection: Monitor for failed logins.',
+      'Detection: Collect records of failed logins.',
+      'guidance',
+    ],
+    ['Create alerts for failed logins.', 'Configure alerts for failed logins.', 'guidance'],
+    ['Route failed logins to the queue.', 'Send a notice about failed logins.', 'unverified'],
+    ['A list of recorded failed logins.', 'Send a digest of observed failed logins.', 'unverified'],
+    ['A glossary of failed logins.', 'Scenario involving failed logins.', 'unverified'],
+    ['Detection: Logs recorded failed logins.', 'Failed logins were observed.', 'reported'],
+  ]) {
+    first.excerpt = a;
+    second.excerpt = b;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, basis, a);
+    assert.equal(item.confidence, basis === 'reported' ? 'moderate' : 'limited', b);
+  }
+});
+
+test('a label cannot become an observation by splitting a list across sentences or lines', () => {
+  for (const [a, b] of [
+    [
+      'Monitor the following events. Failed logins.',
+      'Collect evidence of the following. Failed logins.',
+    ],
+    [
+      'Failed logins. Monitor the following events.',
+      'Collect records of these events:\n• Failed logins.',
+    ],
+    ['Monitor:\nFailed logins.', 'Collect:\n- Failed logins.'],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim('Failed logins', ['S1', 'S2'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    const [first, second] = entry.supporting_evidence!;
+    first.excerpt = a;
+    second.excerpt = b;
+    const [advice] = buildReportBriefing(report).judgments;
+    assert.equal(advice.basis, 'guidance', a);
+    assert.equal(advice.confidence, 'limited');
+    assert.ok(advice.headline.includes(a));
+    assert.deepEqual(
+      advice.evidence.map(({ excerpt }) => excerpt),
+      [a, b],
+    );
+
+    first.excerpt += '\nLogs recorded failed logins.';
+    const [mixed] = buildReportBriefing(report).judgments;
+    assert.equal(mixed.basis, 'reported');
+    assert.equal(mixed.confidence, 'limited');
+    assert.match(mixed.reason, /S2/);
+    second.excerpt = 'Failed logins were observed. ' + b;
+    assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+  }
+});
+
+test('headings and bare labels without a recorded result remain unverified', () => {
+  for (const excerpt of [
+    'Failed logins.',
+    'Events of interest:\nFailed logins.',
+    '### Examples\n- Failed logins.',
+    'Logs recorded a backup. Failed logins.',
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim('Failed logins', ['S1'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![0].excerpt = excerpt;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', excerpt);
+    assert.ok(item.headline.includes(excerpt));
+  }
+});
+
+test('modifiers in a list label do not supply the missing observation', () => {
+  for (const label of [
+    'Failed logins in production',
+    'Previously recorded failed logins',
+    'Failed logins on servers',
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(label, ['S1'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![0].excerpt = 'Monitor the following events. ' + label + '.';
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'guidance', label);
+    entry.supporting_evidence![0].excerpt += ' Logs recorded ' + label.toLowerCase() + '.';
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'reported', label);
+  }
+});
+
+test('observations require a full assertion, without an enclosing question or conditional', () => {
+  for (const [claim, a, b] of [
+    [
+      'Failed logins',
+      'Determine whether logs recorded failed logins.',
+      'Find out whether logs recorded failed logins.',
+    ],
+    [
+      'Failed logins',
+      'Imagine logs recorded failed logins.',
+      'Example: logs recorded failed logins.',
+    ],
+    [
+      'Failed logins',
+      'Failed logins were observed only in a hypothetical example.',
+      'Failed logins were observed unless the check failed.',
+    ],
+    [
+      'Export logging is enabled.',
+      'Determine whether review of the export confirms logging is enabled.',
+      'Hypothesis: review of the export confirms logging is enabled.',
+    ],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1', 'S2'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    const [first, second] = entry.supporting_evidence!;
+    first.excerpt = a;
+    second.excerpt = b;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', a);
+    assert.equal(item.confidence, 'limited', b);
+    assert.ok(item.headline.includes(a));
+    assert.equal(item.evidence[1].excerpt, b);
+  }
+});

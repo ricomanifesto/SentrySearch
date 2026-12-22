@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
-from threading import Lock
+from threading import Event, Lock
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -113,6 +113,13 @@ class ModelRequestRejectedError(ModelClientError):
     """Raised when a provider rejects the request contract before inference."""
 
     generation_error_code = GenerationErrorCode.MODEL_REQUEST_REJECTED
+
+
+class ModelAccessDeniedError(ModelRequestRejectedError):
+    """Access refusals cannot be retried or routed to another model."""
+
+    def __init__(self) -> None:
+        super().__init__("OpenRouter access denied")
 
 
 @dataclass(slots=True)
@@ -286,7 +293,9 @@ class ModelClient:
         self.call_log = calls
         return calls
 
-    def create_message(self, **kwargs: Any) -> SimpleNamespace:
+    def create_message(
+        self, *, access_denied: Event | None = None, **kwargs: Any
+    ) -> SimpleNamespace:
         """Generate a message through OpenRouter's Chat Completions API."""
         tools = self._normalize_tools(kwargs.get("tools"))
         response_format = kwargs.get("response_format")
@@ -356,6 +365,10 @@ class ModelClient:
                 max_tokens=int(request["max_tokens"]),
             )
             while state.attempt < EMPTY_RESPONSE_RETRIES:
+                # Another section can be refused while a fallback or retry is pending.
+                # A suppressed request must not appear in the provider call log.
+                if access_denied is not None and access_denied.is_set():
+                    raise ModelAccessDeniedError()
                 attempt_request = dict(candidate_request)
                 attempt_request["max_tokens"] = state.max_tokens
                 if state.attempt > 0 and not attempt_request.get("session_id"):
@@ -587,6 +600,10 @@ class ModelClient:
         except httpx.RequestError as error:
             raise ModelRetryableError("OpenRouter API unavailable") from error
 
+        if response.is_success:
+            return response
+        if response.status_code in (401, 403):
+            raise ModelAccessDeniedError()
         error_type = self._response_error_type(response)
         if response.status_code == 429 or error_type == "rate_limit_exceeded":
             raise ModelRateLimitError("OpenRouter rate limit exceeded", response=response)
@@ -597,10 +614,7 @@ class ModelClient:
             )
         if response.status_code == 404 or error_type == "not_found":
             raise ModelUnavailableError("OpenRouter model route unavailable")
-        if not response.is_success:
-            detail = error_type or f"HTTP {response.status_code}"
-            raise ModelRequestRejectedError(f"OpenRouter request failed: {detail}")
-        return response
+        raise ModelRequestRejectedError(f"OpenRouter request failed: HTTP {response.status_code}")
 
     @staticmethod
     def _response_body(response: httpx.Response) -> dict[str, Any]:
@@ -612,16 +626,21 @@ class ModelClient:
             raise ModelOutputError("OpenRouter returned an invalid response envelope")
         return body
 
+    @staticmethod
+    def _payload_errors(body: dict[str, Any]) -> list[dict[str, Any]]:
+        """Check all explicit refusals before trusting any retry advice."""
+        choices = body.get("choices")
+        entries = [body]
+        if isinstance(choices, list):
+            entries.extend(choice for choice in choices if isinstance(choice, dict))
+        errors = [entry["error"] for entry in entries if isinstance(entry.get("error"), dict)]
+        if any(str(error.get("code")) in ("401", "403") for error in errors):
+            raise ModelAccessDeniedError()
+        return errors
+
     @classmethod
     def _raise_payload_error(cls, body: dict[str, Any], response: httpx.Response) -> None:
-        errors = [body.get("error")]
-        for choice in body.get("choices") or []:
-            if isinstance(choice, dict):
-                errors.append(choice.get("error"))
-
-        for error in errors:
-            if not isinstance(error, dict):
-                continue
+        for error in cls._payload_errors(body):
             error_type = cls._error_type(error)
             if error_type == "rate_limit_exceeded":
                 raise ModelRateLimitError("OpenRouter rate limit exceeded", response=response)
@@ -826,15 +845,17 @@ class ModelClient:
             body = response.json()
         except json.JSONDecodeError:
             return ""
-        if not isinstance(body, dict) or not isinstance(body.get("error"), dict):
+        if not isinstance(body, dict):
             return ""
-        return cls._error_type(body["error"])
+        cls._payload_errors(body)
+        return cls._error_type(body["error"]) if isinstance(body.get("error"), dict) else ""
 
     @staticmethod
     def _error_type(error: dict[str, Any]) -> str:
         raw_metadata = error.get("metadata")
         metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
-        return str(metadata.get("error_type") or error.get("error_type") or "").strip()
+        kind = str(metadata.get("error_type") or error.get("error_type") or "").strip()
+        return kind if kind in RETRYABLE_ERROR_TYPES or kind == "not_found" else ""
 
     @staticmethod
     def _content_to_text(content: Any) -> str:

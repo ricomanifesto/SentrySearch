@@ -655,3 +655,19 @@ test('ReportNarrative hoists static config and memoizes narrativeMarkdown transf
   assert.match(parts.narrative, /Observed persistence mechanism variant 0/);
   assert.match(parts.appendices, /Quality Assessment Report/);
 });
+
+test('evaluation refusal explains when to retry without exposing provider text', () => {
+  const refused = resolveReviewBannerState({
+    status: 'needs_evaluation',
+    evaluationErrorCode: 'evaluator_access_denied',
+  });
+  assert.match(refused.description, /denied access/i);
+  assert.match(refused.description, /after access is restored/i);
+  assert.match(refused.description, /saved evidence/i);
+  assert.equal(refused.canRetryEvaluation, true);
+  const other = resolveReviewBannerState({
+    status: 'needs_evaluation',
+    evaluationErrorCode: 'private-detail',
+  });
+  assert.doesNotMatch(other.description, /denied access|private-detail/i);
+});

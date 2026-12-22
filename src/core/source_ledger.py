@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -148,35 +149,218 @@ def _support_has_claim_anchor(
     return any(match.group(0) in tokens for match in _SUPPORT_TOKEN.finditer(excerpt.casefold()))
 
 
-def _bounded_support_excerpt(
-    claim: str,
-    excerpt: str,
-    *,
-    claim_tokens: frozenset[str] | None = None,
-) -> str:
-    """Keep one exact source window around the strongest claim token."""
+_DETAIL_TOKEN = re.compile(r"\w+(?:[./:-]\w+|,(?=\d)\d+)*%?")
+_SCOPE = frozenset(
+    "all every entire only always first last confirmed verified attributed definitively "
+    "successful successfully active actively public publicly sensitive privileged "
+    "internal external private widespread limited global worldwide permanent complete "
+    "full critical severe targeted exclusive unauthorized third-party".split()
+)
+_QUALIFIERS = _SCOPE | frozenset(
+    "customer production "
+    "million billion thousand january february march april may june july august september "
+    "october november december".split()
+)
+_UNCERTAINTY = frozenset(
+    "possible possibly potential potentially suspected allegedly alleged likely unconfirmed "
+    "unverified might may could".split()
+)
+_LEAD_WORDS = frozenset(
+    "a an at by during in on since to use detect monitor review check investigate preserve "
+    "look alert block isolate identify strip revoke observed reported".split()
+)
+_NEGATION = frozenset("no not never neither without cannot denied".split())
 
+
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DATE = re.compile(
+    rf"\b(?:{_MONTH} (?:{_DAY}(?: \d{{4}})?|\d{{4}})|{_DAY} {_MONTH}(?: \d{{4}})?)\b"
+)
+_AMOUNT = (
+    r"(?:(?:[$€£¥₹]|usd|eur|gbp) *)?\d+(?:,\d{3})*(?:\.\d+)?"
+    r"(?: *%| (?:hundred|thousand|million|billion|trillion|percent)\b)?"
+)
+_QUANTITY = re.compile(
+    r"(?<![\w,./])"
+    r"(?:(?:about|around|roughly|approximately|nearly|almost|over|under|above|below|"
+    r"at (?:least|most)|up to|(?:more|less|fewer|greater) than) |[~≈<>≤≥]=? *)?"
+    rf"(?:between {_AMOUNT} and )?{_AMOUNT}(?: *(?:[-–—]|to) *{_AMOUNT})?"
+    r"(?: (?!(?:in|on|at|and|or|of|to|for|from|by|with|is|was|were|are)\b)[a-z]+\b)?"
+    r"(?: or (?:less|more|fewer)|\+)?"
+)
+
+
+def _quantities(text: str) -> set[str]:
+    """Match the whole expression on both sides, including its bounds, units and scale."""
+    # Named dates have their own check, which permits omitting the year.
+    return set(_QUANTITY.findall(_DATE.sub(";", text)))
+
+
+_NAME = re.compile(r"\b[A-Z][\w-]+(?: [A-Z][\w-]+)+\b")
+_CLAUSE = re.compile(r"[;!?]|[.,](?!\d)|\b(?:but|whereas|however|although|yet)\b")
+
+
+def _detail_text(text: str) -> str:
+    """Normalize contractions and date punctuation without merging counts or sentences."""
+    text = re.sub(r"n['’]t\b", " not", text, flags=re.IGNORECASE)
+    text = " ".join(text.split())
+    # Canonicalize space-separated thousands without treating a date's year as a count.
+    text = re.sub(r"(?<=\d) (?=\d{3}\b)", ",", text)
+    return re.sub(r"(?<=\d), (?=\d{4}\b)", " ", text)
+
+
+def _scope_tokens(text: str) -> set[str]:
+    # A dated passage can mention May without expressing uncertainty.
+    return set(_DETAIL_TOKEN.findall(re.sub(r"\bmay(?= \d)", "", text)))
+
+
+def _detail_phrases(claim: str) -> Iterable[str]:
+    """Require adjacent names, dates, quantities and qualified clauses to stay intact."""
+    for name in _NAME.findall(claim):
+        first, _, rest = name.partition(" ")
+        if first.casefold() in _LEAD_WORDS | _SUPPORT_STOPWORDS:
+            name = rest
+        if " " in name:
+            yield name.casefold()
+    folded = claim.casefold()
+    yield from _DATE.findall(folded)
+    for clause in _CLAUSE.split(folded):
+        if _scope_tokens(clause) & (_SCOPE | _NEGATION | _UNCERTAINTY):
+            yield clause.strip()
+
+
+def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
+    """Screen obvious additions and lost caveats. Token presence cannot prove entailment."""
+
+    claim = _detail_text(claim)
+    passages = [_detail_text(text).casefold() for text in excerpts]
+    quantities = _quantities(claim.casefold())
+    if quantities and not quantities.issubset(
+        quantity for passage in passages for quantity in _quantities(passage)
+    ):
+        return False
+    for detail in _detail_phrases(claim):
+        phrase = re.compile(r"(?<![\w,./])" + re.escape(detail) + r"(?![\w%]|[.,/]\d)")
+        if not any(phrase.search(passage) for passage in passages):
+            return False
+
+    supported = {word for excerpt in passages for word in _DETAIL_TOKEN.findall(excerpt)}
+    for position, word in enumerate(_DETAIL_TOKEN.findall(claim)):
+        key = word.casefold()
+        if key in supported or (position == 0 and word.istitle() and key in _LEAD_WORDS):
+            continue
+        if (
+            any(ch.isdigit() for ch in word)
+            or key in _QUALIFIERS
+            or (any(ch.isupper() for ch in word) and key not in _SUPPORT_STOPWORDS)
+        ):
+            return False
+    # A second source cannot silently cancel a caveat in the first.
+    asserted = _scope_tokens(claim.casefold())
+    observed = {word for excerpt in passages for word in _scope_tokens(excerpt)}
+    for caveats in (_UNCERTAINTY, _NEGATION):
+        if bool(asserted & caveats) != bool(observed & caveats):
+            return False
+    return True
+
+
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+_LIST_HEADING = re.compile(r"\b(?:the following|these)\b", re.IGNORECASE)
+_LIST_MARKER = re.compile(r"(?:\d{1,2}[.)]|[-*•])(?:\s|$)")
+
+
+def _list_heading_start(snapshot: str, boundaries: list[int], left: int) -> int:
+    """Walk back over consecutive numbered or bulleted items to their heading."""
+    cursor = left
+    while cursor:
+        previous = snapshot[boundaries[cursor - 1] : boundaries[cursor]].strip()
+        if _LIST_HEADING.search(previous):
+            return cursor - 1
+        if _LIST_MARKER.match(previous):
+            cursor -= 1
+        elif cursor > 1 and _LIST_MARKER.match(
+            snapshot[boundaries[cursor - 2] : boundaries[cursor - 1]]
+        ):
+            cursor -= 2
+        else:
+            break
+    return left
+
+
+def _bounded_support_excerpt(
+    claim: str, excerpt: str, *, claim_tokens: frozenset[str] | None = None
+) -> str:
+    """Reduce oversized selections only at sentence boundaries, never mid-claim."""
     if len(excerpt) <= MAX_PERSISTED_SUPPORT_EXCERPT:
         return excerpt
     tokens = _claim_anchor_tokens(claim) if claim_tokens is None else claim_tokens
-    ordered_tokens = sorted(tokens, key=len, reverse=True)
-    excerpt_casefolded = excerpt.casefold()
-    anchor = next(
-        (
-            (excerpt_casefolded.index(token), len(token))
-            for token in ordered_tokens
-            if token in excerpt_casefolded
-        ),
-        None,
-    )
-    if anchor is None:
-        return excerpt[:MAX_PERSISTED_SUPPORT_EXCERPT].strip()
-    anchor_start, anchor_length = anchor
-    context = max(0, (MAX_PERSISTED_SUPPORT_EXCERPT - anchor_length) // 2)
-    start = max(0, anchor_start - context)
-    end = min(len(excerpt), start + MAX_PERSISTED_SUPPORT_EXCERPT)
-    start = max(0, end - MAX_PERSISTED_SUPPORT_EXCERPT)
-    return excerpt[start:end].strip()
+    sentences = {
+        sentence
+        for sentence in _SENTENCE_BREAK.split(excerpt)
+        if _support_has_claim_anchor(claim, sentence, claim_tokens=tokens)
+    }
+    if len(sentences) != 1:
+        return ""
+    return sentences.pop()
+
+
+def source_passage(snapshot: str, excerpt: str) -> str | None:
+    """Resolve a verbatim selection to one unambiguous, complete passage."""
+    if not excerpt or len(excerpt) > MAX_PERSISTED_SUPPORT_EXCERPT:
+        return None
+    boundaries = [0, *(match.end() for match in _SENTENCE_BREAK.finditer(snapshot)), len(snapshot)]
+    passage = None
+    start = snapshot.find(excerpt)
+    while start != -1:
+        end = start + len(excerpt)
+        if (start and snapshot[start - 1].isalnum() and excerpt[0].isalnum()) or (
+            end < len(snapshot) and snapshot[end].isalnum() and excerpt[-1].isalnum()
+        ):
+            return None
+        left = bisect_right(boundaries, start) - 1
+        right = bisect_right(boundaries, end - 1)
+        before = _DETAIL_TOKEN.findall(snapshot[boundaries[left] : start].casefold())
+        after = _DETAIL_TOKEN.findall(snapshot[end : boundaries[right]].casefold())
+        # Dropping a scope word on either side can reverse the selected meaning.
+        if set(before[-1:] + after[:1]) & (_SCOPE | _NEGATION | _UNCERTAINTY):
+            return None
+        # A list heading can carry the distinction between advice and observation.
+        left = _list_heading_start(snapshot, boundaries, left)
+        context = snapshot[boundaries[left] : boundaries[right]].strip()
+        if len(context) > MAX_PERSISTED_SUPPORT_EXCERPT or (passage and context != passage):
+            return None
+        passage = context
+        start = snapshot.find(excerpt, start + 1)
+    if passage != excerpt and passage and not material_details_supported(excerpt, [passage]):
+        return None
+    return passage
+
+
+def _flat_label_sources(tables: ProfileTables) -> set[str]:
+    """Recognize captures composed entirely of distinct, verbatim structured fields."""
+    claims = {row.claim_id: row for row in tables.claims if row.evidence_role == "direct_evidence"}
+    labels: dict[str, dict[str, str]] = {}
+    for support in tables.claim_support:
+        row = claims.get(support.owner_id)
+        if row and row.value == support.excerpt and row.source_ids == (support.source_id,):
+            labels.setdefault(support.source_id, {})[row.claim_field] = row.value
+    flat = set()
+    for source in tables.sources:
+        fields = labels.get(source.source_id, {})
+        text = source.snapshot_text
+        if (
+            len(fields) > 1
+            and " ".join(fields.values()) == text
+            and not _SENTENCE_BREAK.search(text)
+            and not _LIST_HEADING.search(text)
+            and not _scope_tokens(text.casefold()) & (_SCOPE | _NEGATION | _UNCERTAINTY)
+        ):
+            flat.add(source.source_id)
+    return flat
 
 
 def _normalized_http_url(value: object) -> str:
@@ -264,6 +448,7 @@ def derive_embedded_attribution(
         for source in tables.sources
         if source.source_id and source.captured_snapshot is not None
     }
+    flat_sources = _flat_label_sources(tables)
     embedded_count = sum(1 for row in tables.claims if row.embedded)
     if embedded_count == 0 and tables.has_attribution_mapping:
         # Retained test and compatibility payloads can still supply the legacy
@@ -300,6 +485,8 @@ def derive_embedded_attribution(
             supports = raw_support if isinstance(raw_support, list) else []
             verified_support: list[dict[str, str]] = []
             support_ids: list[str] = []
+            selected: list[str] = []
+            contexts: list[str] = []
             item_findings: list[str] = []
             claim_tokens = _claim_anchor_tokens(value) if supports and value else frozenset()
             for support in supports:
@@ -332,11 +519,19 @@ def derive_embedded_attribution(
                         f"{claim_field}[{claim_index}] support excerpt in {source_id} has no lexical claim anchor."
                     )
                     continue
+                context = source_passage(snapshot_text, persisted_excerpt)
+                if not context:
+                    item_findings.append(
+                        f"{claim_field}[{claim_index}] support in {source_id} lacks unambiguous source context."
+                    )
+                    continue
+                selected.append(persisted_excerpt)
+                contexts.append(context)
                 support_ids.append(source_id)
                 verified_support.append(
                     {
                         "sourceId": source_id,
-                        "excerpt": persisted_excerpt,
+                        "excerpt": persisted_excerpt if source_id in flat_sources else context,
                         "snapshotSha256": snapshot_sha256,
                     }
                 )
@@ -345,6 +540,13 @@ def derive_embedded_attribution(
             if role == "direct_evidence" and (not source_ids or source_ids != support_ids):
                 item_findings.append(
                     f"{claim_field}[{claim_index}] lacks verified captured support for every source."
+                )
+            elif role == "direct_evidence" and (
+                not material_details_supported(value, selected)
+                or not material_details_supported(value, contexts)
+            ):
+                item_findings.append(
+                    f"{claim_field}[{claim_index}] changes a material detail or qualifier in the cited passages."
                 )
             elif role == "general_practice" and (
                 claim_class != "mitigation_action" or source_ids or supports
@@ -438,6 +640,43 @@ def derive_embedded_attribution(
     )
 
 
+def _source_findings(tables: ProfileTables) -> dict[str, str]:
+    """Keep up to two distinct verbatim passages per source, without cutting a quote."""
+    if tables.schema_version != CLAIM_ATTRIBUTION_SCHEMA_VERSION:
+        return {}
+    sources = {source.source_id: source for source in tables.sources}
+    hashes = {sid: source.snapshot_sha256 for sid, source in sources.items()}
+    passages: dict[str, list[str]] = {}
+    owners = set()
+    for record in tables.attributions:
+        if record.evidence_role != "direct_evidence":
+            continue
+        ids = record.source_ids
+        if not ids or not _verify_snapshot_supports(record, ids, hashes):
+            raise SourceLedgerError("Source finding does not match cited evidence")
+        owners.add(record.attribution_id)
+    for support in tables.claim_support:
+        if support.owner_id not in owners:
+            continue
+        source = sources[support.source_id]
+        context = source_passage(source.snapshot_text, support.excerpt)
+        if not source.captured_snapshot or not context:
+            raise SourceLedgerError("Source finding does not match captured evidence")
+        passages.setdefault(source.source_id, []).append(context)
+    findings = {}
+    for source_id, quotes in passages.items():
+        selected: list[str] = []
+        for quote in sorted(quotes, key=len, reverse=True):
+            if any(quote in previous for previous in selected):
+                continue
+            if len(" … ".join([*selected, quote])) <= MAX_PERSISTED_SUPPORT_EXCERPT:
+                selected.append(quote)
+            if len(selected) == 2:
+                break
+        findings[source_id] = " … ".join(selected)
+    return findings
+
+
 def cite_sources(tables: ProfileTables, *, access_date: str) -> ProfileTables:
     """Build every reader-visible source surface from cited attested evidence."""
 
@@ -448,18 +687,16 @@ def cite_sources(tables: ProfileTables, *, access_date: str) -> ProfileTables:
     if not isinstance(web.get("primarySources"), list) or not tables.attribution_listed:
         raise SourceLedgerError("Current claim attribution source ledger is invalid")
 
-    seen_ids: set[str] = set()
-    cited_ids: list[str] = []
+    cited_set: set[str] = set()
     for record in tables.attributions:
         if not record.valid:
             continue
         for source_id in record.get("sourceIds") or []:
             normalized_id = str(source_id).strip()
-            if normalized_id and normalized_id not in seen_ids:
-                seen_ids.add(normalized_id)
-                cited_ids.append(normalized_id)
+            if normalized_id:
+                cited_set.add(normalized_id)
 
-    cited_set = seen_ids
+    findings = _source_findings(tables)
     primary_sources: list[dict[str, Any]] = []
     for source in tables.sources:
         if source.source_id not in cited_set:
@@ -474,7 +711,8 @@ def cite_sources(tables: ProfileTables, *, access_date: str) -> ProfileTables:
             "accessDate": str(source.access_date or access_date),
             "relevanceScore": str(source.relevance_score or "Unknown"),
             "contentType": str(source.content_type or "Web source"),
-            "keyFindings": str(source.key_findings or "No separate finding summary recorded"),
+            "keyFindings": findings.get(source.source_id)
+            or str(source.key_findings or "No separate finding summary recorded"),
         }
         snapshot = source.record.get("contentSnapshot")
         snapshot = snapshot if isinstance(snapshot, Mapping) else {}

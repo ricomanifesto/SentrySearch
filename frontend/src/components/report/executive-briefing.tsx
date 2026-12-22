@@ -1,5 +1,4 @@
-import type { ReportDetail } from '@/lib/api-contracts';
-import { buildReportBriefing, claimLabels, type BriefingJudgment } from '@/lib/report-briefing';
+import { type ReportBriefing, claimLabels, type BriefingJudgment } from '@/lib/report-briefing';
 
 function Citations({ ids }: { ids: string[] }) {
   return (
@@ -32,7 +31,7 @@ function Finding({ item }: { item: BriefingJudgment }) {
         </span>
       </div>
       <p className="mt-1 whitespace-pre-wrap text-lg font-medium leading-7">
-        {item.claim} <Citations ids={item.sourceIds} />
+        {item.headline} <Citations ids={item.sourceIds} />
       </p>
       <p className="mt-2 text-sm text-[var(--text-secondary)]">{item.reason}</p>
       <p className="mt-2 text-sm">
@@ -142,8 +141,8 @@ function EvidenceOverview({ findings }: { findings: BriefingJudgment[] }) {
   );
 }
 
-export function ExecutiveBriefing({ report }: { report: ReportDetail }) {
-  const { judgments, findings, gaps, conflicts, plan } = buildReportBriefing(report);
+export function ExecutiveBriefing({ briefing }: { briefing: ReportBriefing }) {
+  const { judgments, findings, gaps, conflicts, plan } = briefing;
   return (
     <section
       id="briefing"
@@ -202,7 +201,7 @@ export function ExecutiveBriefing({ report }: { report: ReportDetail }) {
             <div key={i} className="mt-3 grid gap-3 sm:grid-cols-2">
               {[left, right].map((item) => (
                 <p key={item.claim} className="whitespace-pre-wrap">
-                  {item.claim} <Citations ids={item.sourceIds} />
+                  {item.headline} <Citations ids={item.sourceIds} />
                 </p>
               ))}
             </div>

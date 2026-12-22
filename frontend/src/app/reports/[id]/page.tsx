@@ -17,6 +17,7 @@ import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 import { api, type GenerationStage, type ReportDetail, type StoredAnalystDisposition } from '@/lib/api';
 import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } from '@/lib/utils';
 import { portableCitations } from '@/lib/portable-markdown';
+import { buildReportBriefing, sourceSummaries } from '@/lib/report-briefing';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
 import {
   EVALUATION_SCHEMA_VERSION,
@@ -902,6 +903,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     case 'completed': {
       const report = viewState.report;
       const evaluationGate = getEvaluationGatePresentation(report);
+      const briefing = buildReportBriefing(report);
 
   const recordSummarySignals = [
     {
@@ -1023,6 +1025,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
         </div>
 
         <ReviewStatusBanner
+          evaluationErrorCode={report.evaluation_error_code}
           status={report.review_status}
           analystDisposition={report.analyst_disposition}
           acceptanceEligible={report.eligible_for_acceptance}
@@ -1049,7 +1052,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           ) : null}
         </nav>
 
-        <ExecutiveBriefing report={report} />
+        <ExecutiveBriefing briefing={briefing} />
 
         <h2 id="review-controls" className="mt-8 scroll-mt-6 font-display text-2xl font-medium text-zinc-950">Review and export</h2>
         <dl
@@ -1176,6 +1179,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             <section className="border-t border-zinc-200 pt-5">
               <SourceEvidence
                 sources={report.web_sources}
+                summaries={sourceSummaries(briefing.findings)}
                 attributionStatus={report.claim_attribution_status}
                 attributionVersion={report.claim_attribution_version}
                 evidenceAdmissibility={report.evidence_admissibility}

@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 from enum import StrEnum
-from threading import Lock
+from threading import Event, Lock
 from typing import Any, Callable, List, Optional
 
 from src.core.defender_reports import clear_generated_commands
@@ -18,9 +18,10 @@ from src.core.evidence_grounding import (
     _expand_tokens,
     rewrite_introduces_unattested_claims,
 )
-from src.core.model_retry import RetryingModelRequests
+from src.core.model_retry import RetryingModelRequests, call_with_model_retry
 from src.core.section_sources import SectionSources
 from src.core.openrouter_client import (
+    ModelAccessDeniedError,
     evaluation_request_options,
     synthesis_request_options,
 )
@@ -318,6 +319,27 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         self.profile_evidence_text = ""
         self._serialized_source_contexts: dict[bool, str] | None = None
         self._state_lock = Lock()
+        self.evaluation_access_denied = Event()
+
+    def _request_evaluation(self, **kwargs: Any) -> Any:
+        """Share one refusal signal across the sections and consistency check."""
+        denied = self.evaluation_access_denied
+
+        def request() -> Any:
+            if denied.is_set():
+                raise ModelAccessDeniedError()
+            try:
+                return self.client.messages.create(
+                    **evaluation_request_options(), access_denied=denied, **kwargs
+                )
+            except ModelAccessDeniedError:
+                denied.set()
+                raise
+
+        def wait(delay: float) -> None:
+            denied.wait(delay)
+
+        return call_with_model_retry(request, operation=type(self).__name__, sleep=wait)
 
     def _extract_json_with_bracket_matching(self, text: str) -> Optional[dict]:
         """
@@ -712,8 +734,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         )
 
         try:
-            response = self._request_model(
-                **evaluation_request_options(),
+            response = self._request_evaluation(
                 max_tokens=2000,
                 temperature=0.3,
                 messages=[{"role": "user", "content": prompt}],
@@ -786,6 +807,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         Returns:
             Complete v2 binary validation results with summary
         """
+        self.evaluation_access_denied.clear()
         sections_to_validate, skipped_sections = select_profile_sections(profile)
         self.profile_source_context = dict(profile.get("webSearchSources") or {})
         self.profile_claim_attribution = dict(profile.get("claimAttribution") or {})
@@ -1054,8 +1076,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         )
 
         try:
-            response = self._request_model(
-                **evaluation_request_options(),
+            response = self._request_evaluation(
                 max_tokens=1000,
                 temperature=0.3,
                 messages=[{"role": "user", "content": prompt}],

@@ -23,6 +23,7 @@ class SavedReportEvaluation:
     profile: dict[str, Any]
     quality_assessment: dict[str, Any]
     evaluation_route: dict[str, Any]
+    access_denied: bool = False
 
     @property
     def succeeded(self) -> bool:
@@ -90,4 +91,5 @@ def evaluate_saved_report(profile: Mapping[str, Any]) -> SavedReportEvaluation:
         profile=clean_profile,
         quality_assessment=assessment,
         evaluation_route=evaluation_route,
+        access_denied=validator.evaluation_access_denied.is_set(),
     )

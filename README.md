@@ -39,6 +39,10 @@ All depths start three parallel research requests. `brief` prioritizes immediate
 
 Saved `threat_data.researchPlan` records the selected method, questions, capture attempts, admitted and cited counts, represented searches and source coverage gaps. Host counts use snapshot destinations and discount duplicate content. Host diversity is a proxy for independent reporting. A source returned by multiple searches can represent several focuses without resolving their questions. In question order, \`questionSignals\` counts distinct snapshots with topical terms near the target name in affirmative passages. Missing terms prompt follow-up when candidates remain. These lexical signals can miss aliases and cannot establish that a question was answered. Claims still require the same evidence checks.
 
+For incident searches, a distinct name followed by a term such as “compromise” can also match the full entity name in a sentence. The report flags these approximate cues. A matching final HTTPS domain and a relevant statement in admitted text prompt synthesis to consider the original account first. This ranking cannot establish ownership. Coverage gaps identify possible first-party statements left uncited by the retained claims.
+
+New source findings quote up to two distinct cited passages per source, capped at 600 characters in total. The generator checks material details such as numbers, capitalized names, dates and selected qualifiers against the cited text. These lexical checks can miss changes in meaning and reject valid paraphrases. The original excerpts remain available for review.
+
 The generator can use OpenRouter's hosted web search. Its output must contain the required threat-profile fields defined with Pydantic before it is saved. Each new report records research, report-authoring, and evaluation routes separately: the model requested by the app, the route selected for the request, and the model reported by the provider. Retained reports from before that split keep an explicitly labeled aggregate generation route. The report page shows when a fallback route was used.
 
 ## Run It Locally

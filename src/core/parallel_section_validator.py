@@ -74,6 +74,7 @@ class ParallelSectionValidator(SectionValidator):
         """Evaluate eligible sections concurrently and aggregate their final state."""
 
         started_at = time.perf_counter()
+        self.evaluation_access_denied.clear()
         sections_to_validate, skipped_sections = select_profile_sections(profile)
         self.profile_source_context = dict(profile.get("webSearchSources") or {})
         self.profile_claim_attribution = dict(profile.get("claimAttribution") or {})

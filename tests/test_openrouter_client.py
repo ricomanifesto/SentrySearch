@@ -1105,3 +1105,72 @@ def test_model_client_falls_back_on_http_200_choice_level_in_body_error(error_ty
     assert len(provenance["attempts"]) == 2
     assert provenance["attempts"][0]["outcome"] == "failed"
     assert provenance["attempts"][1]["outcome"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (403, {"metadata": {"error_type": "rate_limit_exceeded"}}),
+        (403, {"error_type": "not_found"}),
+        (401, {"error_type": "provider_unavailable"}),
+        (403, {"error_type": "private-detail"}),
+        (200, {"code": 403, "error_type": "timeout"}),
+        (200, {"code": "401", "error_type": "not_found"}),
+    ],
+)
+def test_access_refusal_takes_priority_over_retry_hints(status, error):
+    requests = []
+    client = model_client(
+        [
+            (status, {"error": {**error, "message": "private-detail"}}, {}),
+            (200, chat_response("unexpected fallback"), {}),
+        ],
+        requests,
+    )
+    with client, pytest.raises(ModelRequestRejectedError, match="access denied") as exc:
+        client.messages.create(**evaluation_request_options(), messages=[])
+    assert "private-detail" not in str(exc.value)
+    assert exc.value.retryable is False
+    assert len(requests) == len(client.call_log) == 1
+    assert client.call_log[0].retryable is False
+
+
+def test_choice_access_refusal_overrides_retryable_envelope():
+    requests = []
+    body = {
+        "error": {"error_type": "rate_limit_exceeded"},
+        "choices": [{"error": {"code": 403, "message": "private-detail"}}],
+    }
+    client = model_client(
+        [(200, body, {}), (200, chat_response("unexpected fallback"), {})], requests
+    )
+    with client, pytest.raises(ModelRequestRejectedError, match="access denied"):
+        client.messages.create(**evaluation_request_options(), messages=[])
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("status", [200, 400, 503])
+def test_unknown_provider_error_details_are_not_logged_by_callers(status):
+    body = {"error": {"metadata": {"error_type": "private-detail"}}}
+    client = model_client([(status, body, {})])
+    with client, pytest.raises(ModelClientError) as caught:
+        client.messages.create(messages=[])
+    assert "private-detail" not in str(caught.value)
+
+
+def test_refusal_from_another_section_cancels_pending_evaluator_fallback():
+    from threading import Event
+
+    denied = Event()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        denied.set()
+        return httpx.Response(429, json={"error": {"code": 429}})
+
+    client = ModelClient(api_key="test", transport=httpx.MockTransport(respond))
+    with client, pytest.raises(ModelRequestRejectedError, match="access denied"):
+        client.messages.create(**evaluation_request_options(), messages=[], access_denied=denied)
+    assert len(requests) == len(client.call_log) == 1
+    assert client.call_log[0].retryable is True

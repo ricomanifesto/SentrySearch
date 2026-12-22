@@ -16,7 +16,7 @@ function normalized(text: string) {
 }
 
 function findingKey(finding: BriefingJudgment) {
-  return finding.claimClass + ':' + finding.claim.trim();
+  return finding.claimClass + ':' + finding.basis + ':' + finding.claim.trim();
 }
 
 function supportStatus(
@@ -55,7 +55,8 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
         {timeline ? 'What changed' : 'Side by side'}
       </h3>
       <p>
-        {shared} matching {shared === 1 ? 'finding' : 'findings'} by category and exact wording.{' '}
+        {shared} matching {shared === 1 ? 'finding' : 'findings'} by category, evidence type and
+        exact wording.{' '}
         {timeline
           ? 'Ordered by report date. If a finding disappears, resolution is unknown. Check for changes in coverage or wording.'
           : sameTarget
@@ -111,7 +112,7 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
                             ? ' · Confidence differs'
                             : ''}
                         </p>
-                        <p className="whitespace-pre-wrap font-semibold">{item.claim}</p>
+                        <p className="whitespace-pre-wrap font-semibold">{item.headline}</p>
                         <p>{item.reason}</p>
                         <p>{item.action}</p>
                         {item.evidence.map((source, index) => {

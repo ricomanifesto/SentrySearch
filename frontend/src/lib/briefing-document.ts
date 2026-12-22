@@ -75,7 +75,7 @@ export function briefingDocument(report: LibraryBriefing, format: BriefingFormat
   const verdict = report.evaluation_verdict === 'pass' ? 'Passed' : 'Needs enhancement';
   const sections = [
     `<h1>${title}</h1><p class="label">${deck ? 'Intelligence briefing' : 'Executive brief'} · ${judgments.length} key finding${judgments.length === 1 ? '' : 's'} · ${count} cited source${count === 1 ? '' : 's'}<span> · ${excerpts.length} excerpt${excerpts.length === 1 ? '' : 's'}</span></p>
-     <h2>${escapeText(lead.claim)}</h2>
+     <h2>${escapeText(lead.headline)}</h2>
      <p><strong>First decision</strong> · ${escapeText(lead.action)}</p>
      <p class="basis">Finding 1 · ${lead.confidence} confidence · ${lead.sourceIds.map(escapeText).join(' / ')}</p>
      <p><time datetime="${date}">${briefingDate(report.created_at)}</time> · Accepted for reuse · Evaluation gate — ${verdict}</p>
@@ -84,7 +84,7 @@ export function briefingDocument(report: LibraryBriefing, format: BriefingFormat
     ...judgments.map(
       (item, index) =>
         `<div class="label">${index + 1} · ${claimLabels[item.claimClass]} · ${item.sourceIds.map(escapeText).join(' / ')}</div>
-       <h2>${escapeText(item.claim)}</h2>
+       <h2>${escapeText(item.headline)}</h2>
        <p><strong>Confidence — ${item.confidence}</strong> · ${escapeText(item.reason)}</p>
        <p><strong>Next action</strong> · ${escapeText(item.action)}</p>`,
     ),

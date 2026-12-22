@@ -3,8 +3,10 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReportDetail } from '../src/lib/api-contracts';
+import { buildReportBriefing } from '../src/lib/report-briefing';
 import { loadBriefings } from '../src/lib/library-briefing';
 import { briefingDocument } from '../src/lib/briefing-document';
+import { ExecutiveBriefing } from '../src/components/report/executive-briefing';
 import { Comparison } from '../src/components/report/report-comparison';
 import { briefingClaim, briefingFixture } from './briefing-fixture';
 
@@ -228,4 +230,81 @@ test('briefs and comparisons preserve quoted whitespace and all excerpts sharing
   }
   assert.match(comparison, /Same snapshot and excerpt/);
   assert.match(comparison, /Same snapshot, different excerpt/);
+});
+
+test('reader, comparison and print or slide headings do not turn suggested checks into events', async () => {
+  const report = saved('first');
+  const entry = briefingClaim('A new seal was observed.', ['S1', 'S2'], 'detection_indicator');
+  entry.supporting_evidence![0].excerpt = 'Monitor the archive for new seals.';
+  entry.supporting_evidence![1].excerpt = 'Collect archive logs for review.';
+  report.claim_attributions = [entry];
+  const other = saved('second');
+  other.claim_attributions = [briefingClaim(entry.claim, ['S1'], 'detection_indicator')];
+  const [one] = await load([report]);
+  const pair = await load([report, other]);
+  const compared = renderToStaticMarkup(<Comparison reports={pair} />);
+  assert.match(compared, /Suggested check/);
+  assert.match(compared, /0 matching findings/);
+  for (const html of [
+    renderToStaticMarkup(<ExecutiveBriefing briefing={buildReportBriefing(report)} />),
+    briefingDocument(one, 'executive'),
+    briefingDocument(one, 'slides'),
+  ]) {
+    assert.match(html, /Suggested check/);
+    assert.doesNotMatch(html, /A new seal was observed/);
+    assert.match(html, /Collect archive logs/);
+  }
+  await assert.rejects(load([report], [{ ...report, eligible_for_handoff: false }]));
+});
+
+test('material additions are withheld when no single passage supports the details', async () => {
+  for (const detail of [
+    'on 2025-10-06',
+    'by Firgrove',
+    'in 42 regions',
+    'across all regions',
+    'permanently',
+  ]) {
+    const report = saved('first');
+    const entry = briefingClaim('The archive was sealed ' + detail + '.', ['S1', 'S2']);
+    entry.supporting_evidence![0].excerpt = 'The archive was sealed.';
+    entry.supporting_evidence![1].excerpt = 'A seal was placed on the archive.';
+    report.claim_attributions = [entry];
+    const [one] = await load([report]);
+    const pair = await load([report, saved('second')]);
+    for (const html of [
+      renderToStaticMarkup(<ExecutiveBriefing briefing={buildReportBriefing(report)} />),
+      renderToStaticMarkup(<Comparison reports={pair} />),
+      briefingDocument(one, 'executive'),
+      briefingDocument(one, 'slides'),
+    ]) {
+      assert.ok(!html.includes(detail), detail);
+      assert.match(html, /unverified details/i);
+      assert.match(html, /The archive was sealed\./);
+    }
+  }
+});
+
+test('report advice without a recommendation in the source preserves the observation as a quote', async () => {
+  const report = saved('first');
+  const entry = briefingClaim(
+    'We recommend monitoring archive seals.',
+    ['S1'],
+    'detection_indicator',
+  );
+  const observation = 'An archive seal was recorded.';
+  entry.supporting_evidence![0].excerpt = observation;
+  report.claim_attributions = [entry];
+  const [one] = await load([report]);
+  const pair = await load([report, saved('second')]);
+  for (const html of [
+    renderToStaticMarkup(<ExecutiveBriefing briefing={one.briefing} />),
+    renderToStaticMarkup(<Comparison reports={pair} />),
+    briefingDocument(one, 'executive'),
+    briefingDocument(one, 'slides'),
+  ]) {
+    assert.ok(!html.includes('Suggested check · ' + observation));
+    assert.match(html, /report suggests a check/i);
+    assert.match(html, /An archive seal was recorded/);
+  }
 });

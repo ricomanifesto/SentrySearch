@@ -42,17 +42,105 @@ def _distinct_snapshots(admitted: list[Source]) -> list[Source]:
     return distinct
 
 
-def _question_signals(sources: list[Source], target: str, method: Method) -> list[int]:
+_INCIDENT_TARGET = re.compile(
+    r"([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,2}?) "
+    r"(?:data breach|security incident|cyberattack|breach|compromise|incident|attack)",
+    re.IGNORECASE | re.ASCII,
+)
+_GENERIC_SUBJECTS = frozenset(
+    "account accounts bank business chain cloud company corporate credential credentials "
+    "customer customers data email enterprise file "
+    "identity infrastructure malware network networks organization password platform ransomware "
+    "security server service software supply system systems target user users vendor website".split()
+)
+
+
+def _incident_entity(target: str) -> str | None:
+    """Strip only a terminal incident description, never split a name into aliases."""
+    match = _INCIDENT_TARGET.fullmatch(target.strip())
+    if not match:
+        return None
+    entity = match[1]
+    if not any(len(word) >= 4 and word not in _GENERIC_SUBJECTS for word in entity.lower().split()):
+        return None
+    return entity
+
+
+def statement_candidates(sources: list[Source], target: str) -> list[str]:
+    """Rank admitted incident statements for synthesis, without asserting ownership."""
+    entity = _incident_entity(target)
+    if not entity:
+        return []
+    label = entity.replace(" ", "").lower()
+    name = re.compile(rf"(?<![\w@/.-]){re.escape(entity)}(?![\w/-]|\.\w)", re.IGNORECASE)
+    event = (
+        r"(?:(?:a|an|the|our|recent|potential|possible|data|security|cybersecurity) ){0,4}"
+        r"(?:breach|compromised?|incident|cyberattack|unauthorized access)\b"
+        # Distinguish an incident notice from a service heading or a report
+        # about a different organization, even on a matching support domain.
+        r"(?![ -]+(?:response[ -]+)?(?:guides?|services?|training|plans?|templates?|playbooks?)\b)"
+        r"(?! +(?:at|affecting|involving|targeting|impacting|against|of|within|to) +"
+        rf"(?!(?:our (?!client|customer|partner)|us\b|{re.escape(entity)}\b)))"
+    )
+    notice = re.compile(
+        r"(?:['’]s)?\s+"
+        r"(?:(?:has |recently |is )?(?:detected|identified|experienced|discovered|"
+        r"reported|disclosed|confirmed|investigating|suffered|was) )?" + event,
+        re.IGNORECASE,
+    )
+    response = re.compile(
+        r"\b(?:our response to|(?:we|our team) (?:recently )?"
+        r"(?:responded to|detected|identified|discovered|experienced)"
+        r"(?: and (?:contained|stopped|shut down|resolved))?) " + event,
+        re.IGNORECASE,
+    )
+    candidates = []
+    for source in sources:
+        snapshot = source["contentSnapshot"]
+        destination = urlsplit(snapshot.get("finalUrl") or "")
+        # Restrict the suffix and use the complete final domain label. A title,
+        # path, nested lookalike subdomain or pre-redirect host cannot qualify.
+        if destination.scheme == "https" and re.fullmatch(
+            rf"(?:[a-z0-9-]+\.)*{re.escape(label)}\.(?:org|com|net|gov|edu|io|co|ai)",
+            destination.netloc.lower(),
+        ):
+            text = snapshot["text"]
+            for match in islice(name.finditer(text), 12):
+                # First-person notices often identify the organization in a nearby heading.
+                if notice.match(text, match.end()) or response.search(
+                    text, max(0, match.start() - 500), match.end() + 500
+                ):
+                    candidates.append(source["sourceId"])
+                    break
+    return candidates
+
+
+def _question_signals(sources: list[Source], target: str, method: Method) -> tuple[list[int], bool]:
     """Count distinct snapshots with topical cues near the target, never infer answers."""
     name = re.compile(r"(?<!\w)" + re.escape(target.strip()) + r"(?!\w)", re.IGNORECASE)
+    entity = _incident_entity(target)
+    subject = (
+        re.compile(r"(?<![\w@/.-])" + re.escape(entity) + r"(?![\w/-]|\.\w)", re.IGNORECASE)
+        if entity
+        else None
+    )
     target_tokens = frozenset(target.casefold().split())
     signals = [set(words.split()) - target_tokens for words in method.signals]
     counts = [0] * len(signals)
+    used_entity = False
     for source in sources:
         text = source["contentSnapshot"]["text"]
         tokens: set[str] = set()
-        for match in islice(name.finditer(text), 12):
-            passage = text[max(0, match.start() - 200) : match.end() + 300]
+        # Preserve exact-name windows. The fallback stays in the same sentence
+        # and uses the same per-snapshot match and character limits.
+        pattern = subject if subject and not name.search(text) else name
+        for match in islice(pattern.finditer(text), 12):
+            before = text[max(0, match.start() - 200) : match.start()]
+            after = text[match.end() : match.end() + 300]
+            if pattern is subject:
+                before = re.split(r"[.!?;\n]", before)[-1]
+                after = re.split(r"[.!?;\n]", after, maxsplit=1)[0]
+            passage = before + match.group() + after
             index = build_affirmative_evidence_index(
                 evidence_text=passage, target_tokens=target_tokens
             )
@@ -60,7 +148,8 @@ def _question_signals(sources: list[Source], target: str, method: Method) -> lis
         for i, cues in enumerate(signals):
             if cues.intersection(tokens):
                 counts[i] += 1
-    return counts
+                used_entity |= pattern is subject
+    return counts, used_entity
 
 
 def _currency(source: Source) -> int:
@@ -118,13 +207,18 @@ def _coverage(
     represented = {i for item in admitted for i in item.get("focusIndexes", [])}
     distinct = _distinct_snapshots(admitted)
     hosts = {_host(item) for item in distinct}
-    signals = _question_signals(distinct, target, method)
+    signals, used_entity = _question_signals(distinct, target, method)
     gaps = [name for i, name in enumerate(FOCUSES) if i not in represented]
     gaps.extend(
-        f"No matching passage found for this question. {question}"
+        f"No matching topical cue found for this question. {question}"
         for question, count in zip(method.questions, signals, strict=True)
         if not count
     )
+    if used_entity:
+        gaps.append(
+            "Some topical cues matched the entity name alone. Check the cited passages "
+            "to verify the incident and scope."
+        )
     if corroborate:
         for i, name in enumerate(FOCUSES):
             if len(_focus_hosts(admitted, i)) == 1:
