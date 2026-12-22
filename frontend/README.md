@@ -27,7 +27,9 @@ Supabase provides sign-in and session handling. Cloudflare Turnstile protects ac
 
 ## Main Routes
 
-- `/` and `/sample`: public product overview and sample report.
+- `/` shows the public product overview.
+- `/sample` links directly to observed use, detection, and mitigation in the sample report.
+- `/sandbox` lets you review synthetic profiles in your browser. From either preview, only the subject goes to the editable `/generate` form.
 - `/auth/*`: sign-up, sign-in, password reset, and recovery.
 - `/generate`: create a threat profile.
 - `/reports` and `/reports/[id]`: search, filter, inspect, retry evaluation, and delete saved reports.

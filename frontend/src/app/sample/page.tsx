@@ -6,6 +6,7 @@ import { WorkspaceHandoff } from '@/components/workspace-handoff';
 import { ReportNarrative } from '@/components/report/report-narrative';
 import { SourceEvidence } from '@/components/report/source-evidence';
 import { NEWSLETTER_URL } from '@/lib/public-context';
+import { reportHeadingId } from '@/lib/report-content';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { SAMPLE_REPORT } from '@/lib/sample-report';
 
@@ -47,6 +48,9 @@ export const metadata: Metadata = {
   },
 };
 
+const sectionLinkClass =
+  'rounded-sm text-blue-700 underline decoration-blue-300 underline-offset-4 hover:text-blue-800 hover:decoration-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-warm)]';
+
 const sampleGate = getEvaluationGatePresentation(SAMPLE_REPORT);
 
 const sampleSignals: Array<{ label: string; value: string; detail?: string; nowrap?: boolean }> = [
@@ -87,13 +91,17 @@ export default function SampleReport() {
             >
               Try interactive sandbox
             </Link>
-            <Link
-              href="/generate"
-              className="tactile-press group inline-flex items-center gap-1.5 rounded-sm py-1 text-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 transition-colors hover:text-blue-800 hover:decoration-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
-            >
-              Generate a report
-              <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-            </Link>
+            <div>
+              <Link
+                href={`/generate?target=${encodeURIComponent(SAMPLE_REPORT.tool_name)}`}
+                prefetch={false}
+                className={`tactile-press group inline-flex items-center gap-1.5 py-1 text-sm font-medium ${sectionLinkClass}`}
+              >
+                Research {SAMPLE_REPORT.tool_name}
+                <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              </Link>
+              <p className="text-sm text-zinc-600">You can edit the target before generating.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -118,8 +126,19 @@ export default function SampleReport() {
             </span>
           </div>
           <p className="mt-3 max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
-            The vendor describes what Beacon can do. CISA documented how attackers used it.
-            Follow the citations to see which source supports each finding.
+            The vendor describes what Beacon can do. CISA documented{' '}
+            <a href={`#${reportHeadingId('Capabilities and Observed Use')}`} className={sectionLinkClass}>
+              how attackers used Beacon
+            </a>
+            . See{' '}
+            <a href={`#${reportHeadingId('Detection Guidance')}`} className={sectionLinkClass}>
+              what to look for in your logs
+            </a>{' '}
+            and{' '}
+            <a href={`#${reportHeadingId('Mitigation Priorities')}`} className={sectionLinkClass}>
+              which controls to prioritize
+            </a>
+            .
           </p>
           <p className="mt-2.5 max-w-2xl text-sm leading-6 text-zinc-500">
             This sample omits the full research methodology, raw extraction record, and

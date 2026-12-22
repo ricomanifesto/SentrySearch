@@ -6,13 +6,23 @@ import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import { api } from '../src/lib/api';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import SampleReport from '../src/app/sample/page';
+import LocalSandboxPage from '../src/app/sandbox/page';
+import GeneratePage from '../src/app/generate/page';
 import ReportsPage from '../src/app/reports/page';
 import ExportPage from '../src/app/export/page';
 import { ReportNarrative } from '../src/components/report/report-narrative';
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const pending = new Map<string, (failed: boolean) => void>();
-const auth = { user: { id: 'reader' }, loading: false } as AuthContextType;
+const auth = { user: window.signedOut ? null : { id: 'reader' }, loading: false } as AuthContextType;
+
+window.reportAttempts = 0;
+api.getActiveUserId = () => auth.user?.id ?? null;
+api.createReport = async () => {
+  window.reportAttempts++;
+  throw new Error('Unexpected report submission');
+};
 
 api.getSearchFilters = async () => ({
   threat_types: [], categories: [], tags: [], quality_range: { min: 0, max: 5 }, date_range_options: [],
@@ -35,7 +45,10 @@ function Workspace() {
   const [params, setParams] = useState(new URLSearchParams(location.search));
   const [router] = useState(() => ({
     back() {}, forward() {}, refresh() {}, push() {}, prefetch() {},
-    replace(url: string) { setParams(new URL(url, location.href).searchParams); },
+    replace(url: string) {
+      if (url.startsWith('/auth/signin?')) history.replaceState(null, '', url);
+      else setParams(new URL(url, location.href).searchParams);
+    },
     bfcacheId: 'test',
   }));
   return (
@@ -44,7 +57,11 @@ function Workspace() {
         <SearchParamsContext.Provider value={params}>
           <AuthContext.Provider value={auth}>
             <QueryClientProvider client={client}>
-              {location.pathname === '/reports' ? <ReportsPage /> : <ExportPage />}
+              {location.pathname === '/reports' && <ReportsPage />}
+              {location.pathname === '/export' && <ExportPage />}
+              {location.pathname === '/sample' && <SampleReport />}
+              {location.pathname === '/sandbox' && <LocalSandboxPage />}
+              {location.pathname === '/generate' && <GeneratePage />}
             </QueryClientProvider>
           </AuthContext.Provider>
         </SearchParamsContext.Provider>

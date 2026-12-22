@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 import postcss from 'postcss';
 import tailwind from '@tailwindcss/postcss';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { getSafeNextPath } from '../src/lib/auth-next';
 
 let browser: Browser;
 let script: string;
@@ -28,7 +29,7 @@ before(async () => {
 
 after(async () => browser?.close());
 
-async function open(path: string) {
+async function open(path: string, signedOut = false) {
   const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
   page.setDefaultTimeout(15000);
   page.on('pageerror', (error) => console.error(error));
@@ -36,6 +37,7 @@ async function open(path: string) {
     ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' })
     : route.abort());
   await page.goto('http://workspace.test' + path);
+  await page.evaluate((value) => { window.signedOut = value; }, signedOut);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
   return page;
@@ -43,6 +45,8 @@ async function open(path: string) {
 
 declare global {
   interface Window {
+    signedOut: boolean;
+    reportAttempts: number;
     pending: Map<string, (failed: boolean) => void>;
   }
 }
@@ -115,5 +119,69 @@ test('phone readers can scroll long code to the end without moving the document'
   assert.match(await code.innerText(), /END\s*$/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.getByRole('link', { name: 'Source' }).click({ trial: true });
+  await page.close();
+});
+
+test('sample briefing links scroll to the three corresponding report headings', async () => {
+  const page = await open('/sample', true);
+  const header = page.locator('article > header');
+  assert.match(await header.innerText(), /vendor[^.]+\. CISA documented/i);
+  for (const heading of ['Capabilities and Observed Use', 'Detection Guidance', 'Mitigation Priorities']) {
+    const section = page.getByRole('heading', { name: heading, exact: true });
+    const id = await section.getAttribute('id');
+    const link = header.locator(`a[href="#${id}"]`);
+    assert.equal(await link.count(), 1, heading);
+    await link.press('Enter');
+    await page.waitForURL(`**/sample#${id}`);
+    assert.ok(await section.evaluate((el) => {
+      const { top } = el.getBoundingClientRect();
+      return top >= 0 && top < innerHeight;
+    }), heading);
+  }
+  await page.close();
+});
+
+test('sample target survives sign-in and stays editable without submitting', async () => {
+  const sample = await open('/sample', true);
+  await sample.getByRole('heading', { level: 1 }).waitFor();
+  const path = '/generate?target=Cobalt%20Strike';
+  const action = sample.getByRole('link', { name: 'Research Cobalt Strike' });
+  assert.equal(await action.getAttribute('href'), path);
+  assert.match(await sample.locator('[data-surface="sample-report"]').innerText(), /edit the target before generating/i);
+  assert.equal(await sample.locator('a[href="/generate"]').count(), 1);
+  await sample.close();
+
+  const guest = await open(path, true);
+  await guest.waitForURL('**/auth/signin?next=*');
+  const next = getSafeNextPath(new URL(guest.url()).searchParams.get('next'));
+  assert.equal(next, path);
+  await guest.close();
+
+  const workspace = await open(next);
+  const target = workspace.getByRole('textbox', { name: 'Target' });
+  assert.equal(await target.inputValue(), 'Cobalt Strike');
+  await target.fill('Another target');
+  assert.equal(await target.inputValue(), 'Another target');
+  assert.equal(await workspace.evaluate(() => window.reportAttempts), 0);
+  await workspace.close();
+});
+
+test('sandbox offers only the visible public target, including for blocked profiles', async () => {
+  const page = await open('/sandbox', true);
+  const preview = page.locator('article');
+  const action = preview.locator('a[href^="/generate?"]');
+  for (const subject of ['Sliver C2', 'Brute Ratel C4', 'LockBit 3.0', 'Lumma Stealer', 'Havoc C2', 'Noodle RAT']) {
+    await page.getByRole('button', { name: subject }).click();
+    assert.equal(await action.count(), 1, subject);
+    assert.equal(await action.getAttribute('href'), '/generate?target=' + encodeURIComponent(subject));
+  }
+  assert.match(await preview.innerText(), /edit it before generating/i);
+  const search = page.getByRole('searchbox');
+  await search.fill('Sliver');
+  assert.equal(await action.getAttribute('href'), '/generate?target=Sliver%20C2');
+  await search.fill('missing profile');
+  await page.getByText('No sandbox profiles match the active filters.').waitFor();
+  assert.equal(await action.count(), 0);
+  assert.equal(await page.locator('a[href="/generate"]').count(), 1);
   await page.close();
 });

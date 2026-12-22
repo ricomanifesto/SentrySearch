@@ -73,6 +73,16 @@ const INITIAL_EXPORT_LAYERS: ExportLayersState = {
   include_tags: true,
 };
 
+// Only public subjects belong in the workspace URL, even when a profile has local review notes.
+const researchTargets = new Map([
+  ['sandbox-sliver-c2', 'Sliver C2'],
+  ['sandbox-brute-ratel', 'Brute Ratel C4'],
+  ['sandbox-lockbit-conflict', 'LockBit 3.0'],
+  ['sandbox-noodle-rat-blocked', 'Noodle RAT'],
+  ['sandbox-lumma-needs-eval', 'Lumma Stealer'],
+  ['sandbox-havoc-failed', 'Havoc C2'],
+]);
+
 const FIELD_CLASS =
   'mt-1 block h-10 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)]';
 
@@ -240,6 +250,9 @@ export default function LocalSandboxPage() {
     );
   }
 
+  const researchTarget = selectedReport && visibleReports.length > 0
+    ? researchTargets.get(selectedReport.id)
+    : null;
   const selectedGate = selectedReport ? getEvaluationGatePresentation(selectedReport) : null;
   const hasActiveFilters = Boolean(
     queryState.query || queryState.reviewState !== 'all' || queryState.evaluationGate,
@@ -586,6 +599,19 @@ export default function LocalSandboxPage() {
                   <p className="mt-2 text-sm leading-6 text-zinc-600">
                     {selectedReport.content_preview}
                   </p>
+                  {researchTarget ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                      <Link
+                        href={`/generate?target=${encodeURIComponent(researchTarget)}`}
+                        prefetch={false}
+                        className="group inline-flex items-center gap-1 rounded-sm py-1 font-medium text-blue-700 underline decoration-blue-300 underline-offset-4 hover:text-blue-800 hover:decoration-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-warm)]"
+                      >
+                        Research {researchTarget}
+                        <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                      </Link>
+                      <p className="text-zinc-600">Only the target carries over. You can edit it before generating.</p>
+                    </div>
+                  ) : null}
                   <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <div className="min-w-0">
                       <dt className="text-sm text-zinc-500">Category</dt>
