@@ -308,3 +308,28 @@ test('report advice without a recommendation in the source preserves the observa
     assert.match(html, /An archive seal was recorded/);
   }
 });
+
+test('reader, comparison and both exports distinguish descriptions from observations', async () => {
+  const one = saved('first');
+  const two = saved('second');
+  const description = briefingClaim(
+    'Archive log location: /var/log/Audit',
+    ['S1'],
+    'forensic_artifact',
+  );
+  const excerpt = 'The Archive log is stored at /var/log/Audit';
+  description.supporting_evidence![0].excerpt = excerpt;
+  one.claim_attributions = [description, briefingClaim('The archive was sealed.')];
+  two.claim_attributions = [briefingClaim('The archive was sealed.')];
+  const reports = await load([one, two]);
+  for (const html of [
+    renderToStaticMarkup(<ExecutiveBriefing briefing={reports[0].briefing} />),
+    renderToStaticMarkup(<Comparison reports={reports} />),
+    briefingDocument(reports[0], 'executive'),
+    briefingDocument(reports[0], 'slides'),
+  ]) {
+    assert.ok(html.includes('Source description · ' + description.claim));
+    assert.ok(html.includes(excerpt));
+    assert.match(html, /Reported observation/);
+  }
+});

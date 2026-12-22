@@ -754,3 +754,586 @@ test('observations require a full assertion, without an enclosing question or co
     assert.equal(item.evidence[1].excerpt, b);
   }
 });
+
+test('single-passage descriptions retain their wording without establishing an occurrence', () => {
+  for (const [claim, excerpt] of [
+    [
+      'Archive worker sending requests outside the configured region',
+      'Archive worker sending requests outside the configured region',
+    ],
+    [
+      'Archive log location: C:\\Data\\Audit.log',
+      'The Archive log is stored at C:\\Data\\Audit.log',
+    ],
+    [
+      'The audit log records each export.',
+      'The audit log records each export, including the fields Actor, Region and Result.',
+    ],
+    [
+      'The audit log includes Actor=operator and Result=success.',
+      'The audit log contains Actor=operator and Result=success.',
+    ],
+    [
+      'Detection pattern: 12 requests to distinct paths within 5 minutes with status 403 and 200.',
+      'Detection pattern: 12 requests to distinct paths within five minutes with status 403 and 200.',
+    ],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1', 'S2'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    for (const support of entry.supporting_evidence!) support.excerpt = excerpt;
+    const {
+      judgments: [item],
+      gaps,
+    } = buildReportBriefing(report);
+    assert.equal(item.basis, 'description', claim);
+    assert.equal(item.headline, 'Source description · ' + claim);
+    assert.equal(item.confidence, 'limited');
+    assert.match(gaps.join(' '), /detection indicators/i);
+    assert.equal(item.evidence[0].excerpt, excerpt);
+  }
+});
+
+test('a description cannot drop a condition or change literals, paths or roles', () => {
+  for (const [claim, excerpt] of [
+    [
+      'The log records each export.',
+      'The log records each export, including Actor only if enabled.',
+    ],
+    ['The log records each export.', 'The log records each export only after approval.'],
+    ['The log includes "Role".', 'The log contains "role".'],
+    ['The log includes A=B.', 'The log includes B=A.'],
+    ['The log includes A=B.', 'The log includes A!=B.'],
+    ['The log is stored at /var/log/A.', 'The log is stored at /var/log/a.'],
+    ['Archive log location: /var/log/A', 'Archive log location: /var/log/A if enabled'],
+    ['The log lists "User  ID".', 'The log lists "User ID".'],
+    ['Detection pattern: 5 or more exports.', 'Detection pattern: 5 exports.'],
+    ['Detection pattern: 5 exports.', 'Detection pattern: >5 exports.'],
+    ['Worker sending records to Atlas.', 'Atlas sending records to Worker.'],
+    ['Worker sending records to Atlas.', 'Example: Worker sending records to Atlas.'],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1'], 'forensic_artifact');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![0].excerpt = excerpt;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', excerpt);
+    assert.ok(item.headline.includes(excerpt));
+  }
+});
+
+test('a reordered instruction keeps its timing and uses the passage if the advice changes', () => {
+  for (const [claim, excerpt, faithful] of [
+    ['Collect a 30-day baseline before tuning.', 'Before tuning, collect a 30-day baseline.', true],
+    ['Collect a 30-day baseline after tuning.', 'Before tuning, collect a 30-day baseline.', false],
+    ['Collect a baseline before tuning.', 'Before tuning, collect a 30-day baseline.', false],
+    ['Before tuning, collect logs.', 'Collect logs before tuning.', true],
+    ['Collect logs before tuning.', 'Collect logs before tuning. Only if enabled.', false],
+  ] as const) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1'], 'mitigation_action');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![0].excerpt = excerpt;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'guidance', excerpt);
+    assert.equal(item.headline, 'Suggested check · ' + (faithful ? claim : excerpt));
+  }
+});
+
+test('an unambiguous assumption can move with a single recommendation', () => {
+  const report = briefingFixture();
+  const claim = 'Verify the archive immediately assuming a delayed upload.';
+  const entry = briefingClaim(claim, ['S1'], 'mitigation_action');
+  report.claim_attributions = [entry];
+  const source = entry.supporting_evidence![0];
+  source.excerpt = 'Assuming a delayed upload, verify the archive immediately.';
+  assert.equal(buildReportBriefing(report).judgments[0].headline, 'Suggested check · ' + claim);
+  entry.claim = 'Verify the archive immediately.';
+  assert.equal(
+    buildReportBriefing(report).judgments[0].headline,
+    'Suggested check · ' + source.excerpt,
+  );
+});
+
+test('only an explicit result can raise the confidence of a described condition', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'Repeated exports outside normal hours',
+    ['S1', 'S2'],
+    'detection_indicator',
+  );
+  report.claim_attributions = [entry];
+  const [first, second] = entry.supporting_evidence!;
+  second.excerpt = 'Repeated exports outside normal hours were observed.';
+  const [mixed] = buildReportBriefing(report).judgments;
+  assert.equal(mixed.basis, 'reported');
+  assert.equal(mixed.confidence, 'limited');
+  first.excerpt = 'Sensors recorded repeated exports outside normal hours.';
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
+  first.excerpt = 'Review complete. Repeated exports outside normal hours';
+  second.excerpt = 'Sensors recorded a startup.';
+  entry.claim += ' on Monday';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+});
+
+test('a recommendation keeps its audience, timing, action and assumption', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('', ['S1'], 'mitigation_action');
+  report.claim_attributions = [entry];
+  const source = entry.supporting_evidence![0];
+  source.excerpt = 'Assuming an outage, organizations should verify exports immediately.';
+  const claim = 'Organizations should verify exports immediately assuming an outage.';
+  entry.claim = claim;
+  assert.equal(buildReportBriefing(report).judgments[0].headline, 'Suggested check · ' + claim);
+  source.excerpt = 'We recommend that organizations verify exports immediately assuming an outage.';
+  for (const text of [
+    claim,
+    claim.replace('Organizations', 'Operators'),
+    claim.replace(' immediately', ''),
+    claim.replace(' assuming an outage', ''),
+  ]) {
+    entry.claim = text;
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'guidance');
+    assert.equal(item.headline, 'Suggested check · ' + (text === claim ? claim : source.excerpt));
+  }
+});
+
+test('disputes keep unsupported details visibly qualified', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'The archive log is stored at /logs/a.',
+    ['S1', 'S2'],
+    'forensic_artifact',
+  );
+  report.claim_attributions = [entry];
+  const opposite = 'The archive log is not stored at /logs/a.';
+  entry.supporting_evidence![1].excerpt = opposite;
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.confidence, 'disputed');
+  assert.equal(item.basis, 'unverified');
+  assert.match(item.headline, /^Unverified details/);
+  assert.ok(item.headline.includes(opposite));
+});
+
+test('a raw identifier cannot change case inside an observation or a location', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('OriginID', ['S1'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  const source = entry.supporting_evidence![0];
+  source.excerpt = 'Sensors recorded originID.';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+  entry.claim = 'OriginID log location: /logs/a.';
+  source.excerpt = 'The originID log is stored at /logs/a.';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+});
+
+test('a direct result and its exact rebuttal remain disputed even with independent citations', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('The archive was opened.', ['S1', 'S2', 'S3']);
+  report.claim_attributions = [entry];
+  entry.supporting_evidence![2].excerpt = 'The archive was not opened.';
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.confidence, 'disputed');
+  assert.equal(item.basis, 'reported');
+  assert.match(item.reason, /contradicts.*S3/);
+});
+
+test('a time modifier cannot hide a direct result or shift a second action', () => {
+  const report = briefingFixture();
+  const result = briefingClaim('The service processed a transfer outside office hours.');
+  const instruction = briefingClaim('Collect logs and check access before tuning.');
+  instruction.supporting_evidence![0].excerpt = 'Before tuning, collect logs and check access.';
+  report.claim_attributions = [result, instruction];
+  const [observed, guidance] = buildReportBriefing(report).findings;
+  assert.equal(observed.basis, 'reported');
+  assert.equal(
+    guidance.headline,
+    'Suggested check · Before tuning, collect logs and check access.',
+  );
+});
+
+for (const [summary, support, rebuttal] of [
+  [
+    'Archive log location: /var/log/A.',
+    'The archive log is stored at /var/log/A.',
+    'The archive log is not stored at /var/log/A.',
+  ],
+  [
+    'The audit log records each export.',
+    'The audit log records each export, including Actor and Result.',
+    'The audit log does not record each export.',
+  ],
+  [
+    'The log schema lists Mode=auto.',
+    'The log schema includes Mode=auto.',
+    'The log schema does not contain Mode=auto.',
+  ],
+]) {
+  test('a rebuttal disputes a supported summary in either citation order · ' + summary, () => {
+    for (const excerpts of [
+      [support, rebuttal],
+      [rebuttal, support],
+    ]) {
+      const report = briefingFixture();
+      const entry = briefingClaim(summary, ['S1', 'S2'], 'forensic_artifact');
+      report.claim_attributions = [entry];
+      entry.supporting_evidence!.forEach((source, i) => {
+        source.excerpt = excerpts[i];
+      });
+      const [item] = buildReportBriefing(report).judgments;
+      assert.equal(item.confidence, 'disputed');
+      assert.equal(item.basis, 'unverified');
+      assert.ok(item.headline.includes(rebuttal));
+      assert.ok(item.reason.includes(entry.source_ids[excerpts.indexOf(rebuttal)]));
+    }
+  });
+
+  test('opposite descriptions remain comparable in separate claims · ' + summary, () => {
+    const report = briefingFixture();
+    const affirmative = briefingClaim(summary, ['S1'], 'forensic_artifact');
+    affirmative.supporting_evidence![0].excerpt = support;
+    const negative = briefingClaim(rebuttal, ['S2'], 'forensic_artifact');
+    report.claim_attributions = [negative, affirmative];
+    const { findings, conflicts } = buildReportBriefing(report);
+    assert.equal(conflicts.length, 1);
+    for (const item of findings) {
+      assert.equal(item.confidence, 'disputed');
+      assert.equal(item.basis, 'description');
+    }
+  });
+}
+
+test('conditional behavior is a description even if its predicate resembles a result', () => {
+  for (const statement of [
+    'The log records a transfer when backups start.',
+    'When backups start, the log records a transfer.',
+    'The service generates an alert if the queue fills.',
+    'The sensor records a transfer only after approval.',
+    'The log records a transfer.',
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(statement, ['S1', 'S2'], 'forensic_artifact');
+    report.claim_attributions = [entry];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'description', statement);
+    assert.equal(item.confidence, 'limited');
+    entry.supporting_evidence![1].excerpt = 'Monitor transfers.';
+    assert.equal(buildReportBriefing(report).judgments[0].basis, 'guidance');
+  }
+});
+
+test('conditions stay attached to support and opposition, and measured results stay distinct', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'The log records a transfer when backups start.',
+    ['S1', 'S2'],
+    'forensic_artifact',
+  );
+  report.claim_attributions = [entry];
+  entry.supporting_evidence![1].excerpt = 'The log does not record a transfer when backups end.';
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.basis, 'description');
+  assert.equal(item.confidence, 'limited');
+  entry.claim = 'The log records a transfer.';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+  entry.claim = 'The log recorded a transfer when backups started.';
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified');
+  entry.supporting_evidence![0].excerpt = entry.claim;
+  assert.equal(buildReportBriefing(report).judgments[0].basis, 'reported');
+});
+
+test('explicit exclusions and negative descriptions retain their polarity in either direction', () => {
+  for (const [claim, positive, negative] of [
+    [
+      'The log schema includes Actor.',
+      'The log schema lists Actor.',
+      'The log schema excludes Actor.',
+    ],
+    [
+      'The archive log is not stored at /var/log/A.',
+      'Archive log location: /var/log/A.',
+      'The archive log is not stored at /var/log/A.',
+    ],
+    [
+      'When backups start, the log records a transfer.',
+      'When backups start, the log records a transfer.',
+      'When backups start, the log does not record a transfer.',
+    ],
+    [
+      'The log records a transfer if the relay is not ready.',
+      'The log records a transfer if the relay is not ready.',
+      'The log does not record a transfer if the relay is not ready.',
+    ],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1', 'S2'], 'forensic_artifact');
+    report.claim_attributions = [entry];
+    for (const [first, second] of [
+      [positive, negative],
+      [negative, positive],
+    ]) {
+      entry.supporting_evidence![0].excerpt = first;
+      entry.supporting_evidence![1].excerpt = second;
+      const [item] = buildReportBriefing(report).judgments;
+      assert.equal(item.confidence, 'disputed', claim);
+      assert.equal(item.basis, 'unverified', claim);
+    }
+  }
+});
+
+test('a negated prerequisite or a differently cased field cannot manufacture a dispute', () => {
+  for (const [claim, source] of [
+    [
+      'The log records a transfer if the relay is ready.',
+      'The log does not record a transfer if the relay is not ready.',
+    ],
+    ['The log schema includes Actor.', 'The log schema excludes actor.'],
+    ['Archive log location: /var/log/A.', 'The archive log is not stored at /var/log/a.'],
+  ]) {
+    const report = briefingFixture();
+    const entry = briefingClaim(claim, ['S1', 'S2'], 'forensic_artifact');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![1].excerpt = source;
+    assert.notEqual(buildReportBriefing(report).judgments[0].confidence, 'disputed', claim);
+  }
+});
+
+test('a second source cannot remove a logging prerequisite', () => {
+  for (const prerequisite of ['when backups start', 'only after approval', 'unless disabled']) {
+    const report = briefingFixture();
+    const entry = briefingClaim('The log records a transfer.', ['S1', 'S2'], 'forensic_artifact');
+    report.claim_attributions = [entry];
+    entry.supporting_evidence![1].excerpt = 'The log records a transfer ' + prerequisite + '.';
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'unverified', prerequisite);
+    assert.ok(item.headline.includes(prerequisite));
+    assert.match(item.reason, /S2/);
+  }
+});
+
+test('documented behavior stays descriptive across voice, tense and word order', () => {
+  for (const text of [
+    'A transfer is logged when backups start.',
+    'An alert is generated if the queue fills.',
+    'If the queue fills, an alert is generated.',
+    'Entries are created whenever a transfer starts.',
+    'The relays send a notice when the buffer fills.',
+    'A receipt is issued for each export.',
+    'Rules generate an alert.',
+    'The scheduler starts a transfer.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'forensic_artifact')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'description', text);
+    assert.equal(item.confidence, 'limited');
+    assert.ok(item.headline.includes(text));
+  }
+});
+
+test('matching a possibility or hypothetical verbatim cannot establish an observation', () => {
+  for (const text of [
+    'A transfer might have been logged.',
+    'The collector can generate a warning.',
+    'The backup will have finished by noon.',
+    'A retry may have occurred.',
+    'A retry was possible.',
+    'If a retry occurred, an alert was generated.',
+    'Suppose the collector detected a transfer.',
+    'In this example, the logs showed a transfer.',
+    'A transfer would be logged under normal conditions.',
+    'A transfer was logged in a hypothetical scenario.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'detection_indicator')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.notEqual(item.basis, 'reported', text);
+    assert.equal(item.confidence, 'limited');
+    assert.ok(item.headline.includes(text));
+  }
+});
+
+test('example headings cannot corroborate a real result or supply it to an indicator', () => {
+  for (const text of ['A transfer was logged.', 'Duplicate uploads']) {
+    const report = briefingFixture();
+    const entry = briefingClaim(text, ['S1', 'S2'], 'detection_indicator');
+    report.claim_attributions = [entry];
+    const [result, example] = entry.supporting_evidence!;
+    result.excerpt = text === 'Duplicate uploads' ? 'Sensors detected duplicate uploads.' : text;
+    example.excerpt = 'Hypothetical example:\n' + result.excerpt;
+    const [mixed] = buildReportBriefing(report).judgments;
+    assert.equal(mixed.basis, 'reported');
+    assert.equal(mixed.confidence, 'limited');
+    result.excerpt = 'Example. ' + result.excerpt;
+    assert.notEqual(buildReportBriefing(report).judgments[0].basis, 'reported');
+  }
+});
+
+test('past results with timing clauses, completed actions and dates still corroborate', () => {
+  for (const text of [
+    'The relay recorded an export when backups started.',
+    'A transfer was logged when backups started.',
+    'When backups started, a transfer was logged.',
+    'The collector has recorded an export.',
+    'Analysts observed a transfer on May 7.',
+    'The outage occurred on May 7.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'forensic_artifact')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'reported', text);
+    assert.equal(item.confidence, 'moderate', text);
+  }
+});
+
+test('the prerequisite cannot supply the completed action for a generic result', () => {
+  for (const text of [
+    'A relay sends a message when enabled.',
+    'When configured, the relays send a message.',
+    'A receipt appears after the transfer is completed.',
+    'When the scan finished, an entry is generated.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'detection_indicator')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'description', text);
+    assert.equal(item.confidence, 'limited');
+  }
+});
+
+test('a conditional heading cannot turn a listed result into an observation', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('A transfer was logged.', ['S1', 'S2'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  for (const [i, heading] of ['If enabled:', 'When backups start:'].entries())
+    entry.supporting_evidence![i].excerpt = heading + '\n' + entry.claim;
+  const [item] = buildReportBriefing(report).judgments;
+  assert.notEqual(item.basis, 'reported');
+  assert.equal(item.confidence, 'limited');
+});
+
+for (const text of [
+  'The event log contains 3 failed logins from the April 7 incident.',
+  'The query shows 3 results.',
+  'The audit log shows 2 failed transfers on 7 May.',
+  'The log query shows 12 matches in May.',
+  'Analysts observed a transfer on 7 May.',
+  'Analysts observed a transfer in May.',
+]) {
+  test('independent accounts preserve a measured result · ' + text, () => {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'forensic_artifact')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.equal(item.basis, 'reported');
+    assert.equal(item.confidence, 'moderate');
+  });
+}
+
+test('a count cannot turn a limit, field definition or example into a result', () => {
+  for (const text of [
+    'The query shows 3 results when the queue fills.',
+    'The query shows 3 results per page.',
+    'The query shows at least 3 results.',
+    'The query shows 3 results by default.',
+    'The query shows 3 fields.',
+    'The query contains 3 fields.',
+    'The alert threshold contains 3 failed logins.',
+    'The sample query shows 3 results.',
+    'The event log contains 3 fields for each incident.',
+    'The log contains 3 failed logins in this example.',
+    'The event log contains 3 failed logins from the April 7 incident if logging is enabled.',
+    'The collector may have observed a transfer in May.',
+    'The query may show 3 results on 7 May.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'forensic_artifact')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.notEqual(item.basis, 'reported', text);
+    assert.equal(item.confidence, 'limited', text);
+  }
+});
+
+test('illustrative output never corroborates a measured count', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim('The query shows 3 results.', ['S1', 'S2'], 'forensic_artifact');
+  report.claim_attributions = [entry];
+  entry.supporting_evidence![1].excerpt = 'Sample output:\n' + entry.claim;
+  const [item] = buildReportBriefing(report).judgments;
+  assert.equal(item.basis, 'reported');
+  assert.equal(item.confidence, 'limited');
+  entry.supporting_evidence![0].excerpt = 'The query shows 30 results.';
+  assert.notEqual(buildReportBriefing(report).judgments[0].basis, 'reported');
+});
+
+test('default contents describe a schema rather than a measured result', () => {
+  for (const text of [
+    'Each log entry contains timestamps by default.',
+    'Every transfer record contains fields for time and destination.',
+    'Each row contains a timestamp.',
+    'The response contains a field by default.',
+    'The file contains a field for each submission.',
+  ]) {
+    const report = briefingFixture();
+    report.claim_attributions = [briefingClaim(text, ['S1', 'S2'], 'forensic_artifact')];
+    const [item] = buildReportBriefing(report).judgments;
+    assert.notEqual(item.basis, 'reported', text);
+    assert.equal(item.confidence, 'limited', text);
+  }
+});
+
+for (const [subject, verb, count] of [
+  ['The query', 'show', '3 results'],
+  ['Query', 'show', '8 matches'],
+  ['The log', 'show', '3 failed logins'],
+  ['The audit log', 'report', '4 errors on 7 May'],
+  ['The event log', 'contain', '3 failed logins from the April 7 incident'],
+]) {
+  const positive = subject + ' ' + verb + 's ' + count + '.';
+  const negative = subject + ' does not ' + verb + ' ' + count + '.';
+  test('an explicit rebuttal outweighs corroborating measurements · ' + positive, () => {
+    const report = briefingFixture();
+    for (const [claim, opposite] of [
+      [positive, negative],
+      [negative, positive],
+    ]) {
+      const entry = briefingClaim(claim, ['S1', 'S2', 'S3'], 'forensic_artifact');
+      report.claim_attributions = [entry];
+      const last = entry.supporting_evidence![2];
+      last.excerpt = opposite;
+      const [item] = buildReportBriefing(report).judgments;
+      assert.equal(item.confidence, 'disputed', claim);
+      assert.match(item.reason, /contradicts.*S3/);
+      last.excerpt = opposite.replace(/\d+/, '19');
+      const [different] = buildReportBriefing(report).judgments;
+      assert.equal(different.basis, 'reported', claim);
+      assert.equal(different.confidence, 'moderate', claim);
+    }
+    report.claim_attributions = [briefingClaim(negative), briefingClaim(positive, ['S2'])];
+    assert.equal(buildReportBriefing(report).conflicts.length, 1);
+  });
+}
+
+test('measurement disputes preserve the subject, unit, date and conditions', () => {
+  const report = briefingFixture();
+  const entry = briefingClaim(
+    'The log shows 3 failed logins on 7 May.',
+    ['S1', 'S2'],
+    'forensic_artifact',
+  );
+  report.claim_attributions = [entry];
+  const source = entry.supporting_evidence![1];
+  for (const text of [
+    'The audit log does not show 3 failed logins on 7 May.',
+    'The log does not show 3 failed transfers on 7 May.',
+    'The log does not show 3 failed logins on 8 May.',
+    'The log does not show 3 failed logins on 7 May if logging is disabled.',
+    'The log does not only show 3 failed logins on 7 May.',
+    'Example. The log does not show 3 failed logins on 7 May.',
+  ]) {
+    source.excerpt = text;
+    assert.notEqual(buildReportBriefing(report).judgments[0].confidence, 'disputed', text);
+  }
+  source.excerpt = "The log doesn't show 3 failed logins on 7 May.";
+  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'disputed');
+});

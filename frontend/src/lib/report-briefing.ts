@@ -16,7 +16,7 @@ export type BriefingJudgment = {
   // Keep the saved wording for exact comparisons. Only the headline is for display.
   claim: string;
   headline: string;
-  basis: 'reported' | 'guidance' | 'unverified';
+  basis: 'reported' | 'description' | 'guidance' | 'unverified';
   claimClass: ClaimClass;
   confidence: 'limited' | 'moderate' | 'disputed';
   reason: string;
@@ -208,7 +208,9 @@ function countEvidenceGroups(evidence: Citation[]) {
 // Require one sentence to carry the material terms together, including dates,
 // names, quantities and qualifiers. Fall back to the source's own wording.
 function terms(text: string) {
-  const normalized = text.replace(/\bMay(?=\s+\d)/g, 'MayDate').replace(/n['’]t\b/gi, ' not');
+  const normalized = text
+    .replace(/\bMay(?=\s+\d)|(?<=\b(?:[Ii]n|[Dd]uring|\d{1,2})\s)May\b/g, 'MayDate')
+    .replace(/n['’]t\b/gi, ' not');
   return normalized.toLowerCase().match(/[\p{L}\p{N}]+(?:[./:_-][\p{L}\p{N}]+)*%?/gu) ?? [];
 }
 
@@ -217,25 +219,76 @@ const observer =
 const resultVerb =
   /^(?:observed|recorded|confirmed|detected|documented|reported|identified|found|logged|showed|returned)$/;
 
-// A list item can repeat the exact claim without asserting anything. Require
-// a subject followed by a predicate before crediting a literal statement.
-function statesResult(words: string[], alongsideAdvice: boolean) {
-  return words.some((word, i) => {
-    if (i === 0) return false;
+const hypothetical =
+  /^(?:example|examples|hypothesis|hypothetical|hypothetically|scenarios?|suppose|supposing|imagine|assuming|assume)$/;
+const tentative =
+  /^(?:if|unless|whenever|would|could|might|may|can|cannot|will|must|shall|possible|possibly|potential|potentially|probable|probably|suspected|likely|unlikely|unconfirmed|unverified|alleged|allegedly|reportedly)$/;
+
+// Require a measured unit and the entire scope. A query can contain
+// columns or thresholds without showing any results.
+function measuredCount(statement: string) {
+  const output = statement.match(
+    /^(?:(?:the|our|this) )?(?:(?:(?:event|audit|access|security|system|application) )?log (?:contains|shows|reports)|(?:log )?query shows) \d+ (.+)$/i,
+  );
+  if (!output) return false;
+  const count = output[1].match(
+    /^(?:(?:failed|successful|blocked|denied|duplicate|completed) )?(?:results?|matches|rows?|events?|entries|alerts?|logins?|sign-ins?|transfers?|requests?|connections?|errors?)(?: (.+))?$/i,
+  );
+  if (!count) return false;
+  if (!count[1]) return true;
+  const scope = count[1].match(
+    /^(?:(?:on|in) (.+)|(?:from|during) the (.+) (?:incident|outage))$/i,
+  );
+  if (!scope) return false;
+  return /^(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2})?(?:,? \d{4})?$/.test(
+    scope[1] ?? scope[2],
+  );
+}
+
+// An exact quote establishes wording, not occurrence. Look for a completed
+// action, a direct result or an explicit state rather than any present verb.
+function statesResult(statement: string, alongsideAdvice: boolean) {
+  if (terms(statement).some((word) => tentative.test(word) || hypothetical.test(word)))
+    return false;
+  // Read tense from the main clause only. The displayed statement and all
+  // wording comparisons still include the timing clause.
+  const main = statement
+    .replace(/^(?:when|before|after|until|once|while)\s+[^,]+,\s*/i, '')
+    .split(/\b(?:when|before|after|until|once|while)\b/i, 1)[0];
+  const timed = main !== statement;
+  const words = terms(main);
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i];
     const next = words[i + 1];
-    if (/^(?:is|are|was|were|has|have|did|does)$/.test(word)) return Boolean(next);
+    if (word === 'is' || word === 'are') {
+      const state = next === 'not' || next === 'now' ? words[i + 2] : next;
+      return (
+        !timed &&
+        /^(?:present|absent|valid|invalid|enabled|disabled|active|inactive|available|unavailable|intact)$/.test(
+          state,
+        )
+      );
+    }
+    if (/^(?:was|were|did)$/.test(word)) return Boolean(next);
+    if (word === 'has' || word === 'have') return next === 'been' || next?.endsWith('ed');
     if (resultVerb.test(word) && observer.test(words.slice(0, i).join(' '))) return true;
-    if (alongsideAdvice) return false;
-    if (word.endsWith('ed') && (!next || /^(on|in)$/.test(next))) return true;
-    return /(?:ed|s)$/.test(word) && /^(?:the|an?|each|\d+)$/.test(next);
-  });
+    if (alongsideAdvice) continue;
+    if (word === 'contains')
+      return (
+        !timed &&
+        /^(?:the|this) [\w -]+ contains (?:a|an|the) /i.test(statement) &&
+        !/\d|\b(?:each|every|default|fields?|columns?|schema|threshold|sample)\b/i.test(statement)
+      );
+    if (word.endsWith('ed') && (!next || /^(?:on|in|the|an?|each|\d+)$/.test(next))) return true;
+  }
+  return false;
 }
 
 function wordingMatch(claim: string, required: string[], sentence: string) {
   if (assertion(claim) === assertion(sentence)) return 'literal';
   const words = terms(sentence);
   const qualifier =
-    /^(?:no|not|never|neither|without|cannot|denied|might|may|could|possible|possibly|suspected|potential|potentially|unconfirmed|unverified|unlikely|likely|alleged|allegedly|reportedly|if)$/;
+    /^(?:no|not|never|neither|without|cannot|denied|might|may|could|possible|possibly|suspected|potential|potentially|unconfirmed|unverified|unlikely|likely|alleged|allegedly|reportedly|if|when|whenever|unless|except|before|after|until|only)$/;
   if (!required.length) return;
   const wanted = new Set(required);
   const caveat = words.some((word) => qualifier.test(word) && !wanted.has(word));
@@ -251,14 +304,22 @@ function wordingMatch(claim: string, required: string[], sentence: string) {
   // is not a recognized instruction. A heading or example is insufficient.
   const phrase = required.join(' ');
   const passage = words.join(' ');
-  if (passage === phrase) return 'literal';
-  if (passage.endsWith(' ' + phrase)) {
+  // Folded tokens lose case, paths, operators and internal spacing. Use them
+  // to identify the observer only. Keep the result text intact.
+  const text = assertion(claim);
+  const statement = assertion(sentence);
+  if (!text || !statement) return;
+  const object = text.replace(/^[A-Z](?=[a-z]+ )/, (letter) => letter.toLowerCase());
+  if (
+    passage.endsWith(' ' + phrase) &&
+    (statement.endsWith(' ' + text) || statement.endsWith(' ' + object))
+  ) {
     const prefix = words.slice(0, -required.length);
     const verb = prefix.pop();
     // Require an observer, not an adjective as in "a list of recorded events".
     if (verb && resultVerb.test(verb) && observer.test(prefix.join(' '))) return 'match';
   }
-  if (passage.startsWith(phrase + ' ')) {
+  if (statement.startsWith(text + ' ')) {
     const passive = passage
       .slice(phrase.length + 1)
       .match(/^(?:was|were|has been|have been) (\w+)$/);
@@ -266,31 +327,109 @@ function wordingMatch(claim: string, required: string[], sentence: string) {
   }
   // Preserve an explicit link between a subject and a result, e.g.
   // "review of the audit confirms logging is enabled".
-  const linked = passage.match(/^review of the ([a-z]+) confirms ([a-z]+ (?:is|are|was|were) .+)$/);
-  if (linked && linked[1] + ' ' + linked[2] === phrase) return 'match';
+  const linked = statement.match(
+    /^Review of the ([a-z]+) confirms ([a-z]+ (?:is|are|was|were) .+)$/,
+  );
+  if (linked && linked[1] + ' ' + linked[2] === object) return 'match';
+}
+
+// Compare complete, ordered statements. Keep field names, values, bounds and
+// paths opaque. These forms can explain a source but never corroborate a result.
+const durations = 'zero one two three four five six seven eight nine ten'.split(' ');
+
+function description(statement: string) {
+  if (!statement || /[\r\n?]|[.!] /.test(statement)) return;
+  const location = statement.match(
+    /^(?:The )?([\w -]*\blog) (?:location:|path:|is stored at|is located at) ((?:[A-Za-z]:\\|\/).+)$/i,
+  );
+  if (location) {
+    const [, subject, path] = location;
+    const title = subject.replace(/^[a-z](?=[a-z]+ )/, (letter) => letter.toUpperCase());
+    return title + ' location: ' + path;
+  }
+  if (/^(?:The )?[\w -]*\b(?:log|schema|event) (?:includes|contains|lists) /.test(statement)) {
+    return statement.replace(/\b(log|schema|event) (?:contains|lists) /, '$1 includes ');
+  }
+  // A device's behavior is distinct from the result of an actual run.
+  // Keep the entire condition, including any leading prerequisite.
+  if (
+    /^(?:(?:When|Whenever|If|Unless|Before|After) [^,]+, )?[\w -]*\b(?:log|entry|sensor|rule|monitor|service|system|agent|collector|device|detector|application) (?:records|logs|captures|writes|generates|emits|triggers|flags) .+$/i.test(
+      statement,
+    )
+  )
+    return statement;
+  if (/^(?:(?:Detection|Monitoring) pattern|Indicator|Condition): .+/.test(statement)) {
+    if (/["'\x60/\\]/.test(statement)) return statement;
+    return statement.replace(
+      /\bwithin ([a-z]+) (?=(?:seconds?|minutes?|hours?|days?)\b)/g,
+      (whole, word) =>
+        durations.includes(word) ? 'within ' + durations.indexOf(word) + ' ' : whole,
+    );
+  }
+  if (
+    /^[\w -]+ (?:outside|exceeding|above|below|generating|sending|accessing) .+/.test(statement) &&
+    !statesResult(statement, false)
+  )
+    return statement;
+}
+
+// Move only a single introductory timing or assumption clause. Do not
+// reorder actions, change the condition or discard surrounding sentences.
+function instructionText(text: string) {
+  const value = assertion(text);
+  if (!value || /[.!?\n;]|\b(?:and|or|unless|if|except|only)\b/i.test(value)) return;
+  const prefix = value.match(/^(Before|After|Assuming) ([^,]+), ([a-z]+) ([^,]+)$/);
+  if (!prefix)
+    return value.replace(
+      /^We recommend that (organizations|operators|administrators|teams) /,
+      (_, audience: string) => audience[0].toUpperCase() + audience.slice(1) + ' should ',
+    );
+  const [, when, condition, verb, object] = prefix;
+  if (/\b(?:before|after|assuming)\b/i.test(condition + ' ' + object)) return;
+  const action = verb[0].toUpperCase() + verb.slice(1);
+  return `${action} ${object} ${when.toLowerCase()} ${condition}`;
 }
 
 function isGuidance(sentence: string) {
+  // “Query shows …” uses query as a noun.
+  if (/^query /i.test(sentence.trim()) && statementForm(sentence)?.measured) return false;
   const advice =
     /\b(?:should|recommend(?:s|ed|ation|ations)?|suggest(?:s|ed|ion|ions)?|advis(?:e|es|ed)|best practice|sample query|collection guidance|monitoring guidance)\b/i;
   const instruction =
     /^(?:please\s+)?(?:monitor|watch|check|search|query|review|inspect|collect|look for|alert on|enable|consider|verify|correlate|capture|track|filter|create|configure|set up|run (?:a |the )?(?:log )?quer(?:y|ies))\b/i;
   // "Review of the records" and "Query returned..." describe results.
-  const result = /^\w+\s+(?:of|was|is|returned|recorded|showed|confirmed|revealed|found)\b/i;
+  const result =
+    /^review complete[.!]?$|^\w+\s+(?:of|was|is|returned|recorded|showed|confirmed|revealed|found)\b/i;
   // Strip presentation and scope only for classification. The displayed quote
   // keeps the exact text, and a purpose clause alone never implies advice.
   const clause = sentence
     .trim()
     .replace(/^(?:[-*+•‣▪–—]|\d+[.)])\s*/u, '')
     .replace(/^[\p{L}][\p{L} -]{0,48}:\s*(?=\S)/u, '')
-    .replace(/^(?:for|to)\s+[^,;:]+[,;:]\s*/i, '');
+    .replace(/^(?:for|to|before|after|assuming)\s+[^,;:]+[,;:]\s*/i, '');
   return advice.test(sentence) || (instruction.test(clause) && !result.test(clause));
+}
+
+function illustrativePassage(excerpt: string) {
+  // An example heading can govern an otherwise affirmative sentence on
+  // the next line. It cannot serve as a second witness for the same event.
+  return (
+    terms(excerpt).some((word) => hypothetical.test(word)) ||
+    /\b(?:sample|illustrative|expected|mock|simulated) (?:output|results?|data)\b/i.test(excerpt) ||
+    /^(?:if|when|unless|whenever|before|after|once|while)\b[^.!?\n]*[:,]\s*\n/im.test(excerpt)
+  );
 }
 
 // Keep the whole quoted passage as the evidence unit. A heading and its
 // list share context even across newlines. Only an affirmative result for
 // this claim can independently support it alongside advice.
-function passageBasis(claim: string, required: string[], excerpt: string) {
+function passageBasis(
+  claim: string,
+  required: string[],
+  excerpt: string,
+  summary: StatementForm | undefined,
+) {
+  const example = illustrativePassage(excerpt);
   let advice = false;
   let observed = false;
   let literal = false;
@@ -300,40 +439,100 @@ function passageBasis(claim: string, required: string[], excerpt: string) {
       continue;
     }
     if (/\?|\bwhether\b/i.test(sentence)) continue;
+    if (summary?.measured && assertion(sentence) === assertion(claim)) {
+      observed = true;
+      continue;
+    }
+    if (summary?.descriptive) {
+      const source = statementForm(sentence);
+      if (source && source.negative === summary.negative && matchesStatement(summary, source)) {
+        if (sentence === excerpt.trim()) return 'description';
+        continue;
+      }
+    }
     const match = wordingMatch(claim, required, sentence);
     if (match === 'qualified') return 'qualified';
-    if (match === 'match') observed = true;
+    if (match === 'match' && !terms(sentence).some((word) => tentative.test(word))) observed = true;
     if (match === 'literal') literal = true;
   }
-  if (observed || (literal && statesResult(required, advice))) return 'reported';
+  if (!example && (observed || (literal && statesResult(claim, advice)))) return 'reported';
+  if (
+    literal &&
+    !advice &&
+    assertion(claim) === assertion(excerpt) &&
+    (example ||
+      required.some(
+        (word) =>
+          tentative.test(word) ||
+          /^(?:when|after|before|once|until|while|is|are|contains)$/.test(word),
+      ) ||
+      /\b(?:[a-z]+s|generate|record|send|emit|trigger|write|capture) (?:an?|each|every|the) /i.test(
+        claim,
+      ))
+  )
+    return 'description';
   return advice ? 'guidance' : 'unverified';
 }
 
 function assess(entry: ClaimAttributionEntry, evidence: Citation[]): BriefingJudgment {
   const claim = entry.claim.trim();
   const required = terms(claim);
+  const summary = statementForm(claim);
   const guidance = new Map<string, string>();
   const caveats = new Map<string, string>();
   const supporting: Citation[] = [];
+  const descriptions = new Set<string>();
   for (const item of evidence) {
-    const basis = passageBasis(claim, required, item.excerpt);
+    const basis = passageBasis(claim, required, item.excerpt, summary);
     if (basis === 'guidance') guidance.set(item.sourceId, item.excerpt);
     if (basis === 'qualified') caveats.set(item.sourceId, item.excerpt);
     if (basis === 'reported') supporting.push(item);
+    if (basis === 'description') descriptions.add(item.sourceId);
   }
   const sourceIds = [...new Set(evidence.map((item) => item.sourceId))];
   const common = { claim, claimClass: entry.claim_class, sourceIds, evidence };
   const proposed = isGuidance(claim);
+  // Resolve a direct rebuttal before quoting advice or counting corroboration.
+  const opposing = proposed || !summary ? [] : opposingSources(summary, evidence);
+  if (opposing.length) {
+    const ids = new Set(opposing.map(({ sourceId }) => sourceId));
+    return {
+      ...common,
+      basis: supporting.length ? 'reported' : 'unverified',
+      headline: supporting.length
+        ? claim
+        : `Unverified details · Source disputes “${claim}” · ${opposing[0].excerpt}`,
+      confidence: 'disputed',
+      reason: 'An excerpt contradicts this finding in ' + [...ids].join(', ') + '.',
+      action: disputeAction,
+    };
+  }
   const suggestion = guidance.values().next().value;
   const qualification = caveats.values().next().value;
   if (suggestion && (proposed || (!supporting.length && !qualification))) {
+    const rewrite = proposed && !qualification && instructionText(claim);
     return {
       ...common,
       basis: 'guidance',
-      headline: 'Suggested check · ' + suggestion,
+      headline:
+        'Suggested check · ' +
+        (rewrite && rewrite === instructionText(suggestion) ? claim : suggestion),
       confidence: 'limited',
       reason: 'Monitoring or collection guidance alone cannot establish that an event occurred.',
       action: 'Check local records and collection coverage before drawing a conclusion.',
+    };
+  }
+  if (descriptions.size && !proposed && !supporting.length && !qualification) {
+    return {
+      ...common,
+      basis: 'description',
+      headline: 'Source description · ' + claim,
+      confidence: 'limited',
+      reason:
+        'The description matches ' +
+        [...descriptions].join(', ') +
+        '. It does not establish that an event occurred.',
+      action: actions[entry.claim_class],
     };
   }
   if (proposed || !supporting.length || qualification)
@@ -362,9 +561,10 @@ function assess(entry: ClaimAttributionEntry, evidence: Citation[]): BriefingJud
     basis: 'reported',
     headline: claim,
     confidence: multiple ? 'moderate' : 'limited',
-    reason: advisoryIds.length
-      ? reason + ' Guidance only in ' + advisoryIds.join(', ') + '.'
-      : reason,
+    reason:
+      'Reported observation · ' +
+      reason +
+      (advisoryIds.length ? ' Guidance only in ' + advisoryIds.join(', ') + '.' : ''),
     action: actions[entry.claim_class],
   };
 }
@@ -393,10 +593,51 @@ export function sourceSummaries(findings: BriefingJudgment[]) {
 
 // Match explicit negation only. Preserve qualifiers, versions, dates and
 // subjects verbatim so that similar descriptions don't imply a dispute.
-function positiveForm(text: string) {
-  return text.replace(
-    /\b(is|are|was|were|has|have|can|will|did|does|do) not (?!(?:only|just)\b)/,
-    '$1 ',
+function statementForm(text: string) {
+  const statement = assertion(text);
+  if (!statement) return;
+  // Resolve polarity before schema wording. The same complete measurement
+  // must match in both directions, including the verb, unit and date.
+  const reading = statement.replace(/ (?:does not|doesn['’]t) ([a-z]+) (?=\d)/i, ' $1s ');
+  if (measuredCount(reading))
+    return {
+      key: reading.toLowerCase(),
+      negative: reading !== statement,
+      descriptive: false,
+      measured: true,
+    };
+  // A negation inside a field value or prerequisite is part of the description.
+  const direct = description(statement);
+  if (direct) return { key: direct, negative: false, descriptive: true };
+  const predicate = statement.replace(
+    /^((?:(?:When|Whenever|If|Unless|Before|After) [^,]+, )?[\w -]+\b) (?:does not (record|include|list|contain|log|capture|write|generate|emit|trigger|flag)|excludes) (?!(?:only|just)\b)/,
+    (_, subject, verb) => subject + ' ' + (verb ?? 'include') + 's ',
+  );
+  const positive =
+    predicate !== statement && description(predicate)
+      ? predicate
+      : statement.replace(
+          /\b(is|are|was|were|has|have|can|will|did|does|do) not (?!(?:only|just)\b)/,
+          '$1 ',
+        );
+  const summary = positive !== statement ? description(positive) : undefined;
+  return { key: summary ?? positive, negative: positive !== statement, descriptive: !!summary };
+}
+
+type StatementForm = NonNullable<ReturnType<typeof statementForm>>;
+
+function matchesStatement(claim: StatementForm, source: StatementForm) {
+  if (claim.key === source.key) return true;
+  // Only a trailing enumeration of fields in an affirmative source may be omitted.
+  return (
+    claim.descriptive &&
+    !source.negative &&
+    /^[\w -]*\blog records (?:each|every|all) /.test(source.key) &&
+    claim.key ===
+      source.key.replace(
+        /, including (?:the fields )?[A-Za-z_]\w*(?:, [A-Za-z_]\w*)*,? and [A-Za-z_]\w*$/,
+        '',
+      )
   );
 }
 
@@ -405,32 +646,28 @@ function assertion(text: string) {
   return statement.endsWith('?') ? null : statement;
 }
 
-function opposingSources(item: BriefingJudgment) {
-  const claim = assertion(item.claim);
-  if (!claim) return [];
-  const positive = positiveForm(claim);
-  return item.evidence
-    .filter(({ excerpt }) =>
+function opposingSources(claim: StatementForm, evidence: Citation[]) {
+  return evidence.filter(
+    ({ excerpt }) =>
+      !(claim.measured && illustrativePassage(excerpt)) &&
       excerpt
         .trim()
         .split(/(?<=[.!?])\s+/)
         .some((sentence) => {
-          const text = assertion(sentence);
-          if (!text) return false;
-          return claim === positive
-            ? text !== claim && positiveForm(text) === claim
-            : text === positive;
+          const source = statementForm(sentence);
+          return source && source.negative !== claim.negative && matchesStatement(claim, source);
         }),
-    )
-    .map((source) => source.sourceId);
+  );
 }
+
+const disputeAction =
+  'Compare the finding with the original passages, dates and scope before relying on it.';
 
 function dispute(item: BriefingJudgment, reason: string) {
   if (item.confidence === 'disputed') return;
   item.confidence = 'disputed';
   item.reason = reason;
-  item.action =
-    'Compare the finding with the original passages, dates and scope before relying on it.';
+  item.action = disputeAction;
 }
 
 function flagConflicts(findings: BriefingJudgment[]) {
@@ -438,30 +675,16 @@ function flagConflicts(findings: BriefingJudgment[]) {
   const byClaim = new Map<string, BriefingJudgment[]>();
   for (const item of findings) {
     if (item.basis === 'guidance' || isGuidance(item.claim)) continue;
-    const text = assertion(item.claim);
-    if (!text) continue;
-    const key = claimKey(item.claimClass, text);
+    const form = statementForm(item.claim);
+    if (!form || form.negative) continue;
+    const key = claimKey(item.claimClass, form.key);
     byClaim.set(key, [...(byClaim.get(key) ?? []), item]);
-  }
-  for (const item of findings) {
-    if (isGuidance(item.claim)) continue;
-    const ids = [...new Set(opposingSources(item))];
-    if (ids.length) {
-      // An exact rebuttal takes precedence even in a passage that also gives advice.
-      if (item.basis !== 'reported') {
-        item.basis = 'unverified';
-        item.headline = item.claim;
-      }
-      dispute(item, 'An excerpt contradicts this finding in ' + ids.join(', ') + '.');
-    }
   }
   for (const right of findings) {
     if (right.basis === 'guidance' || isGuidance(right.claim)) continue;
-    const text = assertion(right.claim);
-    if (!text) continue;
-    const positive = positiveForm(text);
-    if (positive === text) continue;
-    for (const left of byClaim.get(claimKey(right.claimClass, positive)) ?? []) {
+    const form = statementForm(right.claim);
+    if (!form?.negative) continue;
+    for (const left of byClaim.get(claimKey(right.claimClass, form.key)) ?? []) {
       conflicts.push({ left, right });
       for (const item of [left, right]) {
         dispute(item, 'Another cited finding states the opposite under the same wording.');
