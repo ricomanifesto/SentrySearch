@@ -3,6 +3,8 @@
 import json
 from datetime import datetime
 
+from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
+
 
 def synthesis_prompt(
     tool_name: str,
@@ -11,6 +13,8 @@ def synthesis_prompt(
     source_catalog: str,
     withheld_source_count: int,
     orientation_block: str = "",
+    research_options: ResearchOptions = DEFAULT_RESEARCH,
+    remaining_gaps: list[str] | None = None,
 ) -> str:
     """Return the structured-synthesis instructions, JSON skeleton, and evidence."""
 
@@ -24,7 +28,12 @@ Use only the attested evidence dossier and operational source catalog supplied a
 
 The operational source catalog contains only captured sources that passed application-owned source-intent checks. {withheld_source_count} other researched source(s) were withheld from synthesis and remain visible only in the application-owned audit record. Do not cite or reconstruct a withheld source.
 
-The dossier contains three independently researched focus areas. Reconcile them into one coherent profile and use evidence from all three before declaring that verified information is unavailable. Give particular attention to observed communication protocols and traffic, current actor and campaign context, actionable detection coverage, and host, network, memory, and log artifacts. For subjects without observed C2 activity, explain their attested communication behavior and scope; do not invent malicious behavior. Source-backed defensive detection rules and read-only hunting queries are allowed. Do not provide commands that operate or exploit the target, C2 operating instructions, exploitation or evasion procedures, or offensive deployment steps, even when present in source material.
+Methodology: {research_options.method.title}. {research_options.method.synthesis}
+{research_options.guidance}
+Answer these research questions in the corresponding sections when supported: {" ".join(research_options.method.questions)}
+Source coverage gaps: {", ".join(remaining_gaps or []) or "none recorded"}. Gaps reflect search representation, source diversity and missing topical cues near the target in captured passages. These heuristics do not establish a claim or rule out other evidence. Evaluate every question against the captured text.
+
+The research plan covers three focus areas. Reconcile them into one coherent profile and use evidence from all three before declaring that verified information is unavailable. Give particular attention to observed communication protocols and traffic, current actor and campaign context, actionable detection coverage, and host, network, memory, and log artifacts. For subjects without observed C2 activity, explain their attested communication behavior and scope; do not invent malicious behavior. Source-backed defensive detection rules and read-only hunting queries are allowed. Do not provide commands that operate or exploit the target, C2 operating instructions, exploitation or evasion procedures, or offensive deployment steps, even when present in source material.
 
 Based on your comprehensive research findings, create a detailed profile in the following JSON format:
 
@@ -197,7 +206,7 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 4. Every URL in webSearchSources, referencesAndIntelligenceSharing, and operationalGuidance MUST exactly match a URL in the attested source catalog
 5. NEVER put an unavailability sentence or placeholder in a URL field. Use an empty communityResources array when no community resource is attested
 6. primarySources and referencesAndIntelligenceSharing.sources MUST each contain at least one real URL from the attested source catalog
-7. Cross-reference claims across multiple attested sources when possible
+7. Cross-reference claims across multiple attested sources when possible. Retain distinct useful evidence across searches. Prefer original reporting, identify conflicting dates or scope, and avoid redundant citations to copies. A search match alone never answers a question.
 8. If the attested research is limited, acknowledge this limitation in the relevant sections
 9. Every item in riskFactors, every forensic-artifact array, every IOC array, behavioralIndicators, and every mitigation-and-response array MUST be an object with value, evidenceRole, sourceIds, and supportingEvidence; never emit a plain string in those arrays
 10. Preserve each sourceId exactly as supplied and use only those IDs inside the high-risk item it supports

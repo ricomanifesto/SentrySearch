@@ -63,6 +63,8 @@ def compute_create_request_fingerprint(
     tool_name: str,
     analysis_type: str,
     seed_context: list[dict[str, Any]] | None,
+    methodology: str = "threat_profile",
+    depth: str = "standard",
 ) -> str:
     """Compute a deterministic SHA-256 digest of the canonical create-report payload."""
 
@@ -71,6 +73,11 @@ def compute_create_request_fingerprint(
         "analysis_type": analysis_type.strip(),
         "seed_context": seed_context or [],
     }
+    # Keep existing keys replayable for default submissions.
+    if methodology != "threat_profile":
+        canonical_payload["methodology"] = methodology
+    if depth != "standard":
+        canonical_payload["depth"] = depth
     serialized = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

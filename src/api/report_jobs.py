@@ -11,6 +11,7 @@ from src.core.evidence_grounding import (
     rewrite_introduces_unattested_claims,
 )
 from src.core.markdown_generator import generate_markdown
+from src.core.research_plan import ResearchOptions
 from src.core.report_content_policy import load_checked_report
 from src.core.report_evaluator import SavedReportEvaluation
 from src.core.workspace_context import (
@@ -57,30 +58,37 @@ def load_prior_workspace_context(
     return build_prior_workspace_context(tool_name, rows, expected_user_id=user_id)
 
 
-def load_pending_seed_bundle(
-    report_service: ReportStorageService, report_id: str, user_id: str
-) -> SiblingSeedBundle | None:
-    """Read and re-validate any orientation-only sibling seeds persisted on a pending report."""
-
+def load_pending_context(
+    report_service: ReportStorageService,
+    report_id: str,
+    user_id: str,
+    *,
+    runtime: bool,
+    legacy_options: ResearchOptions,
+) -> tuple[SiblingSeedBundle | None, ResearchOptions]:
+    """Runtime workers require the owner-scoped request. Legacy jobs already have it."""
     try:
-        pending_report = report_service.get_report(
-            report_id,
-            include_content=False,
-            owner_user_id=user_id,
-        )
+        pending = report_service.get_report(report_id, include_content=False, owner_user_id=user_id)
     except Exception as exc:
+        if runtime:
+            raise
         logger.warning("Failed to load pending sibling seed context for %s: %s", report_id, exc)
-        return None
-    if not isinstance(pending_report, dict):
-        return None
-    threat_data = pending_report.get("threat_data")
-    if not isinstance(threat_data, dict):
-        return None
-    raw_seeds = threat_data.get("_seed_context")
+        return None, legacy_options
+    if runtime and (not isinstance(pending, dict) or pending.get("user_id") != user_id):
+        raise ValueError("Pending report unavailable for generation")
+    data = pending.get("threat_data") if isinstance(pending, dict) else None
+    if not isinstance(data, dict):
+        return None, legacy_options
+    options = (
+        ResearchOptions.model_validate(data.get("_research_options", {}))
+        if runtime
+        else legacy_options
+    )
+    raw_seeds = data.get("_seed_context")
     if not isinstance(raw_seeds, list) or not raw_seeds:
-        return None
+        return None, options
     bundle = validate_sibling_seed_context(raw_seeds)
-    return bundle if bundle.admitted else None
+    return (bundle if bundle.admitted else None), options
 
 
 def run_report_evaluation(

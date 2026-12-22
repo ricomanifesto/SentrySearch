@@ -43,6 +43,8 @@ import {
   reconcileReportDetailMetadata,
 } from '@/lib/report-cache';
 import { AuthGuard } from '@/components/auth-guard';
+import { BriefingExports } from '@/components/report/briefing-exports';
+import { ExecutiveBriefing } from '@/components/report/executive-briefing';
 import { ReportNarrative } from '@/components/report/report-narrative';
 import { SourceEvidence } from '@/components/report/source-evidence';
 import { GenerationProgress } from '@/components/report/generation-progress';
@@ -991,7 +993,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             </p>
           </div>
           <div className="shrink-0">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={handleDownload}
@@ -1019,6 +1021,73 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             ) : null}
           </div>
         </div>
+
+        <ReviewStatusBanner
+          status={report.review_status}
+          analystDisposition={report.analyst_disposition}
+          acceptanceEligible={report.eligible_for_acceptance}
+          retryPending={evaluationMutation.isPending}
+          retryDisabled={isFixtureRecord}
+          retryError={evaluationMutation.isError}
+          onRetry={() => evaluationMutation.mutate()}
+          attention={attentionSummary}
+        />
+
+        <nav aria-label="Report sections" className="mt-6 flex flex-wrap gap-3 text-sm">
+          <a href="#briefing" className="font-medium text-blue-700 hover:underline">Briefing</a>
+          <a href="#review-controls" className="font-medium text-blue-700 hover:underline">Review and export</a>
+          <a href="#source-evidence" className="font-medium text-blue-700 hover:underline">Review sources</a>
+          <a href="#intelligence-narrative" className="font-medium text-blue-700 hover:underline">Read narrative</a>
+          {contentParts.appendices ? (
+            <a
+              href="#evaluation-appendix"
+              onClick={() => setOpenedAppendixReportId(reportId)}
+              className="font-medium text-blue-700 hover:underline"
+            >
+              Inspect evaluation
+            </a>
+          ) : null}
+        </nav>
+
+        <ExecutiveBriefing report={report} />
+
+        <h2 id="review-controls" className="mt-8 scroll-mt-6 font-display text-2xl font-medium text-zinc-950">Review and export</h2>
+        <dl
+          data-contract="Report.RecordSummarySignals.v1"
+          className="mt-8 grid gap-6 border-y border-zinc-200 py-6 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          {recordSummarySignals.map((signal) => (
+            <div key={signal.label} className="min-w-0">
+              <dt className="text-sm text-zinc-500">{signal.label}</dt>
+              <dd className="mt-1 truncate text-base font-semibold text-zinc-950">{signal.value}</dd>
+              <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <RouteProvenance
+          generationRoute={report.generation_route}
+          researchRoute={report.research_route}
+          synthesisRoute={report.synthesis_route}
+          evaluationRoute={report.evaluation_route}
+        />
+
+        <AnalystDispositionPanel
+          key={`${report.evaluation_attempts}-${report.current_disposition?.id ?? 'unreviewed'}`}
+          report={report}
+          disabled={isFixtureRecord}
+          pending={dispositionMutation.isPending}
+          failed={dispositionMutation.isError}
+          reevaluationPending={evaluationMutation.isPending}
+          onRecord={(disposition, note) => dispositionMutation.mutate({ disposition, note })}
+          onReevaluate={() => evaluationMutation.mutate()}
+        />
+
+        {!isFixtureRecord && report.eligible_for_handoff && (
+          <div className="mt-6">
+            <BriefingExports key={report.id} report={report} />
+          </div>
+        )}
 
         {report.status === 'completed' && report.web_sources.length > 0 ? (
           <section
@@ -1061,48 +1130,6 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           </section>
         ) : null}
 
-        <ReviewStatusBanner
-          status={report.review_status}
-          analystDisposition={report.analyst_disposition}
-          acceptanceEligible={report.eligible_for_acceptance}
-          retryPending={evaluationMutation.isPending}
-          retryDisabled={isFixtureRecord}
-          retryError={evaluationMutation.isError}
-          onRetry={() => evaluationMutation.mutate()}
-          attention={attentionSummary}
-        />
-
-        <dl
-          data-contract="Report.RecordSummarySignals.v1"
-          className="mt-8 grid gap-6 border-y border-zinc-200 py-6 sm:grid-cols-2 xl:grid-cols-4"
-        >
-          {recordSummarySignals.map((signal) => (
-            <div key={signal.label} className="min-w-0">
-              <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className="mt-1 truncate text-base font-semibold text-zinc-950">{signal.value}</dd>
-              <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
-            </div>
-          ))}
-        </dl>
-
-        <RouteProvenance
-          generationRoute={report.generation_route}
-          researchRoute={report.research_route}
-          synthesisRoute={report.synthesis_route}
-          evaluationRoute={report.evaluation_route}
-        />
-
-        <AnalystDispositionPanel
-          key={`${report.evaluation_attempts}-${report.current_disposition?.id ?? 'unreviewed'}`}
-          report={report}
-          disabled={isFixtureRecord}
-          pending={dispositionMutation.isPending}
-          failed={dispositionMutation.isError}
-          reevaluationPending={evaluationMutation.isPending}
-          onRecord={(disposition, note) => dispositionMutation.mutate({ disposition, note })}
-          onReevaluate={() => evaluationMutation.mutate()}
-        />
-
         {report.search_tags && report.search_tags.length > 0 && (
           <div className="mt-6 flex flex-wrap gap-2">
             {report.search_tags.map((tag, index) => (
@@ -1110,20 +1137,6 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
             ))}
           </div>
         )}
-
-        <nav aria-label="Report sections" className="mt-6 flex flex-wrap gap-3 text-sm">
-          <a href="#source-evidence" className="font-medium text-blue-700 hover:underline">Review sources</a>
-          <a href="#intelligence-narrative" className="font-medium text-blue-700 hover:underline">Read narrative</a>
-          {contentParts.appendices ? (
-            <a
-              href="#evaluation-appendix"
-              onClick={() => setOpenedAppendixReportId(reportId)}
-              className="font-medium text-blue-700 hover:underline"
-            >
-              Inspect evaluation
-            </a>
-          ) : null}
-        </nav>
 
         {sectionLinks.length > 0 ? (
           <details className="mt-8 border-y border-zinc-200 py-4">
@@ -1142,7 +1155,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <section id="intelligence-narrative" className="order-last min-w-0 scroll-mt-6 border-t border-zinc-200 pt-6 lg:order-first">
-            <p className="text-base font-semibold text-zinc-950">Intelligence narrative</p>
+            <h2 className="text-base font-semibold text-zinc-950">Intelligence narrative</h2>
             {report.markdown_content ? (
               <ReportNarrative
                 markdown={contentParts.narrative}
@@ -1156,6 +1169,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
                 </p>
               </div>
             )}
+            <a className="mt-4 inline-block text-sm font-medium text-blue-700 hover:underline" href="#briefing">Back to briefing</a>
           </section>
 
           <aside id="source-evidence" className="order-first min-w-0 scroll-mt-6 space-y-4 lg:order-last">
@@ -1186,6 +1200,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
                 ))}
               </div>
             </section>
+            <a className="mt-4 inline-block text-sm font-medium text-blue-700 hover:underline" href="#briefing">Back to briefing</a>
           </aside>
         </div>
 

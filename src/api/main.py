@@ -46,9 +46,9 @@ from src.core.source_ledger import (
     SourceLedgerError,
     canonicalize_profile_sources,
 )
+from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
 from src.core.workspace_context import (
     PriorWorkspaceContext,
-    SiblingSeedBundle,
     serialize_sibling_seed_bundle,
     validate_sibling_seed_context,
 )
@@ -1075,16 +1075,13 @@ def load_prior_workspace_context(tool_name: str, user_id: str) -> PriorWorkspace
     return report_jobs.load_prior_workspace_context(report_service, tool_name, user_id)
 
 
-def load_pending_seed_bundle(report_id: str, user_id: str) -> SiblingSeedBundle | None:
-    """Read and re-validate any orientation-only sibling seeds persisted on a pending report."""
-    return report_jobs.load_pending_seed_bundle(report_service, report_id, user_id)
-
-
 def generate_report_artifact(
     report_id: str,
     tool_name: str,
     user_id: str,
     generation_lease: GenerationLease | None = None,
+    *,
+    research_options: ResearchOptions = DEFAULT_RESEARCH,
 ) -> None:
     """Generate and persist the product artifact, raising a sanitized failure."""
     assert_no_virtual_event_promotions(tool_name)
@@ -1095,7 +1092,13 @@ def generate_report_artifact(
     progress_recorder = MonotonicStageProgressRecorder(report_id, generation_lease=generation_lease)
     try:
         prior_context = load_prior_workspace_context(tool_name, user_id)
-        seed_bundle = load_pending_seed_bundle(report_id, user_id)
+        seed_bundle, options = report_jobs.load_pending_context(
+            report_service,
+            report_id,
+            user_id,
+            runtime=generation_lease is not None,
+            legacy_options=research_options,
+        )
 
         generator = ThreatProfileGenerator()
         # The evidence-backed report is the core artifact. Persist it before the
@@ -1107,6 +1110,8 @@ def generate_report_artifact(
             "tool_name": tool_name,
             "progress_callback": progress_recorder,
         }
+        if options != DEFAULT_RESEARCH:
+            gen_kwargs["research_options"] = options
         if prior_context.reports:
             gen_kwargs["prior_workspace_context"] = prior_context
         if seed_bundle is not None and seed_bundle.admitted:
@@ -1201,11 +1206,12 @@ def run_report_generation(
     report_id: str,
     tool_name: str,
     user_id: str,
+    research_options: ResearchOptions = DEFAULT_RESEARCH,
 ) -> None:
     """Preserve the in-process background behavior during the runtime transition."""
 
     try:
-        generate_report_artifact(report_id, tool_name, user_id)
+        generate_report_artifact(report_id, tool_name, user_id, research_options=research_options)
         run_report_evaluation(report_id, user_id)
     except ContentPolicyExclusion:
         logger.info("Report %s is unavailable for generation under content policy", report_id)
@@ -1296,6 +1302,9 @@ async def _admit_report_creation(
         canonical_seed_payload = serialize_sibling_seed_bundle(seed_bundle)
         seed_threat_data = {"_seed_context": canonical_seed_payload}
 
+    options = ResearchOptions(methodology=report_request.methodology, depth=report_request.depth)
+    if options != DEFAULT_RESEARCH:
+        seed_threat_data = {**(seed_threat_data or {}), "_research_options": options.model_dump()}
     mode = require_execution_admission()
     try:
         report_id = str(uuid.uuid4())
@@ -1314,6 +1323,8 @@ async def _admit_report_creation(
             pending_kwargs["request_fingerprint"] = compute_create_request_fingerprint(
                 tool_name=report_request.tool_name,
                 analysis_type=report_request.analysis_type,
+                methodology=options.methodology,
+                depth=options.depth,
                 seed_context=canonical_seed_payload,
             )
             reservation: PendingReportReservation = await run_in_threadpool(
@@ -1349,6 +1360,7 @@ async def _admit_report_creation(
             report_id,
             report_request.tool_name,
             user.id,
+            **({"research_options": options} if options != DEFAULT_RESEARCH else {}),
         )
 
     if isinstance(response, Response):

@@ -7,6 +7,7 @@ import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from src.core.research_plan import Depth, Methodology
 from src.domain.evidence import (
     EvidenceAdmissibility as EvidenceAdmissibility,
     EvidenceIndicatorObservation as EvidenceIndicatorObservation,
@@ -95,8 +96,10 @@ class ReportCreate(BaseModel):
         description="Target for threat intelligence analysis",
     )
     analysis_type: Literal["comprehensive", "quick", "custom"] = Field(
-        default="comprehensive", description="Analysis depth"
+        default="comprehensive", description="Legacy analysis label"
     )
+    methodology: Methodology = "threat_profile"
+    depth: Depth = "standard"
     seed_context: list[SiblingSeedItemRequest] | None = Field(
         default=None,
         max_length=25,

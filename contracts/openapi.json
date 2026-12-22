@@ -591,13 +591,35 @@
         "properties": {
           "analysis_type": {
             "default": "comprehensive",
-            "description": "Analysis depth",
+            "description": "Legacy analysis label",
             "enum": [
               "comprehensive",
               "quick",
               "custom"
             ],
             "title": "Analysis Type",
+            "type": "string"
+          },
+          "depth": {
+            "default": "standard",
+            "enum": [
+              "brief",
+              "standard",
+              "deep"
+            ],
+            "title": "Depth",
+            "type": "string"
+          },
+          "methodology": {
+            "default": "threat_profile",
+            "enum": [
+              "threat_profile",
+              "dfir",
+              "detection_coverage",
+              "actor_dossier",
+              "technology_risk"
+            ],
+            "title": "Methodology",
             "type": "string"
           },
           "seed_context": {

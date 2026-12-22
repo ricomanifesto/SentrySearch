@@ -12,6 +12,8 @@ import {
   getEvaluationGatePresentation,
 } from '@/lib/report-query';
 import { formatDate, downloadAsFile } from '@/lib/utils';
+import { useAuth } from '@/contexts/auth-context';
+import { BriefingExports } from '@/components/report/briefing-exports';
 import { AuthGuard } from '@/components/auth-guard';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
@@ -115,6 +117,11 @@ const selectClass =
   'mt-1.5 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
 
 export default function ExportPage() {
+  const { user } = useAuth();
+  return <AuthGuard><ExportWorkspace key={user?.id} /></AuthGuard>;
+}
+
+function ExportWorkspace() {
   const [config, setConfig] = useState<ExportConfig>({
     format: 'json',
     include_content: true,
@@ -356,7 +363,6 @@ export default function ExportPage() {
   ], [config.format, config.max_reports, exportScope, formatPreview, selectedFormat]);
 
   return (
-    <AuthGuard>
       <main data-surface="export-handoff" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
           <div className="max-w-2xl">
@@ -565,11 +571,16 @@ export default function ExportPage() {
                 <ArrowDownTrayIcon className="h-5 w-5" aria-hidden="true" />
                 {exportScope.actionLabel}
               </button>
+              <BriefingExports
+                report={exportScope.canPrepare && !isFetching && selectedReports.length === 1 &&
+                  config.include_content && config.include_metadata && config.include_sources
+                  ? reportsData?.reports.find((report) => report.id === selectedReports[0])
+                  : undefined}
+              />
             </div>
           </div>
         </div>
       </main>
-    </AuthGuard>
   );
 }
 

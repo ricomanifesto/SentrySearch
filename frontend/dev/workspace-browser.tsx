@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import { PathParamsContext, PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import { api } from '../src/lib/api';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import SampleReport from '../src/app/sample/page';
 import LocalSandboxPage from '../src/app/sandbox/page';
 import GeneratePage from '../src/app/generate/page';
+import ReportDetailPage from '../src/app/reports/[id]/page';
+import { briefingFixture } from './briefing-fixture';
 import ReportsPage from '../src/app/reports/page';
 import ExportPage from '../src/app/export/page';
 import { ReportNarrative } from '../src/components/report/report-narrative';
@@ -23,6 +25,26 @@ api.createReport = async () => {
   window.reportAttempts++;
   throw new Error('Unexpected report submission');
 };
+
+api.getReport = async (id) => {
+  const report = briefingFixture();
+  if (id === 'approved') {
+    report.id = id;
+    report.review_status = 'reviewable';
+    report.analyst_disposition = 'accepted';
+    report.eligible_for_acceptance = true;
+    report.eligible_for_handoff = true;
+  }
+  report.threat_data = { researchPlan: {
+    methodology: 'dfir', depth: 'standard', questions: ['What evidence survives an export?'],
+    coveredFocuses: ['Technical behavior'], remainingGaps: ['Activity and context'],
+    attempts: 5, followUpAttempts: 2,
+  } };
+  return id === 'legacy' ? { ...SAMPLE_REPORT, eligible_for_handoff: false } : report;
+};
+
+// A fresh export read finds an older selection no longer eligible.
+api.getReportsBatch = async () => [{ ...briefingFixture(), id: 'approved' }];
 
 api.getSearchFilters = async () => ({
   threat_types: [], categories: [], tags: [], quality_range: { min: 0, max: 5 }, date_range_options: [],
@@ -57,6 +79,11 @@ function Workspace() {
         <SearchParamsContext.Provider value={params}>
           <AuthContext.Provider value={auth}>
             <QueryClientProvider client={client}>
+              {location.pathname.startsWith('/reports/') && (
+                <PathParamsContext.Provider value={{ id: location.pathname.split('/')[2] }}>
+                  <ReportDetailPage />
+                </PathParamsContext.Provider>
+              )}
               {location.pathname === '/reports' && <ReportsPage />}
               {location.pathname === '/export' && <ExportPage />}
               {location.pathname === '/sample' && <SampleReport />}

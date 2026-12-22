@@ -10,6 +10,10 @@ const source = await readFile(pagePath, 'utf8');
 
 const expectations = [
   {
+    name: 'labels methodology and research depth, with a pre-submit capture and cost estimate',
+    pattern: /htmlFor="methodology"[\s\S]*htmlFor="depth"[\s\S]*capture attempts[\s\S]*cost/,
+  },
+  {
     name: 'keeps the report generation route state owner client-side',
     pattern: /'use client';/,
   },

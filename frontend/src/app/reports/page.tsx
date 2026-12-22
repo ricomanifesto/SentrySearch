@@ -30,6 +30,8 @@ import {
   type ReportQueryState,
 } from '@/lib/report-query';
 import { formatDate, formatProcessingTime, formatRelativeTime } from '@/lib/utils';
+import { AuthContext } from '@/contexts/auth-context';
+import { ReportComparison } from '@/components/report/report-comparison';
 import { AuthGuard } from '@/components/auth-guard';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
@@ -83,7 +85,9 @@ export default function ReportsPage() {
   return (
     <AuthGuard>
       <Suspense fallback={<ReportsLoadingState />}>
-        <ReportsWorkspace />
+        <AuthContext.Consumer>
+          {(auth) => <ReportsWorkspace key={auth?.user?.id} />}
+        </AuthContext.Consumer>
       </Suspense>
     </AuthGuard>
   );
@@ -205,6 +209,7 @@ function ReportsWorkspace() {
 
   const {
     data: reportsData,
+    dataUpdatedAt,
     isLoading,
     isFetching,
     isPlaceholderData,
@@ -451,6 +456,9 @@ function ReportsWorkspace() {
             )}
           </section>
 
+          {!isPlaceholderData && !error && !isFetching && reportsData && (
+            <ReportComparison key={JSON.stringify([searchParams.toString(), dataUpdatedAt])} reports={completedRecords} />
+          )}
           {reportsData && (
             <p className="mt-3 text-sm text-zinc-500">
               {totalReports === 0

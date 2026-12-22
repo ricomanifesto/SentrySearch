@@ -185,3 +185,60 @@ test('sandbox offers only the visible public target, including for blocked profi
   assert.equal(await page.locator('a[href="/generate"]').count(), 1);
   await page.close();
 });
+
+test('saved briefing ties judgments, evidence coverage and capture dates to keyboard-accessible sources', async () => {
+  const page = await open('/reports/archive');
+  await page.getByRole('heading', { name: 'Archive audit' }).waitFor();
+  const briefing = page.getByRole('region', { name: 'Executive briefing' });
+  assert.equal(await briefing.count(), 1);
+  assert.match(await briefing.innerText(), /Forensic investigation/);
+  assert.match(await briefing.innerText(), /Activity and context/);
+  const timeline = briefing.getByRole('figure', { name: 'Snapshot timeline' });
+  const matrix = briefing.getByRole('table', { name: 'Evidence coverage' });
+  assert.match(await timeline.innerText(), /2026-07-02[\s\S]*2026-07-16[\s\S]*Undated/);
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate((dark) => document.documentElement.classList.toggle('dark', dark), width === 320);
+    assert.ok(await briefing.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await matrix.isVisible());
+    assert.ok(await timeline.isVisible());
+    const out = process.env.BRIEFING_PREVIEW_DIR;
+    if (out) await briefing.screenshot({ path: out + '/briefing-' + width + '.png' });
+  }
+  for (const section of [matrix, timeline, briefing]) {
+    await section.locator('a[href="#source-S1"]').first().press('Enter');
+    await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+    await page.locator('#source-evidence').getByRole('link', { name: 'Back to briefing' }).press('Enter');
+    await page.waitForFunction(() => document.activeElement?.id === 'briefing');
+  }
+  await briefing.locator('summary').filter({hasText:'View excerpts'}).first().press('Enter');
+  assert.ok(await briefing.locator('blockquote').first().isVisible());
+  assert.equal(await page.evaluate(() => window.reportAttempts), 0);
+  await page.close();
+});
+
+test('legacy saved briefing explains missing evidence, retains narrative and blocks handoff', async () => {
+  const page = await open('/reports/legacy');
+  await page.getByRole('heading', {level:1}).waitFor();
+  const briefing = page.locator('#briefing');
+  assert.equal(await briefing.count(),1);
+  assert.match(await briefing.innerText(), /captured claim evidence/);
+  assert.equal(await briefing.locator('table, figure, blockquote').count(),0);
+  assert.ok(await page.getByRole('button', {name:'Download markdown'}).isDisabled());
+  assert.ok(await page.locator('#intelligence-narrative').isVisible());
+  await page.close();
+});
+
+test('accepted saved briefing checks fresh eligibility before creating slides', async () => {
+  const page = await open('/reports/approved');
+  await page.getByRole('heading', { name: 'Archive audit' }).waitFor();
+  const slides = page.getByRole('button', {name:'Download slides'});
+  assert.equal(await slides.count(), 1);
+  assert.ok(await page.getByRole('button', {name:'Print executive PDF'}).isEnabled());
+  const downloads: string[] = [];
+  page.on('download', item => downloads.push(item.suggestedFilename()));
+  await slides.click();
+  await page.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();
+  assert.deepEqual(downloads, []);
+  await page.close();
+});

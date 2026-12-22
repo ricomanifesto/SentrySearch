@@ -70,7 +70,9 @@ from src.core.source_ledger import (
     cite_sources,
     derive_embedded_attribution,
 )
-from src.core.source_urls import attestation_match_key
+from src.core.research_capture import capture_evidence
+from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
+from src.core.source_urls import attestation_match_key, canonical_source_url
 from src.core.source_snapshot import capture_source_snapshots
 from src.core.recommendation_integrity import validate_quality_recommendations
 from src.core.workspace_context import (
@@ -789,6 +791,7 @@ class ThreatProfileGenerator(RetryingModelRequests):
         tool_name: str,
         *,
         orientation_block: str = "",
+        research_options: ResearchOptions = DEFAULT_RESEARCH,
     ) -> SimpleNamespace:
         """Collect independent evidence areas concurrently through OpenRouter web search."""
 
@@ -803,11 +806,16 @@ Today's date is {today}.
 
 You MUST use web search to investigate this focus area comprehensively. Use several specific queries, prefer authoritative and current sources, retain useful historical technical sources, and cross-check important claims. Do not invent facts or URLs.
 
+{research_options.method.title}. {question}
+{research_options.guidance}
+
 FOCUS AREA:
 {focus.format(tool_name="<tool_name>")}
 
 Return a compact but technically dense evidence dossier. Include concrete findings, uncertainty, publication dates when known, and inline citations. Do not produce the final JSON profile.{orientation_suffix}"""
-            for focus in RESEARCH_FOCUSES
+            for question, focus in zip(
+                research_options.method.questions, RESEARCH_FOCUSES, strict=True
+            )
         ]
 
         responses: dict[int, SimpleNamespace] = {}
@@ -855,9 +863,14 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 SimpleNamespace(type="text", text=f"RESEARCH FOCUS {index}\n{response_text}")
             )
             for source in response_sources:
-                url = str(source.get("url") or "").strip()
-                if url and not contains_virtual_event_promotion(sources_by_url.get(url)):
-                    sources_by_url[url] = source
+                url = (
+                    canonical_source_url(source.get("url")) or str(source.get("url") or "").strip()
+                )
+                previous = sources_by_url.get(url, {})
+                if url:
+                    indexes = sorted({*previous.get("focusIndexes", []), index - 1})
+                    record = previous if contains_virtual_event_promotion(previous) else source
+                    sources_by_url[url] = {**record, "focusIndexes": indexes}
             tool_events.extend(list(getattr(response, "tool_events", None) or []))
             for field in usage_fields:
                 usage_totals[field] += int(getattr(response.usage, field, 0) or 0)
@@ -1132,6 +1145,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         *,
         prior_workspace_context: PriorWorkspaceContext | None = None,
         sibling_seed_bundle: SiblingSeedBundle | None = None,
+        research_options: ResearchOptions = DEFAULT_RESEARCH,
     ):
         """
         Generate comprehensive threat intelligence profile using the configured model.
@@ -1204,11 +1218,12 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             run.start_stage("web_search")
             run.api_started_clock = time.time()
-            research_response = (
-                self._research_evidence(tool_name, orientation_block=orientation_block)
-                if orientation_block
-                else self._research_evidence(tool_name)
-            )
+            research_kwargs: dict[str, Any] = {}
+            if orientation_block:
+                research_kwargs["orientation_block"] = orientation_block
+            if research_options != DEFAULT_RESEARCH:
+                research_kwargs["research_options"] = research_options
+            research_response = self._research_evidence(tool_name, **research_kwargs)
             research_text = "\n".join(
                 str(getattr(block, "text", "")).strip()
                 for block in getattr(research_response, "content", [])
@@ -1237,18 +1252,15 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                         for source in research_sources
                     ]
                 )
-                captured = capture_source_snapshots(
-                    [
-                        source
-                        for source in research_sources
-                        if not contains_virtual_event_promotion(source)
-                    ]
+                research_sources, coverage = capture_evidence(
+                    research_sources,
+                    tool_name,
+                    limit=research_options.capture_limit,
+                    method=research_options.method,
+                    corroborate=research_options.depth == "deep",
+                    capture=capture_source_snapshots,
+                    classify=classify_research_sources,
                 )
-                captured_by_id = {source["sourceId"]: source for source in captured}
-                research_sources = [
-                    captured_by_id.get(source["sourceId"], source) for source in research_sources
-                ]
-                research_sources = classify_research_sources(research_sources)
             except SourceLedgerError as error:
                 raise EvidenceAttestationError("Research source catalog was invalid") from error
 
@@ -1309,21 +1321,14 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 research_text = filtered_research or captured_operational_text
             source_catalog = json.dumps(synthesis_sources, indent=2, sort_keys=True)
 
-            prompt = (
-                synthesis_prompt(
-                    tool_name,
-                    research_text=research_text,
-                    source_catalog=source_catalog,
-                    withheld_source_count=withheld_source_count,
-                    orientation_block=orientation_block,
-                )
-                if orientation_block
-                else synthesis_prompt(
-                    tool_name,
-                    research_text=research_text,
-                    source_catalog=source_catalog,
-                    withheld_source_count=withheld_source_count,
-                )
+            prompt = synthesis_prompt(
+                tool_name,
+                research_text=research_text,
+                source_catalog=source_catalog,
+                withheld_source_count=withheld_source_count,
+                orientation_block=orientation_block,
+                research_options=research_options,
+                remaining_gaps=coverage["remainingGaps"],
             )
 
             run.prompt_size_chars = len(prompt)
@@ -1457,6 +1462,12 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             if trace_metadata is not None:
                 json_data["_trace_metadata"] = trace_metadata
 
+            json_data["researchPlan"] = {
+                **research_options.model_dump(),
+                "questions": list(research_options.method.questions),
+                **coverage,
+                "citedSources": len(json_data["webSearchSources"]["primarySources"]),
+            }
             json_data["_research_route"] = self._route_provenance(
                 ModelRoutePurpose.RESEARCH,
                 research_request_options(),

@@ -327,7 +327,12 @@ export interface SiblingSeedItem {
   exploitation_signal?: SiblingSeedExploitationSignal;
 }
 
+export type ResearchMethodology = 'threat_profile' | 'dfir' | 'detection_coverage' | 'actor_dossier' | 'technology_risk';
+export type ResearchDepth = 'brief' | 'standard' | 'deep';
+
 export interface ReportCreateRequest {
+  methodology?: ResearchMethodology;
+  depth?: ResearchDepth;
   tool_name: string;
   analysis_type?: 'comprehensive' | 'quick' | 'custom';
   seed_context?: SiblingSeedItem[];

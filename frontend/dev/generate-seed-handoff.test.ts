@@ -210,3 +210,17 @@ test('parseSeedQueryParams ignores invalid signal tier and out-of-range telemetr
   );
   assert.equal(getExploitationSignalPresentation(null), null);
 });
+
+test('research choices survive edits and errors and lock while submitting', () => {
+  let state = createGenerateSubmissionState('Atlas');
+  state = generateSubmissionReducer(state, { type: 'SET_METHODOLOGY', methodology: 'dfir' });
+  state = generateSubmissionReducer(state, { type: 'SET_DEPTH', depth: 'deep' });
+  state = generateSubmissionReducer(state, { type: 'EDIT_TARGET', target: 'Atlas 2' });
+  const chosen = { tool_name: 'Atlas 2', analysis_type: 'comprehensive', methodology: 'dfir', depth: 'deep' };
+  assert.deepEqual(buildGenerateCreateRequest(state), chosen);
+  state = generateSubmissionReducer(state, { type: 'SUBMIT_START' });
+  assert.equal(generateSubmissionReducer(state, { type: 'SET_DEPTH', depth: 'brief' }), state);
+  assert.equal(generateSubmissionReducer(state, { type: 'SET_METHODOLOGY', methodology: 'actor_dossier' }), state);
+  state = generateSubmissionReducer(state, { type: 'SUBMIT_FAILED', error: new Error('Timeout') });
+  assert.deepEqual(buildGenerateCreateRequest(state), chosen);
+});

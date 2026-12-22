@@ -253,6 +253,19 @@ def test_wrapped_service_routes_keyed_to_reserve_and_unkeyed_to_create_without_t
             assert conflict.status_code == 409
             assert len(scheduled_jobs) == 1
 
+            for choice, status in [
+                ({"methodology": "threat_profile", "depth": "standard"}, 200),
+                ({"methodology": "dfir"}, 409),
+                ({"depth": "deep"}, 409),
+                ({"depth": "max"}, 422),
+                ({"methodology": "custom"}, 422),
+            ]:
+                changed = await client.post(
+                    f"/api/reports/idempotency/{key}", json={"tool_name": "Fictional ERP", **choice}
+                )
+                assert changed.status_code == status
+            assert len(scheduled_jobs) == 1
+
             # Invalid key on dedicated keyed POST route returns 422
             bad = await client.post(
                 "/api/reports/idempotency/short",

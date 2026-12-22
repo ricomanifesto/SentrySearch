@@ -447,3 +447,24 @@ test('submitGenerateReport fails safely without posting when no account is bound
   assert.equal(postCount, 0);
   assert.equal(lookupCount, 0);
 });
+
+test('uncertain submissions recover only when research method and depth both match', async () => {
+  const storage = makeMemoryStorage();
+  const hashes: string[] = [];
+  const apiClient: GenerateSubmissionGateway = {
+    createReport: async () => { throw new AxiosError('timeout', 'ECONNABORTED', { headers: new AxiosHeaders() }, {}); },
+    lookupReportSubmission: async () => ({ supported: true, found: false, report_id: null, status: null }),
+  };
+  for (const choice of [{}, {methodology: 'dfir'}, {methodology: 'dfir', depth: 'deep'}] as const) {
+    await assert.rejects(submitGenerateReport({
+      userId: 'user-a',
+      request: { tool_name: 'Atlas', analysis_type: 'comprehensive', ...choice },
+      apiClient,
+      storage,
+      generateKey: () => 'key-research-options-0000000' + hashes.length,
+    }), UncertainSubmissionError);
+    hashes.push(readPendingGenerateSubmission('user-a', storage)!.payloadHash);
+  }
+  clearPendingGenerateSubmission(storage);
+  assert.equal(new Set(hashes).size, 3);
+});

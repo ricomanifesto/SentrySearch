@@ -453,6 +453,12 @@ def test_prior_workspace_recall_filters_owner_and_eligibility_and_records_run_me
     assert "https://prior-only.vendor-security.com/advisory/beacon-2026" not in persisted_urls
     assert "comprehensiveWebSearchSources" not in finalized_data["threat_data"]
 
+    plan = public_report_content(finalized_data)["threat_data"]["researchPlan"]
+    assert plan["citedSources"] == plan["operationalSources"] == 1
+    assert plan["remainingGaps"] == ["Multiple source hosts"]
+    assert plan["questionSignals"] == [1, 1, 1]
+    assert "avoid redundant citations" in recorded_prompts["synthesis"][0]
+
     # GenerationRun initialization stage metadata records prior_workspace_reports=1.
     assert generator.last_run is not None
     assert generator.last_run.stages["initialization"].metadata["prior_workspace_reports"] == 1
@@ -625,6 +631,8 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
             "/api/reports",
             json={
                 "tool_name": "Cobalt Strike",
+                "methodology": "dfir",
+                "depth": "deep",
                 "seed_context": [
                     {
                         "source_app": "sentryinsight",
@@ -642,6 +650,11 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
     report_id = response.json()["report_id"]
     pending_row = pending_store[report_id]
     assert isinstance(pending_row["threat_data"], dict)
+    assert pending_row["threat_data"]["_research_options"] == {
+        "methodology": "dfir",
+        "depth": "deep",
+    }
+    assert "_research_options" not in public_report_content(pending_row)["threat_data"]
     assert "_seed_context" in pending_row["threat_data"]
     assert len(pending_row["threat_data"]["_seed_context"]) == 1
 
@@ -691,6 +704,9 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
     # Seed URL was NOT auto-added to web_sources and _seed_context is gone from finalized threat_data.
     completed_row = pending_store[report_id]
     assert completed_row["status"] == "completed"
+    assert completed_row["threat_data"]["researchPlan"]["methodology"] == "dfir"
+    assert completed_row["threat_data"]["researchPlan"]["depth"] == "deep"
+    assert "_research_options" not in completed_row["threat_data"]
     assert "_seed_context" not in completed_row["threat_data"]
     assert "https://nvd.nist.gov/vuln/detail/CVE-2026-1111" not in [
         src["url"] for src in completed_row["web_sources"]
@@ -909,3 +925,65 @@ def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(
         assert "pre-auth network" in prompt
         assert "orientation only, not direct evidence" in prompt
         assert "\u2014" not in prompt
+
+
+@pytest.mark.parametrize(
+    "methodology,depth,focus,lead,limit",
+    [
+        ("threat_profile", "standard", "observed behavior", "Technical Details", 12),
+        ("dfir", "deep", "timeline", "Forensic Artifacts", 12),
+        ("detection_coverage", "brief", "telemetry", "Detection and Mitigation", 6),
+        ("actor_dossier", "standard", "attribution", "Threat Intelligence", 12),
+        ("technology_risk", "deep", "affected versions", "Mitigation and Response", 12),
+    ],
+)
+def test_legacy_api_preserves_research_choices_and_prioritizes_sections(
+    monkeypatch, threat_profile_data, methodology, depth, focus, lead, limit
+):
+    reports = Mock()
+    reports.list_reports.return_value = []
+    reports.categorize_tool.return_value = ("malware", "backdoor")
+    reports.update_generation_stage.return_value = True
+    reports.get_report.return_value = {}
+    generator, prompts = _make_generator_with_capture(monkeypatch, threat_profile_data)
+    monkeypatch.setattr(api_main, "ThreatProfileGenerator", lambda: generator)
+    monkeypatch.setattr(api_main, "report_service", reports)
+    monkeypatch.setattr(api_main, "run_report_evaluation", Mock())
+    monkeypatch.setattr(api_main, "require_execution_admission", lambda: "legacy")
+    user = AuthenticatedUser("owner-1", "owner@example.com")
+    monkeypatch.setitem(api_main.app.dependency_overrides, api_main.verify_jwt_token, lambda: user)
+    response = _api_request(
+        "POST",
+        "/api/reports",
+        json={"tool_name": "Cobalt Strike", "methodology": methodology, "depth": depth},
+    )
+    assert response.status_code == 200
+    completed = reports.finalize_report.call_args.args[1]
+    plan = public_report_content(completed)["threat_data"]["researchPlan"]
+    assert (plan["methodology"], plan["depth"], plan["captureLimit"]) == (methodology, depth, limit)
+    assert len(plan["questions"]) == len(prompts["research"]) == 3
+    if methodology == "technology_risk":
+        assert plan["questionSignals"][0] == 0
+        assert any(plan["questions"][0] in gap for gap in plan["remainingGaps"])
+    assert focus in " ".join(plan["questions"]).lower()
+    for question in plan["questions"]:
+        assert any(question in prompt for prompt in prompts["research"])
+        assert question in prompts["synthesis"][0]
+    if depth == "deep":
+        assert "conflicting" in prompts["research"][0]
+        assert "corroboration" in prompts["synthesis"][0]
+    markdown = completed["markdown_content"]
+    assert f"## {lead}" in markdown
+    assert markdown.index(f"## {lead}") == min(
+        markdown.index(f"## {heading}")
+        for heading in [
+            "Technical Details",
+            "Forensic Artifacts",
+            "Threat Intelligence",
+            "Detection and Mitigation",
+            "Mitigation and Response",
+        ]
+    )
+    assert "operational sources" in markdown
+    assert "### Primary Sources" in markdown
+    assert "### Community Resources" in markdown

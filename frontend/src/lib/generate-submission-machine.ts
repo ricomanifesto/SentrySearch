@@ -9,6 +9,8 @@
 import type {
   ExploitationSignalTier,
   ReportCreateRequest,
+  ResearchDepth,
+  ResearchMethodology,
   SiblingSeedExploitationSignal,
   SiblingSeedItem,
   SiblingSeedSourceApp,
@@ -277,7 +279,10 @@ export type GenerateSubmissionPhase =
   | 'redirecting'
   | 'failed';
 
-export type GenerateSubmissionState =
+export type GenerateSubmissionState = {
+  methodology: ResearchMethodology;
+  depth: ResearchDepth;
+} & (
   | {
       phase: 'empty';
       target: string;
@@ -317,9 +322,12 @@ export type GenerateSubmissionState =
       seedContext: SiblingSeedItem | null;
       error: unknown;
       reportId: null;
-    };
+    }
+);
 
 export type GenerateSubmissionAction =
+  | { type: 'SET_METHODOLOGY'; methodology: ResearchMethodology }
+  | { type: 'SET_DEPTH'; depth: ResearchDepth }
   | { type: 'EDIT_TARGET'; target: string }
   | { type: 'APPLY_SEED'; target: string }
   | { type: 'CLEAR_SEED_CONTEXT' }
@@ -341,23 +349,23 @@ export function createGenerateSubmissionState(
   initialSeedContext: SiblingSeedItem | null = null,
 ): GenerateSubmissionState {
   const normalizedTarget = initialTarget.trim().slice(0, 255);
-  if (normalizedTarget.length > 0) {
-    return {
-      phase: 'ready',
-      target: normalizedTarget,
-      analysisType,
-      seedContext: initialSeedContext,
-      error: null,
-      reportId: null,
-    };
-  }
   return {
-    phase: 'empty',
-    target: '',
+    phase: normalizedTarget ? 'ready' : 'empty',
+    target: normalizedTarget,
     analysisType,
+    methodology: 'threat_profile',
+    depth: 'standard',
     seedContext: initialSeedContext,
     error: null,
     reportId: null,
+  };
+}
+
+// Preserve the existing payload and recovery hash when options are omitted or defaulted.
+function researchChoices({ methodology, depth }: Pick<ReportCreateRequest, 'methodology' | 'depth'>) {
+  return {
+    ...(methodology && methodology !== 'threat_profile' ? { methodology } : {}),
+    ...(depth && depth !== 'standard' ? { depth } : {}),
   };
 }
 
@@ -367,6 +375,7 @@ export function buildGenerateCreateRequest(
   const payload: ReportCreateRequest = {
     tool_name: state.target,
     analysis_type: state.analysisType,
+    ...researchChoices(state),
   };
   if (state.seedContext !== null) {
     payload.seed_context = [state.seedContext];
@@ -409,6 +418,18 @@ export function generateSubmissionReducer(
   action: GenerateSubmissionAction,
 ): GenerateSubmissionState {
   switch (action.type) {
+    case 'SET_METHODOLOGY':
+    case 'SET_DEPTH':
+      if (isGenerateFormLocked(state)) return state;
+      return {
+        ...state,
+        phase: state.target.trim() ? 'ready' : 'empty',
+        error: null,
+        reportId: null,
+        methodology: action.type === 'SET_METHODOLOGY' ? action.methodology : state.methodology,
+        depth: action.type === 'SET_DEPTH' ? action.depth : state.depth,
+      };
+
     case 'EDIT_TARGET':
     case 'APPLY_SEED': {
       if (isGenerateFormLocked(state)) {
@@ -423,10 +444,9 @@ export function generateSubmissionReducer(
         return state;
       }
       return {
+        ...state,
         phase: hasTarget ? 'ready' : 'empty',
         target: nextTarget,
-        analysisType: state.analysisType,
-        seedContext: state.seedContext,
         error: null,
         reportId: null,
       };
@@ -447,10 +467,8 @@ export function generateSubmissionReducer(
         return state;
       }
       return {
+        ...state,
         phase: 'submitting',
-        target: state.target,
-        analysisType: state.analysisType,
-        seedContext: state.seedContext,
         error: null,
         reportId: null,
       };
@@ -461,10 +479,8 @@ export function generateSubmissionReducer(
         return state;
       }
       return {
+        ...state,
         phase: 'redirecting',
-        target: state.target,
-        analysisType: state.analysisType,
-        seedContext: state.seedContext,
         error: null,
         reportId: action.reportId,
       };
@@ -475,10 +491,8 @@ export function generateSubmissionReducer(
         return state;
       }
       return {
+        ...state,
         phase: 'failed',
-        target: state.target,
-        analysisType: state.analysisType,
-        seedContext: state.seedContext,
         error: action.error,
         reportId: null,
       };
@@ -554,6 +568,7 @@ function canonicalPayloadText(request: ReportCreateRequest): string {
   return JSON.stringify({
     tool_name: request.tool_name.trim(),
     analysis_type: request.analysis_type,
+    ...researchChoices(request),
     seed_context: canonicalSeeds,
   });
 }

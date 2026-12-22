@@ -9,6 +9,7 @@ from typing import Any, Mapping
 from src.core.evidence_admissibility import reader_evidence_admissibility
 from src.core.evidence_grounding import summarize_evidence_gaps
 from src.core.profile_tables import flatten
+from src.core.research_plan import METHODS
 from src.core.source_ledger import attribution_status
 from src.domain.reports import ClaimAttributionStatus
 
@@ -407,6 +408,25 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         md.append(f"| **Profile Version** | {core.get('profileVersion', 'Unknown')} |")
         md.append("")
 
+        plan = data.get("researchPlan")
+        research_method = METHODS.get(plan.get("methodology")) if isinstance(plan, dict) else None
+        if research_method and isinstance(plan, dict):
+            md.append(f"**{research_method.title}** · {plan.get('depth', 'unspecified')} depth")
+            md.append("")
+            md.extend(f"- {question}" for question in research_method.questions)
+            md.append("")
+            md.append(
+                f"{plan.get('attempts')} of {plan.get('captureLimit')} capture attempts, "
+                f"including {plan.get('followUpAttempts')} follow-ups. "
+                f"{plan.get('operationalSources')} operational sources across "
+                f"{plan.get('distinctHosts')} hosts, {plan.get('citedSources')} cited."
+            )
+            md.append("")
+            if plan.get("remainingGaps"):
+                md.append("**Source coverage gaps**")
+                md.extend(f"- {gap}" for gap in plan["remainingGaps"])
+                md.append("")
+
         evidence_gaps = summarize_evidence_gaps(data)
         if evidence_gaps:
             md.append("## Evidence Coverage and Gaps")
@@ -526,10 +546,14 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             md.append(f"**Current Status**: {overview.get('currentStatus', 'Unknown')}")
             md.append("")
 
+        # Reorder only complete generated sections, never headings parsed from source text.
+        narrative_start = len(md)
+        sections: dict[str, int] = {}
         # Technical Details
         logger.debug("Starting technical details section...")
         technical = data.get("technicalDetails", {})
         if isinstance(technical, dict):
+            sections["Technical Details"] = len(md)
             md.append("## Technical Details")
             md.append("")
             architecture = str(technical.get("architecture") or "").strip()
@@ -578,6 +602,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         logger.debug("Starting C2 section...")
         c2 = data.get("commandAndControl", {})
         if isinstance(c2, dict):
+            sections["Command and Control"] = len(md)
             md.append("## Command and Control")
             md.append("")
 
@@ -645,6 +670,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         logger.debug("Starting threat intelligence section...")
         threat_intel = data.get("threatIntelligence", {})
         if isinstance(threat_intel, dict):
+            sections["Threat Intelligence"] = len(md)
             md.append("## Threat Intelligence")
             md.append("")
 
@@ -705,6 +731,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         logger.debug("Starting forensic artifacts section...")
         forensics = data.get("forensicArtifacts", {})
         if isinstance(forensics, dict):
+            sections["Forensic Artifacts"] = len(md)
             md.append("## Forensic Artifacts")
             md.append("")
 
@@ -729,6 +756,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         logger.debug("Starting detection section...")
         detection = data.get("detectionAndMitigation", {})
         if isinstance(detection, dict):
+            sections["Detection and Mitigation"] = len(md)
             md.append("## Detection and Mitigation")
             md.append("")
 
@@ -794,6 +822,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         # Mitigation and Response
         mitigation = data.get("mitigationAndResponse", {})
         if isinstance(mitigation, dict):
+            sections["Mitigation and Response"] = len(md)
             md.append("## Mitigation and Response")
             md.append("")
 
@@ -822,6 +851,12 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append("")
                     md.append(f"- {required_mitigation_absence[key]}")
                     md.append("")
+
+        if research_method and research_method.priority:
+            ends = [*list(sections.values())[1:], len(md)]
+            blocks = {name: md[start:end] for (name, start), end in zip(sections.items(), ends)}
+            order = dict.fromkeys((*research_method.priority, *sections))
+            md[narrative_start:] = [line for name in order for line in blocks.get(name, [])]
 
         # References and Intelligence Sharing
         references = data.get("referencesAndIntelligenceSharing", {})

@@ -14,6 +14,7 @@ import {
   type ReportCreateRequest,
   type SiblingSeedSourceApp,
 } from '@/lib/api';
+import type { ResearchDepth, ResearchMethodology } from '@/lib/api-contracts';
 import { getGenerationErrorMessage } from '@/lib/generation-errors';
 import { invalidateReportSummaryQueries, seedCreatedReportCache } from '@/lib/report-cache';
 import {
@@ -58,6 +59,20 @@ const targetGroups: TargetSeedGroup[] = [
     examples: ['SAP NetWeaver', 'Microsoft Exchange', 'VMware vCenter', 'AnyDesk'],
   },
 ];
+
+const methods: Record<ResearchMethodology, { label: string; scope: string }> = {
+  threat_profile: { label: 'Threat profile', scope: 'Connect observed behavior to campaign context and defensive actions.' },
+  dfir: { label: 'DFIR investigation', scope: 'Reconstruct incident timelines and prioritize logs, files and memory to preserve.' },
+  detection_coverage: { label: 'Detection coverage', scope: 'Match behaviors to telemetry, published detections and blind spots.' },
+  actor_dossier: { label: 'Actor dossier', scope: 'Compare campaigns, aliases and victim patterns, with limits on attribution.' },
+  technology_risk: { label: 'Technology risk assessment', scope: 'Identify affected versions, vendor fixes and remaining exposure.' },
+};
+
+const depths: Record<ResearchDepth, { label: string; limit: number; scope: string }> = {
+  brief: { label: 'Brief', limit: 6, scope: 'Concise findings for an immediate decision.' },
+  standard: { label: 'Standard', limit: 12, scope: 'Current findings with historical context.' },
+  deep: { label: 'Deep', limit: 12, scope: 'Seek a second source host per focus and review conflicting accounts.' },
+};
 
 const reportIncludes = [
   {
@@ -142,6 +157,7 @@ function GenerateWorkspace() {
     generateMutation.mutate(buildGenerateCreateRequest(submission));
   };
 
+  const depth = depths[submission.depth];
   const error = presentation.error;
   const errorMessage = error ? getGenerationErrorMessage(error) : null;
   const fieldClass =
@@ -156,7 +172,7 @@ function GenerateWorkspace() {
               Generate a threat intelligence report
             </h1>
             <p className="mt-3 text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
-              Name a malware family, attack tool, or exposed technology. SentrySearch
+              Name a malware family, threat actor, tool or exposed technology. SentrySearch
               researches it and assembles a source-backed report with detection and
               mitigation guidance.
             </p>
@@ -179,6 +195,45 @@ function GenerateWorkspace() {
               />
               <p className="mt-2 text-sm text-zinc-500">
                 Use the exact name analysts or asset owners use in tickets and reports.
+              </p>
+
+              <div className="mt-6 grid gap-5 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+                <div className="min-w-0">
+                  <label htmlFor="methodology" className="block text-sm font-medium text-zinc-800">Methodology</label>
+                  <select
+                    id="methodology"
+                    value={submission.methodology}
+                    disabled={presentation.isLocked}
+                    className={fieldClass}
+                    aria-describedby="method-scope"
+                    onChange={(event) => dispatch({ type: 'SET_METHODOLOGY', methodology: event.target.value as ResearchMethodology })}
+                  >
+                    {Object.entries(methods).map(([value, method]) => (
+                      <option key={value} value={value}>{method.label}</option>
+                    ))}
+                  </select>
+                  <p id="method-scope" className="mt-2 text-sm leading-5 text-zinc-600">{methods[submission.methodology].scope}</p>
+                </div>
+                <div className="min-w-0">
+                  <label htmlFor="depth" className="block text-sm font-medium text-zinc-800">Research depth</label>
+                  <select
+                    id="depth"
+                    value={submission.depth}
+                    disabled={presentation.isLocked}
+                    className={fieldClass}
+                    aria-describedby="depth-scope research-cost"
+                    onChange={(event) => dispatch({ type: 'SET_DEPTH', depth: event.target.value as ResearchDepth })}
+                  >
+                    {Object.entries(depths).map(([value, option]) => (
+                      <option key={value} value={value}>{option.label}</option>
+                    ))}
+                  </select>
+                  <p id="depth-scope" className="mt-2 text-sm leading-5 text-zinc-600">{depth.scope}</p>
+                </div>
+              </div>
+              <p id="research-cost" aria-live="polite" className="mt-5 border-l-2 border-zinc-300 pl-3 text-sm leading-6 text-zinc-700">
+                Three research requests and up to {depth.limit} source capture attempts, including follow-ups.
+                More evidence can increase processing time and model cost. Search usage and retries vary.
               </p>
 
               {submission.seedContext && (
