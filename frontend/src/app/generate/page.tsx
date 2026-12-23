@@ -26,6 +26,7 @@ import {
   parseSeedQueryParams,
   submitGenerateReport,
 } from '@/lib/generate-submission-machine';
+import { parseSafeGeneratePrefill } from '@/lib/public-briefing-signals';
 import { AuthGuard } from '@/components/auth-guard';
 
 const SEED_SOURCE_LABELS: Record<SiblingSeedSourceApp, string> = {
@@ -107,13 +108,20 @@ function GenerateWorkspace() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
-  const initialTarget = searchParams.get('target') ?? '';
+  const initialPrefill = parseSafeGeneratePrefill(searchParams);
   const initialSeedContext = parseSeedQueryParams(searchParams);
   const [submission, dispatch] = useReducer(
     generateSubmissionReducer,
-    { target: initialTarget, seedContext: initialSeedContext },
-    ({ target, seedContext }) =>
-      createGenerateSubmissionState(target, 'comprehensive', seedContext),
+    { prefill: initialPrefill, seedContext: initialSeedContext },
+    ({ prefill, seedContext }) => {
+      const base = createGenerateSubmissionState(prefill.target, 'comprehensive', seedContext);
+      return prefill.methodology
+        ? generateSubmissionReducer(base, {
+            type: 'SET_METHODOLOGY',
+            methodology: prefill.methodology,
+          })
+        : base;
+    },
   );
 
   const generateMutation = useMutation({

@@ -1,4 +1,5 @@
 import { type ReportBriefing, claimLabels, type BriefingJudgment } from '@/lib/report-briefing';
+import { OperationalAnchors } from './operational-anchors';
 
 function Citations({ ids }: { ids: string[] }) {
   return (
@@ -208,6 +209,7 @@ export function ExecutiveBriefing({ briefing }: { briefing: ReportBriefing }) {
           ))}
         </div>
       )}
+      <OperationalAnchors findings={findings} />
       {judgments.length > 0 && (
         <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0">

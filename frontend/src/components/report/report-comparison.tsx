@@ -3,13 +3,41 @@ import Link from 'next/link';
 import { claimLabels, type BriefingJudgment } from '@/lib/report-briefing';
 import { useMutation } from '@tanstack/react-query';
 import { AuthContext } from '@/contexts/auth-context';
-import { api, type Report } from '@/lib/api';
+import { api, type Report, type SentrySearchAPI } from '@/lib/api';
 import {
   briefingDate,
   canBrief,
   loadBriefings,
   type LibraryBriefing,
 } from '@/lib/library-briefing';
+import { getSafeExternalUrl } from './report-links';
+
+export const MAX_COMPARISON_REPORTS = 6;
+
+export type ComparisonViewMode = 'side-by-side' | 'matrix';
+
+export type ComparisonProps = {
+  reports: LibraryBriefing[];
+  defaultView?: ComparisonViewMode;
+  onSelectReport?: (reportId: string, sourceId?: string) => void;
+};
+
+function parseSafeSourceLink(rawUrl: string): { safeUrl: string | null; hostname: string } {
+  const safeUrl = getSafeExternalUrl(rawUrl);
+  if (!safeUrl) {
+    return { safeUrl: null, hostname: 'Invalid source URL' };
+  }
+  return { safeUrl, hostname: new URL(safeUrl).hostname };
+}
+
+const SLOT_LABELS = [
+  'First report',
+  'Second report',
+  'Third report',
+  'Fourth report',
+  'Fifth report',
+  'Sixth report',
+] as const;
 
 function normalized(text: string) {
   return text.trim().replace(/\s+/g, ' ');
@@ -35,9 +63,95 @@ function supportStatus(
     : 'Same snapshot, different excerpt';
 }
 
+export async function loadComparisonBriefings(
+  client: Pick<SentrySearchAPI, 'getActiveUserId' | 'getReportsBatch'>,
+  account: string,
+  selected: Report[],
+): Promise<LibraryBriefing[]> {
+  const ids = selected.map((report) => report.id);
+  if (
+    !account ||
+    account !== client.getActiveUserId() ||
+    ids.length < 2 ||
+    ids.length > MAX_COMPARISON_REPORTS ||
+    new Set(ids).size !== ids.length ||
+    !selected.every((report) => canBrief(report, 'comparison'))
+  ) {
+    throw new Error('Invalid briefing selection');
+  }
+  if (selected.length === 2) {
+    return loadBriefings(client, account, selected, 'comparison');
+  }
+
+  const batch = await client.getReportsBatch(ids, true);
+  if (account !== client.getActiveUserId() || batch.length !== ids.length) {
+    throw new Error('Briefing selection unavailable');
+  }
+
+  const batchClient: Pick<SentrySearchAPI, 'getActiveUserId' | 'getReportsBatch'> = {
+    getActiveUserId: () => client.getActiveUserId(),
+    getReportsBatch: async (pairIds) => batch.filter((item) => pairIds.includes(item.id)),
+  };
+
+  const results: LibraryBriefing[] = [];
+  for (let index = 0; index + 1 < selected.length; index += 2) {
+    const pair = await loadBriefings(
+      batchClient,
+      account,
+      [selected[index], selected[index + 1]],
+      'comparison',
+    );
+    results.push(...pair);
+  }
+  if (selected.length % 2 === 1) {
+    const [, last] = await loadBriefings(
+      batchClient,
+      account,
+      [selected[selected.length - 2], selected[selected.length - 1]],
+      'comparison',
+    );
+    results.push(last);
+  }
+  return results;
+}
+
+function ReportTargetLink({
+  report,
+  onSelectReport,
+}: {
+  report: LibraryBriefing;
+  onSelectReport?: (reportId: string, sourceId?: string) => void;
+}) {
+  if (onSelectReport) {
+    return (
+      <button
+        type="button"
+        onClick={() => onSelectReport(report.id)}
+        className="text-left font-semibold text-blue-700 underline hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-warm)]"
+      >
+        {report.tool_name}
+      </button>
+    );
+  }
+  return (
+    <Link
+      className="font-semibold text-blue-700 underline hover:text-blue-800"
+      href={`/reports/${report.id}`}
+    >
+      {report.tool_name}
+    </Link>
+  );
+}
+
 const columns = 'grid grid-cols-1 gap-4 sm:grid-cols-2';
 
-export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
+function SideBySideComparison({
+  reports,
+  onSelectReport,
+}: {
+  reports: [LibraryBriefing, LibraryBriefing];
+  onSelectReport?: (reportId: string, sourceId?: string) => void;
+}) {
   const [a, b] = reports;
   const delta = Date.parse(a.created_at) - Date.parse(b.created_at);
   const sameTarget =
@@ -50,7 +164,7 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
   );
   const shared = [...sets[0].keys()].filter((key) => sets[1].has(key)).length;
   return (
-    <section className="mt-5 space-y-4 text-sm leading-6 text-zinc-800 [overflow-wrap:anywhere]">
+    <>
       <h3 className="font-display text-xl text-zinc-950">
         {timeline ? 'What changed' : 'Side by side'}
       </h3>
@@ -69,10 +183,7 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
         {ordered.map((report, i) => (
           <div key={report.id} className="min-w-0 border-t border-zinc-300 pt-3">
             <p className="font-semibold">
-              {labels[i]} ·{' '}
-              <Link className="text-blue-700 underline" href={`/reports/${report.id}`}>
-                {report.tool_name}
-              </Link>
+              {labels[i]} · <ReportTargetLink report={report} onSelectReport={onSelectReport} />
             </p>
             <time dateTime={report.created_at}>{briefingDate(report.created_at)}</time>
             <p>
@@ -117,14 +228,14 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
                         <p>{item.action}</p>
                         {item.evidence.map((source, index) => {
                           const status = supportStatus(source, match, labels[i], timeline);
+                          const { safeUrl, hostname } = parseSafeSourceLink(source.url);
                           return (
                             <details
                               key={JSON.stringify([source.sourceId, source.excerpt])}
                               className="mt-2 rounded bg-zinc-100 px-2"
                             >
                               <summary className="cursor-pointer py-2">
-                                Excerpt {index + 1} · {source.sourceId} ·{' '}
-                                {new URL(source.url).hostname} · {status} ·{' '}
+                                Excerpt {index + 1} · {source.sourceId} · {hostname} · {status} ·{' '}
                                 <time dateTime={source.capturedAt ?? undefined}>
                                   {briefingDate(source.capturedAt)}
                                 </time>
@@ -132,14 +243,20 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
                               <blockquote className="whitespace-pre-wrap">
                                 {source.excerpt}
                               </blockquote>
-                              <a
-                                href={source.url}
-                                rel="noopener noreferrer"
-                                target="_blank"
-                                className="text-blue-700 underline"
-                              >
-                                {source.url}
-                              </a>
+                              {safeUrl ? (
+                                <a
+                                  href={safeUrl}
+                                  rel="noopener noreferrer"
+                                  target="_blank"
+                                  className="text-blue-700 underline"
+                                >
+                                  {safeUrl}
+                                </a>
+                              ) : (
+                                <p className="text-zinc-600">
+                                  External link omitted (unsupported URL)
+                                </p>
+                              )}
                               <p className="pb-2 font-mono">SHA-256 {source.snapshotSha256}</p>
                             </details>
                           );
@@ -153,26 +270,266 @@ export function Comparison({ reports }: { reports: LibraryBriefing[] }) {
           </div>
         </div>
       ))}
+    </>
+  );
+}
+
+function MatrixCell({
+  report,
+  items,
+  onSelectReport,
+}: {
+  report: LibraryBriefing;
+  items: BriefingJudgment[];
+  onSelectReport?: (reportId: string, sourceId?: string) => void;
+}) {
+  if (items.length === 0) {
+    return <p className="text-zinc-500">Unknown — no verified finding</p>;
+  }
+  return (
+    <ul className="space-y-3">
+      {items.map((item) => (
+        <li key={findingKey(item)} className="min-w-0 space-y-1.5">
+          <p className="whitespace-pre-wrap font-semibold text-zinc-950">{item.headline}</p>
+          <p className="text-zinc-600">{item.confidence} confidence</p>
+          <div className="space-y-1.5">
+            {item.evidence.map((source) => {
+              const { safeUrl, hostname } = parseSafeSourceLink(source.url);
+              return (
+                <details
+                  key={JSON.stringify([source.sourceId, source.excerpt])}
+                  className="rounded bg-zinc-100 px-2"
+                >
+                  <summary className="cursor-pointer py-1.5 text-zinc-800">
+                    <span className="font-mono font-medium">{source.sourceId}</span> ·{' '}
+                    <span className="font-mono text-zinc-600">
+                      sha256:{source.snapshotSha256.slice(0, 12)}
+                    </span>{' '}
+                    · {hostname}
+                  </summary>
+                  <div className="space-y-1.5 pb-2">
+                    <blockquote className="whitespace-pre-wrap text-zinc-800">
+                      {source.excerpt}
+                    </blockquote>
+                    <p className="flex flex-wrap gap-x-3 gap-y-1">
+                      {onSelectReport ? (
+                        <a
+                          href={'#source-' + source.sourceId}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            onSelectReport(report.id, source.sourceId);
+                          }}
+                          className="font-medium text-blue-700 underline"
+                        >
+                          Inspect source {source.sourceId}
+                        </a>
+                      ) : (
+                        <Link
+                          href={`/reports/${report.id}#source-${source.sourceId}`}
+                          className="font-medium text-blue-700 underline"
+                        >
+                          Report source {source.sourceId}
+                        </Link>
+                      )}
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                          className="text-blue-700 underline"
+                        >
+                          {safeUrl}
+                        </a>
+                      ) : (
+                        <span className="text-zinc-600">
+                          External link omitted (unsupported URL)
+                        </span>
+                      )}
+                    </p>
+                    <p className="font-mono text-zinc-700">SHA-256 {source.snapshotSha256}</p>
+                  </div>
+                </details>
+              );
+            })}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function TabularEvidenceMatrix({
+  reports,
+  onSelectReport,
+}: {
+  reports: LibraryBriefing[];
+  onSelectReport?: (reportId: string, sourceId?: string) => void;
+}) {
+  const categories = Object.entries(claimLabels);
+  return (
+    <div data-contract="Report.EvidenceMatrix.v1" className="min-w-0 space-y-3">
+      <h3 className="font-display text-xl text-zinc-950">Tabular matrix</h3>
+      <p>
+        Comparing {reports.length} evaluated profiles across {categories.length} canonical evidence
+        categories. Empty cells remain unknown — never inferred as zero risk. Check each cited
+        excerpt and snapshot SHA-256 prefix before acting on a finding.
+      </p>
+      <div className="min-w-0 overflow-x-auto rounded-lg border border-zinc-200 bg-white">
+        <table className="w-full min-w-[54rem] border-collapse text-left text-sm leading-6 text-zinc-800">
+          <caption className="border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-left text-sm font-semibold text-zinc-950">
+            Evidence comparison matrix across {reports.length} threat profiles
+          </caption>
+          <thead className="bg-zinc-100 text-zinc-950">
+            <tr>
+              <th scope="col" className="w-56 border-b border-zinc-200 px-3 py-2.5 font-semibold">
+                Threat profile
+              </th>
+              {categories.map(([category, label]) => (
+                <th
+                  key={category}
+                  scope="col"
+                  className="border-b border-l border-zinc-200 px-3 py-2.5 font-semibold"
+                >
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {reports.map((report) => {
+              const gapCount = report.briefing.gaps.length;
+              return (
+                <tr key={report.id} className="align-top">
+                  <th
+                    scope="row"
+                    className="min-w-[13rem] border-t border-zinc-200 px-3 py-3 text-left font-normal text-zinc-800"
+                  >
+                    <p>
+                      <ReportTargetLink report={report} onSelectReport={onSelectReport} />
+                    </p>
+                    <time dateTime={report.created_at} className="mt-1 block text-zinc-600">
+                      {briefingDate(report.created_at)}
+                    </time>
+                    <p className="mt-1 text-zinc-700">
+                      {report.evaluation_verdict?.replaceAll('_', ' ') ?? 'unrecorded'} ·{' '}
+                      {report.analyst_disposition}
+                    </p>
+                    <p className="mt-1 text-zinc-600">
+                      {report.briefing.plan?.method ?? 'Research method unknown'}
+                    </p>
+                    <p className="mt-1 font-medium text-zinc-700 tabular-nums">
+                      {gapCount} {gapCount === 1 ? 'coverage gap' : 'coverage gaps'}
+                    </p>
+                  </th>
+                  {categories.map(([category]) => {
+                    const items = report.briefing.findings.filter(
+                      (finding) => finding.claimClass === category,
+                    );
+                    return (
+                      <td
+                        key={category}
+                        className="min-w-[14rem] border-l border-t border-zinc-200 px-3 py-3 align-top"
+                      >
+                        <MatrixCell
+                          report={report}
+                          items={items}
+                          onSelectReport={onSelectReport}
+                        />
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function Comparison({ reports, defaultView = 'side-by-side', onSelectReport }: ComparisonProps) {
+  const [viewMode, setViewMode] = React.useState<ComparisonViewMode>(defaultView);
+  const seenIds = new Set<string>();
+  const compared: LibraryBriefing[] = [];
+  for (const report of reports) {
+    if (seenIds.has(report.id)) continue;
+    seenIds.add(report.id);
+    compared.push(report);
+    if (compared.length >= MAX_COMPARISON_REPORTS) break;
+  }
+  if (compared.length < 2) {
+    return null;
+  }
+
+  const canToggle = compared.length === 2;
+  const activeView: ComparisonViewMode = canToggle ? viewMode : 'matrix';
+
+  return (
+    <section className="mt-5 min-w-0 space-y-4 text-sm leading-6 text-zinc-800 [overflow-wrap:anywhere]">
+      {canToggle ? (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label="Comparison layout"
+        >
+          {(
+            [
+              ['side-by-side', 'Side by side'],
+              ['matrix', 'Tabular matrix'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={activeView === mode}
+              onClick={() => setViewMode(mode)}
+              className={`inline-flex min-h-9 items-center rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-warm)] ${
+                activeView === mode
+                  ? 'border border-zinc-900 bg-zinc-950 text-white'
+                  : 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {activeView === 'side-by-side' && compared.length === 2 ? (
+        <SideBySideComparison
+          reports={[compared[0], compared[1]]}
+          onSelectReport={onSelectReport}
+        />
+      ) : (
+        <TabularEvidenceMatrix reports={compared} onSelectReport={onSelectReport} />
+      )}
     </section>
   );
 }
 
 export function ReportComparison({ reports }: { reports: Report[] }) {
   const user = React.useContext(AuthContext)?.user;
-  const [pair, setPair] = React.useState(['', '']);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>(['', '']);
   const choices = reports.filter((report) => canBrief(report, 'comparison'));
+  const maxSlots = Math.min(MAX_COMPARISON_REPORTS, choices.length);
+  const validSelection =
+    selectedIds.length >= 2 &&
+    selectedIds.length <= MAX_COMPARISON_REPORTS &&
+    selectedIds.every(Boolean) &&
+    new Set(selectedIds).size === selectedIds.length;
+
   const request = useMutation({
     retry: false,
     gcTime: 0,
     networkMode: 'always',
     mutationFn: () =>
-      loadBriefings(
+      loadComparisonBriefings(
         api,
         user?.id ?? '',
         choices
-          .filter(({ id }) => pair.includes(id))
-          .sort((a, b) => pair.indexOf(a.id) - pair.indexOf(b.id)),
-        'comparison',
+          .filter(({ id }) => selectedIds.includes(id))
+          .sort((a, b) => selectedIds.indexOf(a.id) - selectedIds.indexOf(b.id)),
       ),
   });
   if (!user) return null;
@@ -180,47 +537,90 @@ export function ReportComparison({ reports }: { reports: Report[] }) {
     <details className="mt-3 border-b border-zinc-200 pb-3 text-sm leading-6 text-zinc-700">
       <summary className="cursor-pointer py-2 font-medium text-blue-700">Compare reports</summary>
       <p>
-        Choose two evaluated reports with admissible evidence on this page. Select the same target
-        twice to see changes over time.
+        Choose 2 to {MAX_COMPARISON_REPORTS} evaluated reports with admissible evidence on this
+        page. Select the same target twice to see changes over time, or compare 3 to{' '}
+        {MAX_COMPARISON_REPORTS} profiles in the tabular evidence matrix.
       </p>
       {choices.length < 2 ? (
         <p>Try All history or adjust the filters to find more reports.</p>
       ) : (
-        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
-          {['First report', 'Second report'].map((label, i) => (
-            <label className="min-w-0 flex-1 font-medium" key={label}>
-              {label}
-              <select
-                className="block h-11 w-full rounded-md border border-zinc-300 bg-white px-2 text-base sm:text-sm"
-                value={pair[i]}
-                onChange={(event) => {
+        <div className="mt-3 space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {selectedIds.map((selectedId, i) => (
+              <div key={SLOT_LABELS[i]} className="min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="min-w-0 flex-1 font-medium" htmlFor={`compare-slot-${i}`}>
+                    {SLOT_LABELS[i]}
+                  </label>
+                  {i >= 2 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        request.reset();
+                        setSelectedIds((current) => current.filter((_, index) => index !== i));
+                      }}
+                      className="text-sm font-medium text-zinc-600 underline hover:text-zinc-950"
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+                <select
+                  id={`compare-slot-${i}`}
+                  className="mt-1 block h-11 w-full rounded-md border border-zinc-300 bg-white px-2 text-base sm:text-sm"
+                  value={selectedId}
+                  onChange={(event) => {
+                    request.reset();
+                    setSelectedIds((current) =>
+                      current.map((id, index) => (index === i ? event.target.value : id)),
+                    );
+                  }}
+                >
+                  <option value="">Choose a report</option>
+                  {choices.map((record) => (
+                    <option
+                      key={record.id}
+                      value={record.id}
+                      disabled={selectedIds.some((id, idx) => idx !== i && id === record.id)}
+                    >
+                      {record.tool_name} · {briefingDate(record.created_at)} ·{' '}
+                      {record.id.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className="h-11 rounded-md bg-zinc-950 px-4 font-medium text-white disabled:opacity-50"
+              disabled={request.isPending || !validSelection}
+              onClick={() => request.mutate()}
+            >
+              Compare selection
+            </button>
+            {selectedIds.length < maxSlots ? (
+              <button
+                type="button"
+                className="h-11 rounded-md border border-zinc-300 bg-white px-4 font-medium text-zinc-900 hover:bg-zinc-100"
+                onClick={() => {
                   request.reset();
-                  setPair(pair.map((id, index) => (index === i ? event.target.value : id)));
+                  setSelectedIds((current) =>
+                    current.length < maxSlots ? [...current, ''] : current,
+                  );
                 }}
               >
-                <option value="">Choose a report</option>
-                {choices.map((record) => (
-                  <option key={record.id} value={record.id} disabled={pair[1 - i] === record.id}>
-                    {record.tool_name} · {briefingDate(record.created_at)} · {record.id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
-          <button
-            type="button"
-            className="h-11 rounded-md bg-zinc-950 px-4 font-medium text-white disabled:opacity-50"
-            disabled={request.isPending || !pair.every(Boolean) || pair[0] === pair[1]}
-            onClick={() => request.mutate()}
-          >
-            Compare selection
-          </button>
+                Add report ({selectedIds.length}/{maxSlots})
+              </button>
+            ) : null}
+          </div>
         </div>
       )}
-      {request.isPending && <p role="status">Checking both reports…</p>}
+      {request.isPending && <p role="status">Checking {selectedIds.length} reports…</p>}
       {request.isError && (
         <p role="alert">
-          Both reports need current verified citations. Refresh or select another pair.
+          Selected reports need current verified citations. Refresh or adjust your selection.
         </p>
       )}
       {request.data && <Comparison reports={request.data} />}

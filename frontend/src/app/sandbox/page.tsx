@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowDownTrayIcon,
@@ -47,10 +47,14 @@ import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-statu
 import { getReviewAttentionSummary } from '@/lib/review-attention';
 import { downloadAsFile, formatDate, formatProcessingTime } from '@/lib/utils';
 import { AnalystDispositionPanel } from '@/components/report/analyst-disposition-panel';
+import { Comparison, MAX_COMPARISON_REPORTS } from '@/components/report/report-comparison';
 import { ReportNarrative } from '@/components/report/report-narrative';
 import { ReviewStatusBanner } from '@/components/report/review-status-banner';
 import { RouteProvenance } from '@/components/report/route-provenance';
 import { SourceEvidence } from '@/components/report/source-evidence';
+import { canBrief, type LibraryBriefing } from '@/lib/library-briefing';
+import { buildReportBriefing } from '@/lib/report-briefing';
+import { focusSourceTarget, type SourceTargetElement } from '@/lib/source-jump';
 
 type ExportLayersState = {
   include_content: boolean;
@@ -86,6 +90,108 @@ const researchTargets = new Map([
 const FIELD_CLASS =
   'mt-1 block h-10 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)]';
 
+function deterministicSandboxHex(seed: string): string {
+  const words: string[] = [];
+  for (let round = 0; round < 8; round += 1) {
+    let hash = (0x811c9dc5 ^ (round * 0x9e3779b1)) >>> 0;
+    for (let index = 0; index < seed.length; index += 1) {
+      hash ^= seed.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    words.push(hash.toString(16).padStart(8, '0'));
+  }
+  return words.join('');
+}
+
+function hydrateSandboxReportForBriefing(report: ReportDetail): ReportDetail {
+  const shaBySourceId = new Map<string, string>();
+  const webSources = report.web_sources.map((source) => {
+    if (
+      !source.source_id ||
+      source.evidence_purpose !== 'operational' ||
+      source.evidence_disposition !== 'admitted' ||
+      source.evidence_snapshot_status !== 'captured'
+    ) {
+      return source;
+    }
+    const sha =
+      source.evidence_snapshot_sha256 && /^[a-f0-9]{64}$/i.test(source.evidence_snapshot_sha256)
+        ? source.evidence_snapshot_sha256
+        : deterministicSandboxHex(`${report.id}:${source.source_id}:${source.url}`);
+    shaBySourceId.set(source.source_id, sha);
+    return {
+      ...source,
+      evidence_snapshot_sha256: sha,
+      evidence_snapshot_captured_at:
+        source.evidence_snapshot_captured_at ??
+        (source.access_date ? `${source.access_date}T00:00:00Z` : null),
+    };
+  });
+
+  const existingObservations = report.evidence_admissibility?.source_observations ?? [];
+  const observedIds = new Set(existingObservations.map((obs) => obs.source_id).filter(Boolean));
+  const syntheticObservations = webSources
+    .filter((source) => source.source_id && shaBySourceId.has(source.source_id) && !observedIds.has(source.source_id))
+    .map((source) => ({
+      source_id: source.source_id!,
+      title: source.title,
+      url: source.url,
+      domain: source.domain,
+      purpose: 'operational' as const,
+      disposition: 'admitted' as const,
+      reason: 'Synthetic browser-local sandbox operational source.',
+      rule_id: 'sandbox.seed-operational',
+      snapshot_status: 'captured' as const,
+      snapshot_sha256: shaBySourceId.get(source.source_id!)!,
+      snapshot_captured_at: source.evidence_snapshot_captured_at ?? null,
+    }));
+
+  const claimAttributions = report.claim_attributions.map((entry) => {
+    if (entry.evidence_role !== 'direct_evidence' || entry.supporting_evidence?.length) {
+      return entry;
+    }
+    const supports = entry.source_ids.flatMap((sourceId) => {
+      const sha = shaBySourceId.get(sourceId);
+      return sha ? [{ source_id: sourceId, excerpt: entry.claim, snapshot_sha256: sha }] : [];
+    });
+    return supports.length === entry.source_ids.length
+      ? { ...entry, supporting_evidence: supports }
+      : entry;
+  });
+
+  return {
+    ...report,
+    web_sources: webSources,
+    claim_attributions: claimAttributions,
+    evidence_admissibility: report.evidence_admissibility
+      ? {
+          ...report.evidence_admissibility,
+          source_observations: [...existingObservations, ...syntheticObservations],
+        }
+      : null,
+  };
+}
+
+function buildSandboxBriefing(report: ReportDetail): LibraryBriefing | null {
+  if (!canBrief(report, 'comparison')) {
+    return null;
+  }
+  const direct = buildReportBriefing(report);
+  const briefing =
+    direct.findings.length > 0 ? direct : buildReportBriefing(hydrateSandboxReportForBriefing(report));
+  if (briefing.findings.length === 0) {
+    return null;
+  }
+  return {
+    id: report.id,
+    tool_name: report.tool_name,
+    created_at: report.created_at,
+    analyst_disposition: report.analyst_disposition,
+    evaluation_verdict: report.evaluation_verdict,
+    briefing,
+  };
+}
+
 export default function LocalSandboxPage() {
   const [reports, setReports] = useState<ReportDetail[]>(createSandboxSeedReports);
   const [storageMode, setStorageMode] = useState<SandboxStorageMode>('indexeddb');
@@ -99,6 +205,19 @@ export default function LocalSandboxPage() {
   const [exportFormat, setExportFormat] = useState<ExportFormat>('json');
   const [exportLayers, setExportLayers] = useState<ExportLayersState>(INITIAL_EXPORT_LAYERS);
   const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
+  const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>(() =>
+    reports
+      .filter((item) => canBrief(item, 'comparison'))
+      .slice(0, MAX_COMPARISON_REPORTS)
+      .map((item) => item.id),
+  );
+  const [pendingSourceFocus, setPendingSourceFocus] = useState<{
+    reportId: string;
+    sourceId: string;
+    request: number;
+  } | null>(null);
+  const nextSourceFocusRequestRef = useRef(0);
+  const lastFocusedRequestRef = useRef(0);
   const [exportFailed, setExportFailed] = useState(false);
   const [exportConfirmation, setExportConfirmation] = useState<string | null>(null);
 
@@ -124,9 +243,59 @@ export default function LocalSandboxPage() {
     [reports, selectedId, visibleReports],
   );
 
+  useEffect(() => {
+    if (
+      !pendingSourceFocus ||
+      pendingSourceFocus.request === lastFocusedRequestRef.current ||
+      selectedReport?.id !== pendingSourceFocus.reportId
+    ) {
+      return;
+    }
+    lastFocusedRequestRef.current = pendingSourceFocus.request;
+    const hash = `#source-${pendingSourceFocus.sourceId}`;
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash);
+    }
+    focusSourceTarget(hash, {
+      getElementById: (elementId) =>
+        document.getElementById(elementId) as SourceTargetElement | null,
+      getActiveSources: () => Array.from(document.querySelectorAll('[data-active-source="true"]')),
+      activeElement: document.activeElement,
+      body: document.body,
+      documentElement: document.documentElement,
+      viewportHeight: window.innerHeight,
+      mode: 'navigate',
+    });
+  }, [pendingSourceFocus, selectedReport?.id]);
+
   const handoffEligibleReports = useMemo(
     () => reports.filter((item) => item.eligible_for_handoff),
     [reports],
+  );
+
+  const comparisonEligibleBriefings = useMemo(
+    () =>
+      reports
+        .map((item) => buildSandboxBriefing(item))
+        .filter((item): item is LibraryBriefing => item !== null),
+    [reports],
+  );
+
+  const effectiveCompareIds = useMemo(
+    () =>
+      reconcileVisibleSelection(
+        selectedCompareIds,
+        comparisonEligibleBriefings.map((item) => item.id),
+      ).slice(0, MAX_COMPARISON_REPORTS),
+    [comparisonEligibleBriefings, selectedCompareIds],
+  );
+
+  const comparedBriefings = useMemo(
+    () =>
+      effectiveCompareIds
+        .map((id) => comparisonEligibleBriefings.find((item) => item.id === id))
+        .filter((item): item is LibraryBriefing => item !== undefined),
+    [comparisonEligibleBriefings, effectiveCompareIds],
   );
 
   const effectiveExportSelection = useMemo(
@@ -208,6 +377,13 @@ export default function LocalSandboxPage() {
       setReports(reset.reports);
       setStorageMode(reset.storageMode);
       setSelectedExportIds([]);
+      setPendingSourceFocus(null);
+      setSelectedCompareIds(
+        reset.reports
+          .filter((item) => canBrief(item, 'comparison'))
+          .slice(0, MAX_COMPARISON_REPORTS)
+          .map((item) => item.id),
+      );
       setQueryState({ ...defaultSandboxQuery });
       setSelectedId(reset.reports[0]?.id ?? '');
       setStatusNotice('Local sandbox reset to the deterministic baseline corpus.');
@@ -242,6 +418,36 @@ export default function LocalSandboxPage() {
     setSelectedExportIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
     );
+  }
+
+  function toggleCompareRecord(id: string) {
+    setSelectedCompareIds((current) => {
+      const reconciled = reconcileVisibleSelection(
+        current,
+        comparisonEligibleBriefings.map((item) => item.id),
+      );
+      if (reconciled.includes(id)) {
+        return reconciled.filter((item) => item !== id);
+      }
+      if (reconciled.length >= MAX_COMPARISON_REPORTS) {
+        return reconciled;
+      }
+      return [...reconciled, id];
+    });
+  }
+
+  function handleSelectFromComparison(id: string, sourceId?: string) {
+    if (!visibleReports.some((item) => item.id === id)) {
+      setQueryState({ ...defaultSandboxQuery });
+    }
+    setSelectedId(id);
+    setDispositionFailed(false);
+    if (sourceId) {
+      const request = ++nextSourceFocusRequestRef.current;
+      setPendingSourceFocus({ reportId: id, sourceId, request });
+    } else {
+      setPendingSourceFocus(null);
+    }
   }
 
   function handleWorkspaceOnlyAction() {
@@ -424,6 +630,67 @@ export default function LocalSandboxPage() {
               </button>
             ) : null}
           </div>
+        </section>
+
+        <section
+          data-contract="Sandbox.EvidenceComparison.v1"
+          aria-labelledby="sandbox-comparison-heading"
+          className="mt-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4"
+        >
+          <details className="text-sm leading-6 text-zinc-700">
+            <summary
+              id="sandbox-comparison-heading"
+              className="cursor-pointer py-1 font-semibold text-zinc-950"
+            >
+              Compare local profiles ({comparisonEligibleBriefings.length} eligible)
+            </summary>
+            <p className="mt-2 text-sm text-zinc-600">
+              Select 2 to {MAX_COMPARISON_REPORTS} admissibility-passed sandbox profiles to compare
+              verified claims offline. Blocked, unassessed, rejected, and failed profiles stay
+              excluded.
+            </p>
+            {comparisonEligibleBriefings.length < 2 ? (
+              <p className="mt-2 text-sm text-zinc-600">
+                At least 2 eligible local profiles are required to compare findings. Reset the local
+                sandbox if profiles were rejected.
+              </p>
+            ) : (
+              <>
+                <fieldset className="mt-3 flex flex-wrap gap-3">
+                  <legend className="sr-only">Eligible sandbox profiles to compare</legend>
+                  {comparisonEligibleBriefings.map((item) => {
+                    const checked = effectiveCompareIds.includes(item.id);
+                    const atLimit = !checked && effectiveCompareIds.length >= MAX_COMPARISON_REPORTS;
+                    return (
+                      <label
+                        key={item.id}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-0)] px-3 py-1.5 text-sm text-zinc-800"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={atLimit}
+                          onChange={() => toggleCompareRecord(item.id)}
+                          className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span>{item.tool_name}</span>
+                      </label>
+                    );
+                  })}
+                </fieldset>
+                {comparedBriefings.length >= 2 ? (
+                  <Comparison
+                    reports={comparedBriefings}
+                    onSelectReport={handleSelectFromComparison}
+                  />
+                ) : (
+                  <p className="mt-3 text-sm text-zinc-600">
+                    Select at least 2 profiles above to display the comparison view.
+                  </p>
+                )}
+              </>
+            )}
+          </details>
         </section>
 
         <div className="mt-8 grid gap-8 lg:grid-cols-[22rem_minmax(0,1fr)] lg:items-start">

@@ -8,6 +8,7 @@ import { api, type GenerationErrorCode } from '@/lib/api';
 import { formatProcessingTime, formatRelativeTime } from '@/lib/utils';
 import { AuthGuard } from '@/components/auth-guard';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
+import { buildFailureCategorySummary } from '@/lib/failure-taxonomy';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getRouteQualityPresentation } from '@/lib/route-quality';
 
@@ -83,6 +84,7 @@ function AnalyticsReviewWorkspace() {
     calibrationCells,
     metricSignals,
     routePresentations,
+    failureCategorySummary,
   } = React.useMemo(() => {
     const overview = analytics?.overview;
     const reportsPeriod = overview?.reports_in_period ?? 0;
@@ -172,6 +174,8 @@ function AnalyticsReviewWorkspace() {
       quality: getRouteQualityPresentation(route, routePerformance, routeLabels),
     }));
 
+    const failureCategorySummary = buildFailureCategorySummary(analytics);
+
     return {
       threatEntries,
       maxThreatCount,
@@ -183,6 +187,7 @@ function AnalyticsReviewWorkspace() {
       calibrationCells,
       metricSignals,
       routePresentations,
+      failureCategorySummary,
     };
   }, [analytics]);
 
@@ -393,6 +398,63 @@ function AnalyticsReviewWorkspace() {
           <p className="mt-4 text-sm leading-6 text-zinc-500">
             ± is the 95% Hoeffding sample-size interval on the [0%, 100%] rubric pass-rate scale (legacy routes fall back to retired 0–5 averages). Routes whose intervals overlap cannot be ranked from this window.
           </p>
+        </section>
+
+        <section
+          data-contract="Analytics.FailureCategorySummary.v1"
+          aria-labelledby="failure-category-summary-heading"
+          className="mt-10 min-w-0 border-t border-zinc-200 pt-6"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div className="max-w-2xl">
+              <h2 id="failure-category-summary-heading" className="text-base font-semibold text-zinc-950">
+                Structural failure categories
+              </h2>
+              <p className="mt-1 text-sm leading-6 text-zinc-500">
+                Content-free counts of gate holds and failed checks grouped strictly by structural
+                category. Target names, prompts, and source excerpts are excluded.
+              </p>
+            </div>
+            <p className="shrink-0 text-sm font-medium text-zinc-700 tabular-nums">
+              {failureCategorySummary.hasRecordedFailures
+                ? `${failureCategorySummary.totalRecordedFailures} recorded ${failureCategorySummary.totalRecordedFailures === 1 ? 'hold or failure' : 'holds and failures'}`
+                : failureCategorySummary.emptyStateLabel}
+            </p>
+          </div>
+
+          {failureCategorySummary.hasRecordedFailures ? (
+            <div className="mt-5 grid gap-x-8 gap-y-5 sm:grid-cols-2 xl:grid-cols-4">
+              {failureCategorySummary.categories.map((category) => (
+                <dl key={category.id} className="min-w-0 border-t border-zinc-200 pt-4">
+                  <dt className="text-sm font-medium text-zinc-700">{category.label}</dt>
+                  <dd className="mt-1 flex items-baseline gap-2">
+                    <span className="text-2xl font-semibold text-zinc-950 tabular-nums">
+                      {category.count === null ? '—' : category.count}
+                    </span>
+                    <span className="text-sm text-zinc-500 tabular-nums">
+                      {category.count === null || category.share === null
+                        ? 'Unmeasured'
+                        : `${Math.round(category.share * 100)}% of holds`}
+                    </span>
+                  </dd>
+                  <dd className="mt-1 text-sm leading-6 text-zinc-500">{category.description}</dd>
+                </dl>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-4 rounded-lg border border-dashed border-zinc-300 px-4 py-6">
+              <p className="text-sm font-medium text-zinc-950">
+                {failureCategorySummary.emptyStateLabel}
+              </p>
+              <p className="mt-1 text-sm leading-6 text-zinc-500">
+                {failureCategorySummary.measuredCategoryCount === 0
+                  ? 'No failure or gate-hold categories were measured in this window.'
+                  : failureCategorySummary.unmeasuredCategoryCount > 0
+                    ? `${failureCategorySummary.unmeasuredCategoryCount} structural ${failureCategorySummary.unmeasuredCategoryCount === 1 ? 'category remains' : 'categories remain'} unmeasured in this window; no failed checks or typed pipeline stops were recorded.`
+                    : 'No gate holds, failed binary checks, or typed pipeline failures were recorded in this window.'}
+              </p>
+            </div>
+          )}
         </section>
 
         <section

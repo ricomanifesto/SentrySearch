@@ -11,10 +11,13 @@ import {
 } from '@heroicons/react/24/outline';
 
 import { api, DASHBOARD_ANALYTICS_QUERY_KEY } from '@/lib/api';
+import { AuthContext } from '@/contexts/auth-context';
 import { formatRelativeTime } from '@/lib/utils';
 import { ActivityFeed } from '@/components/activity-feed';
+import { ActiveBriefingTriage } from '@/components/active-briefing-triage';
 import { AuthGuard } from '@/components/auth-guard';
 import { DashboardBriefingSignals } from '@/components/dashboard-briefing-signals';
+import type { WorkspaceReportMatchCandidate } from '@/lib/public-briefing-signals';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
@@ -53,9 +56,24 @@ function buildThreatCoverageRows(distribution?: Record<string, number>): ThreatC
 }
 
 export default function Dashboard() {
+  return (
+    <AuthGuard>
+      <AuthContext.Consumer>
+        {(auth) => {
+          const userId = auth?.user?.id ?? null;
+          return <DashboardWorkspace key={userId ?? 'anonymous'} userId={userId} />;
+        }}
+      </AuthContext.Consumer>
+    </AuthGuard>
+  );
+}
+
+function DashboardWorkspace({ userId }: { userId: string | null }) {
+  const isAuthenticated = Boolean(userId);
   const { data: analytics, isLoading: analyticsLoading, error: analyticsError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
+    enabled: isAuthenticated,
   });
 
   const {
@@ -64,11 +82,33 @@ export default function Dashboard() {
     error: reportsError,
     refetch: refetchReports,
   } = useQuery({
-    queryKey: ['reports', 'recent'],
+    queryKey: ['reports', 'recent', userId],
     queryFn: () => api.listReports(1, 5, {
       requires_action: true,
     }),
+    enabled: isAuthenticated,
   });
+
+  const { data: workspaceReports } = useQuery({
+    queryKey: ['reports', 'workspace-signal-index', userId],
+    queryFn: () => api.listReports(1, 100),
+    enabled: isAuthenticated,
+  });
+
+  const workspaceMatchCandidates = React.useMemo<WorkspaceReportMatchCandidate[]>(() => {
+    const byId = new Map<string, WorkspaceReportMatchCandidate>();
+    const addCandidate = (candidate: WorkspaceReportMatchCandidate) => {
+      if (candidate.id && candidate.tool_name && !byId.has(candidate.id)) {
+        byId.set(candidate.id, candidate);
+      }
+    };
+    workspaceReports?.reports.forEach(addCandidate);
+    recentReports?.reports.forEach(addCandidate);
+    analytics?.recent_activity.forEach((item) =>
+      addCandidate({ id: item.id, tool_name: item.tool_name }),
+    );
+    return Array.from(byId.values());
+  }, [analytics?.recent_activity, recentReports?.reports, workspaceReports?.reports]);
 
   const threatCoverageRows = React.useMemo(
     () => buildThreatCoverageRows(analytics?.threat_distribution),
@@ -76,7 +116,6 @@ export default function Dashboard() {
   );
 
   return (
-    <AuthGuard>
       <div data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
           <header className="max-w-2xl">
@@ -118,6 +157,8 @@ export default function Dashboard() {
           </section>
 
           <DashboardBriefingSignals analytics={analytics} isLoading={analyticsLoading} />
+
+          <ActiveBriefingTriage workspaceReports={workspaceMatchCandidates} />
 
           <div className="mt-10 grid grid-cols-1 gap-x-8 gap-y-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)]">
             <section className="min-w-0 border-t border-zinc-200 pt-6">
@@ -248,6 +289,5 @@ export default function Dashboard() {
           )}
         </div>
       </div>
-    </AuthGuard>
   );
 }
