@@ -1072,6 +1072,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
 def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
     monkeypatch, threat_profile_data, synthesis_model, recover
 ):
+    if recover:
+        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "z-ai/glm-5.3:free")
     if synthesis_model is None:
         monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
     else:
@@ -1446,10 +1448,10 @@ def test_generation_stops_when_all_captured_passages_repeat(monkeypatch):
     request.assert_not_called()
 
 
-@pytest.mark.parametrize("use_defaults", [True, False])
+@pytest.mark.parametrize("use_glm", [True, False])
 @pytest.mark.parametrize("author_override", [None, "google/gemini-helium"])
 def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
-    monkeypatch, threat_profile_data, use_defaults, author_override
+    monkeypatch, threat_profile_data, use_glm, author_override
 ):
     monkeypatch.delenv("SENTRYSEARCH_MODEL", raising=False)
     if author_override is None:
@@ -1459,12 +1461,12 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
     research_model = "google/gemini-3.5-flash-lite"
     synthesis_model = author_override or "google/gemini-3.5-flash-lite"
     primaries = (research_model, synthesis_model)
-    if use_defaults:
+    if use_glm:
         researcher = author = "z-ai/glm-5.3:free"
     else:
         researcher, author = "example/research:free", "example/author:free"
-        monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", researcher)
-        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", author)
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", researcher)
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", author)
     url = "https://research.vendor-security.com/report"
     profile = generated_embedded_profile(threat_profile_data)
     profile["webSearchSources"]["primarySources"][0].update(
@@ -1623,3 +1625,129 @@ def test_parallel_research_denial_suppresses_sibling_alternates_only_for_this_re
         requests.clear()
         result = generator._research_evidence("Example Threat")
         assert len(result.content) == requests.count(alternate) == 3
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "two_missing",
+        "all_missing",
+        "denied",
+        "ambiguous",
+        "no_passages",
+        "unknown_id",
+        "invented_text",
+        "alternate_failure",
+    ],
+)
+def test_paid_research_selects_admitted_passages_after_siblings_finish(
+    case, monkeypatch, threat_profile_data
+):
+    from src.core.openrouter_client import ModelClientError
+    from src.core.generation_failures import EvidenceUnavailableError
+
+    if case == "no_passages":
+        _repeat_captured_passages(monkeypatch)
+    url = "https://research.vendor-security.com/report"
+    profile = generated_embedded_profile(threat_profile_data)
+    profile["webSearchSources"]["primarySources"][0].update(
+        {"url": url, "domain": "research.vendor-security.com"}
+    )
+    profile["referencesAndIntelligenceSharing"]["sources"][0]["url"] = url
+    profile["operationalGuidance"]["communityResources"][0]["url"] = url
+    requests = []
+    paid = "deepseek/deepseek-v4.1-flash-1214"
+    from src.core.threat_profile_generator import capture_source_snapshots as capture
+
+    captured = []
+
+    def observe(sources):
+        captured.extend(sources)
+        return capture(sources)
+
+    monkeypatch.setattr("src.core.threat_profile_generator.capture_source_snapshots", observe)
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        message = {}
+        usage: dict[str, object] = {
+            "prompt_tokens": 100,
+            "completion_tokens": 10,
+            "total_tokens": 110,
+        }
+        if "tools" in body:
+            assert body["model"] != paid
+            prompt = body["messages"][-1]["content"]
+            if case == "all_missing" or "Observed technical behavior" in prompt:
+                return httpx.Response(429, json={"error": {"code": 429}})
+            if "Detection, mitigation," in prompt:
+                if case == "denied":
+                    return httpx.Response(403)
+                if case == "ambiguous":
+                    return httpx.Response(503, json={"error": {"code": 503}, "usage": {}})
+                if case == "two_missing":
+                    return httpx.Response(503, json={"error": {"code": 503}})
+            message = {
+                "content": "Raw sibling dossier",
+                "annotations": [{"type": "url_citation", "url_citation": {"url": url}}],
+            }
+            usage["server_tool_use"] = {"web_search_requests": 1}
+        elif body["model"] == paid:
+            assert len(requests) == 4
+            assert len(captured) == 1
+            assert captured[0]["focusIndexes"] == ([2] if case == "two_missing" else [1, 2])
+            assert "MUST use web search" not in str(body)
+            assert "Raw sibling dossier" not in str(body)
+            assert "session_id" not in body and "cache_control" not in str(body)
+            assert body["provider"]["zdr"] and body["provider"]["only"] == ["digitalocean"]
+            payload = json.loads(body["messages"][-1]["content"])
+            choices = payload["passages"]
+            assert all(key.startswith("S1:") for key in choices)
+            assert "Remote access" in str(choices)
+            if case == "alternate_failure":
+                return httpx.Response(503, json={"error": {"code": 503}})
+            selection: dict[str, object] = {
+                "citations": ["unknown" if case == "unknown_id" else next(iter(choices))]
+            }
+            if case == "invented_text":
+                selection["findings"] = "invented"
+            message = {"content": json.dumps(selection)}
+            usage.update(cost=0.00002, is_byok=False)
+        else:
+            assert "Selected captured passages" in str(body["messages"])
+            message = {"content": json.dumps(profile)}
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "provider": "DigitalOcean" if body["model"] == paid else "Google AI Studio",
+                "choices": [{"finish_reason": "stop", "message": message}],
+                "usage": usage,
+            },
+        )
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr("src.core.threat_profile_generator.create_model_client", lambda: client)
+        generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+        generator.enable_quality_control = False
+        if case in ("valid", "two_missing"):
+            report = generator.get_threat_intelligence("Example Threat")
+            assert report["evidenceAdmissibility"]["status"] == "passed"
+            assert "Technical behavior" in report["researchPlan"]["remainingGaps"]
+            assert ("Detection and response" in report["researchPlan"]["remainingGaps"]) == (
+                case == "two_missing"
+            )
+            assert report["_research_route"]["used_fallback"]
+            assert sum(call.web_search_calls for call in client.call_log) == (
+                1 if case == "two_missing" else 2
+            )
+            assert len(requests) == 5
+        else:
+            with pytest.raises((ModelClientError, EvidenceUnavailableError)):
+                generator.get_threat_intelligence("Example Threat")
+            assert len(requests) <= 4
+    assert len([r for r in requests if r["model"] == paid]) == int(
+        case in ("valid", "two_missing", "unknown_id", "invented_text", "alternate_failure")
+    )

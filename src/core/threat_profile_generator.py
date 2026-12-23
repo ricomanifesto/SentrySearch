@@ -15,6 +15,8 @@ from threading import Event
 from types import SimpleNamespace
 from src.core.openrouter_client import (
     MAX_COMPLETION_TOKENS,
+    ModelRetryableError,
+    confirmed_rejection,
     create_model_client,
     evaluation_request_options,
     evidence_correction_options,
@@ -36,7 +38,7 @@ from src.core.section_validator import apply_recommendation_integrity_gate
 from src.core.generation_run import GenerationRun
 from src.core.trace_exporter import get_trace_exporter, project_trace
 from src.core.performance_metrics import PerformanceTracker, project_metrics
-from src.domain.model_calls import ModelCall
+from src.domain.model_calls import ModelCall, USAGE_FIELDS
 from src.core.threat_profile_schema import (
     EmbeddedEvidenceCorrection,
     InvalidPassageSelection,
@@ -814,9 +816,9 @@ class ThreatProfileGenerator(RetryingModelRequests):
             metrics = project_metrics(run, calls)
             tracker.write(metrics)
             logger.debug(
-                "Request completed - Latency: %sms, Cost: $%.4f",
+                "Request completed - Latency: %sms, Cost: %s",
                 metrics.latency_ms,
-                metrics.total_cost,
+                "unknown" if metrics.total_cost is None else f"${metrics.total_cost:.4f}",
             )
         exporter = getattr(self, "trace_exporter", None)
         if not getattr(self, "enable_tracing", False) or exporter is None:
@@ -913,8 +915,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         ]
 
         responses: dict[int, SimpleNamespace] = {}
+        rejected: dict[int, ModelRetryableError] = {}
         options = research_request_options()
-        if options.get("free_fallback_model"):
+        if options.get("free_fallback_model") or options.get("paid_fallback_model"):
             # A refusal stops pending searches for this report only.
             options["access_denied"] = Event()
         with ThreadPoolExecutor(max_workers=len(prompts)) as executor:
@@ -930,24 +933,25 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 for index, prompt in enumerate(prompts)
             }
             for future in as_completed(futures):
-                responses[futures[future]] = future.result()
+                index = futures[future]
+                try:
+                    responses[index] = future.result()
+                except ModelRetryableError as error:
+                    if not options.get("paid_fallback_model") or not confirmed_rejection(
+                        error, options["model"]
+                    ):
+                        raise
+                    rejected[index] = error
 
-        ordered = [responses[index] for index in range(len(prompts))]
+        if not responses:
+            raise rejected[0]
+        ordered = [responses[index] for index in sorted(responses)]
         content = []
         sources_by_url: dict[str, dict] = {}
         tool_events = []
-        usage_fields = (
-            "input_tokens",
-            "output_tokens",
-            "cached_tokens",
-            "cache_write_tokens",
-            "reasoning_tokens",
-            "web_search_calls",
-            "total_tokens",
-        )
-        usage_totals = {field: 0 for field in usage_fields}
+        usage_totals = {field: 0 for field in USAGE_FIELDS}
 
-        for index, response in enumerate(ordered, start=1):
+        for index, response in sorted(responses.items()):
             response_text = "\n".join(
                 str(getattr(block, "text", "")).strip()
                 for block in getattr(response, "content", [])
@@ -955,10 +959,12 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             )
             response_sources = list(getattr(response, "web_search_sources", None) or [])
             if not response_text or not response_sources:
-                raise ValueError(f"OpenRouter research focus {index} returned incomplete evidence")
+                raise ValueError(
+                    f"OpenRouter research focus {index + 1} returned incomplete evidence"
+                )
 
             content.append(
-                SimpleNamespace(type="text", text=f"RESEARCH FOCUS {index}\n{response_text}")
+                SimpleNamespace(type="text", text=f"RESEARCH FOCUS {index + 1}\n{response_text}")
             )
             for source in response_sources:
                 url = (
@@ -966,15 +972,16 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 )
                 previous = sources_by_url.get(url, {})
                 if url:
-                    indexes = sorted({*previous.get("focusIndexes", []), index - 1})
+                    indexes = sorted({*previous.get("focusIndexes", []), index})
                     record = previous if contains_virtual_event_promotion(previous) else source
                     sources_by_url[url] = {**record, "focusIndexes": indexes}
             tool_events.extend(list(getattr(response, "tool_events", None) or []))
-            for field in usage_fields:
+            for field in USAGE_FIELDS:
                 usage_totals[field] += int(getattr(response.usage, field, 0) or 0)
 
         return SimpleNamespace(
             content=content,
+            rejected=rejected,
             parsed=None,
             web_search_sources=list(sources_by_url.values()),
             tool_events=tool_events,
@@ -985,6 +992,38 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             ),
             router_metadata={},
             usage=SimpleNamespace(**usage_totals),
+        )
+
+    def _select_recovery_passages(
+        self,
+        research: SimpleNamespace,
+        options: ResearchOptions,
+        passages: dict[str, dict[str, str]],
+    ) -> str:
+        """Select from this run's admitted evidence without claiming another search."""
+        offered = {
+            f"{source_id}:{passage_id}": text
+            for source_id, choices in passages.items()
+            for passage_id, text in choices.items()
+        }
+        # Each catalog entry is already length bounded. Limit the selection request too.
+        offered = dict(list(offered.items())[:48])
+        if not offered:
+            raise EvidenceUnavailableError("No admitted passages for research recovery")
+        response = self.client.recover_research(
+            research.rejected, options=options, passages=offered
+        )
+        selected = response.parsed.citations
+        if len(set(selected)) != len(selected) or not set(selected) <= offered.keys():
+            raise EvidenceUnavailableError("Invalid recovery passage selection")
+        for field in USAGE_FIELDS:
+            setattr(
+                research.usage,
+                field,
+                getattr(research.usage, field) + getattr(response.usage, field),
+            )
+        return "\n\nSelected captured passages (no additional searches):\n" + "\n".join(
+            f"{key} {offered[key]}" for key in selected
         )
 
     def _synthesize_validated_profile(
@@ -1470,6 +1509,12 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 sort_keys=True,
             )
 
+            if getattr(research_response, "rejected", None):
+                _require_passage_choices(research_sources, source_catalog, source_observations)
+                research_text += self._select_recovery_passages(
+                    research_response, research_options, passages
+                )
+
             prompt = synthesis_prompt(
                 tool_name,
                 research_text=research_text,
@@ -1498,16 +1543,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 emit_progress=emit_progress,
             )
 
-            usage_fields = (
-                "input_tokens",
-                "output_tokens",
-                "cached_tokens",
-                "cache_write_tokens",
-                "reasoning_tokens",
-                "web_search_calls",
-                "total_tokens",
-            )
-            for usage_field in usage_fields:
+            for usage_field in USAGE_FIELDS:
                 setattr(
                     response.usage,
                     usage_field,

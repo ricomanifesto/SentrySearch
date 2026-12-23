@@ -51,6 +51,7 @@ class ModelCall:
     reasoning_tokens: int = 0
     web_search_calls: int = 0
     total_tokens: int = 0
+    cost_usd: float | None = None
 
     @property
     def succeeded(self) -> bool:

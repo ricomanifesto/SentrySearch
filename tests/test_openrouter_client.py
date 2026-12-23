@@ -115,7 +115,7 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
 
     assert research_request_options() == {
         "model": "google/gemini-3.5-flash-lite",
-        "free_fallback_model": "z-ai/glm-5.3:free",
+        "paid_fallback_model": "deepseek/deepseek-v4.1-flash-1214",
         "route_purpose": "research",
         "reasoning": {"effort": "high"},
         "max_tokens": 16384,
@@ -126,7 +126,7 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
     }
     assert synthesis_request_options() == {
         "model": "google/gemini-3.5-flash-lite",
-        "free_fallback_model": "z-ai/glm-5.3:free",
+        "paid_fallback_model": "deepseek/deepseek-v4.1-flash-1214",
         "route_purpose": "synthesis",
         "reasoning": {"effort": "high"},
         "provider": {
@@ -1238,9 +1238,10 @@ def test_free_alternate_is_independently_configurable_for_each_authoring_route(
     custom = options[purpose]("example/custom")
     variable = f"SENTRYSEARCH_{purpose.upper()}_FALLBACK_MODEL"
     monkeypatch.setenv(variable, "   ")
-    assert options[purpose]()["free_fallback_model"] == "z-ai/glm-5.3:free"
+    assert options[purpose]()["paid_fallback_model"] == "deepseek/deepseek-v4.1-flash-1214"
     monkeypatch.setenv(variable, " off ")
     assert "free_fallback_model" not in options[purpose]()
+    assert "paid_fallback_model" not in options[purpose]()
     for name, build in options.items():
         assert (build() != before[name]) == (name == purpose)
     monkeypatch.setenv(variable, "example/standby:free")
@@ -1479,9 +1480,10 @@ def test_explicit_gemini_author_keeps_provider_limits_and_recovery(monkeypatch, 
     assert options["provider"] == {"only": ["google-ai-studio"], "allow_fallbacks": False}
     assert options["reasoning"] == {"effort": "high"}
     assert options["max_tokens"] == 16384
-    assert options["free_fallback_model"] == "z-ai/glm-5.3:free"
+    assert options["paid_fallback_model"] == "deepseek/deepseek-v4.1-flash-1214"
     monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "off")
     assert "free_fallback_model" not in synthesis_request_options()
+    assert "paid_fallback_model" not in synthesis_request_options()
 
 
 def test_off_restores_primary_only_truncation_retry(monkeypatch):
@@ -1526,7 +1528,8 @@ def _search_charge(count=2):
 
 @pytest.mark.parametrize("field", ["server_tool_use_details", "server_tool_use"])
 @pytest.mark.parametrize("cap", [1, 3, 6])
-def test_free_standby_accepts_only_bounded_hosted_search_fees(field, cap):
+def test_free_standby_accepts_only_bounded_hosted_search_fees(field, cap, monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "z-ai/glm-5.3:free")
     requests = []
     count = min(cap, 3)
     body = chat_response("research", model="z-ai/glm-5.3:free")
@@ -1567,7 +1570,8 @@ def test_free_standby_accepts_only_bounded_hosted_search_fees(field, cap):
         _search_charge(4),
     ],
 )
-def test_free_standby_rejects_inconsistent_search_fees(changes):
+def test_free_standby_rejects_inconsistent_search_fees(changes, monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "z-ai/glm-5.3:free")
     requests = []
     body = chat_response("research", model="z-ai/glm-5.3:free")
     body["usage"] = {**_search_charge(), **changes}
@@ -1591,7 +1595,10 @@ def test_free_standby_rejects_inconsistent_search_fees(changes):
         ([{"type": "web_search"}, {"type": "openrouter:web_fetch"}], 1),
     ],
 )
-def test_free_standby_never_accepts_search_fees_outside_the_actual_request(tools, attempts):
+def test_free_standby_never_accepts_search_fees_outside_the_actual_request(
+    tools, attempts, monkeypatch
+):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "z-ai/glm-5.3:free")
     body = chat_response("research", model="z-ai/glm-5.3:free")
     body["usage"] = _search_charge()
     requests = []
@@ -1603,7 +1610,8 @@ def test_free_standby_never_accepts_search_fees_outside_the_actual_request(tools
 
 
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "0.0140000000000000001"])
-def test_free_standby_requires_exact_finite_search_fee(number):
+def test_free_standby_requires_exact_finite_search_fee(number, monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "z-ai/glm-5.3:free")
     body = chat_response("research", model="z-ai/glm-5.3:free")
     body["usage"] = _search_charge()
     body["usage"]["cost"] = "REPLACE_COST"
@@ -1620,3 +1628,339 @@ def test_free_standby_requires_exact_finite_search_fee(number):
             )
         assert len(client.call_log) == 2
         assert not any(call.succeeded for call in client.call_log)
+
+
+PAID_BACKUP = "deepseek/deepseek-v4.1-flash-1214"
+
+
+def paid_completion():
+    body = chat_response('{"value":"complete"}', model=PAID_BACKUP)
+    body["provider"] = "DigitalOcean"
+    body["usage"].update(cost=0.00001, is_byok=False)
+    return body
+
+
+def test_paid_backup_caps_full_context_and_records_discounted_invoice():
+    from src.core.generation_run import GenerationRun
+    from src.core.performance_metrics import project_metrics
+
+    requests = []
+
+    def respond(request):
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(503, json={"error": {"code": 503}})
+        return httpx.Response(200, json=paid_completion())
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        response = client.messages.create(
+            **synthesis_request_options(),
+            max_tokens=65536,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "evidence", "cache_control": {"type": "ephemeral"}}
+                    ],
+                }
+            ],
+            response_format=StructuredResult,
+            session_id="original",
+            metadata={"private": "metadata"},
+            plugins=[{"id": "web"}],
+            tool_choice="auto",
+        )
+    primary, paid = requests
+    assert primary["model"] == "google/gemini-3.5-flash-lite"
+    assert paid == {
+        "model": PAID_BACKUP,
+        "provider": {
+            "only": ["digitalocean"],
+            "allow_fallbacks": False,
+            "data_collection": "deny",
+            "zdr": True,
+            "require_parameters": True,
+            "max_price": {"prompt": 0.15, "completion": 0.60, "request": 0, "image": 0},
+        },
+        "messages": [{"role": "user", "content": "evidence"}],
+        "response_format": primary["response_format"],
+        "max_tokens": 65536,
+        "stream": False,
+    }
+    assert response.parsed == StructuredResult(value="complete")
+    assert response.usage.cost == response.model_call.cost_usd == 0.00001
+    run = GenerationRun(tool_name="Example", model=primary["model"])
+    run.start_metrics()
+    run.api_ended_clock = run.metrics_started_clock + 1
+    assert project_metrics(run, client.call_log).total_cost == 0.00001
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model": "other/model"},
+        {"provider": "other"},
+        {"usage": None},
+        {"usage": {}},
+        {"usage": {"cost": True}},
+        {"usage": {"cost": "0.00001"}},
+        {"usage": {"cost": -0.001}},
+        {"usage": {"cost": 0.00001351}},
+        {"usage": {"cost": 0.21}},
+        {"usage": {"prompt_tokens": 0}},
+        {"usage": {"prompt_tokens": 1048577, "total_tokens": 1048597}},
+        {"usage": {"completion_tokens": 16385, "total_tokens": 16395}},
+        {"usage": {"completion_tokens": True}},
+        {"usage": {"prompt_tokens": 10.0}},
+        {"usage": {"total_tokens": 25}},
+        {"usage": {"is_byok": True}},
+        {"usage": {"is_byok": 0}},
+        {"usage": {"cost_details": {"server_tool_cost": 0.00001}}},
+        {"usage": {"cost_details": {"upstream_inference_request_cost": 0.00001}}},
+        {"usage": {"server_tool_use": {"web_search_requests": 1}}},
+        {"usage": {"completion_tokens_details": {"reasoning_tokens": 21}}},
+        {"usage": {"prompt_tokens_details": {"cache_write_tokens": 1}}},
+        {"usage": {"cost_details": {"other": 0.00001}}},
+        {"choices": [{"finish_reason": "length", "message": {"content": "partial"}}]},
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "result", "annotations": [{"type": "url_citation"}]},
+                }
+            ]
+        },
+    ],
+)
+def test_paid_backup_fails_closed_on_inconsistent_receipts(changes):
+    body = paid_completion()
+    if changes.get("usage"):
+        body["usage"].update(changes["usage"])
+    else:
+        body.update(changes)
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(429, json={"error": {"code": 429}})
+        return httpx.Response(200, json=body)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ModelClientError):
+            client.messages.create(
+                **synthesis_request_options(), messages=[{"content": "evidence"}]
+            )
+    assert [item["model"] for item in requests] == ["google/gemini-3.5-flash-lite", PAID_BACKUP]
+    assert not any(call.succeeded for call in client.call_log)
+
+
+@pytest.mark.parametrize(
+    "failure", ["custom_url", "tools", "cap", "timeout", "ambiguous", "denied", "alternate_failure"]
+)
+def test_paid_backup_never_replays_on_unknown_completion_or_retries_backup(failure):
+    from threading import Event
+    from src.core.model_retry import RetryingModelRequests
+
+    denied = Event()
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if failure == "timeout":
+            raise httpx.ReadTimeout("unknown")
+        if failure == "denied":
+            denied.set()
+        if failure == "ambiguous":
+            return httpx.Response(429, json={"error": {"code": 429}, "usage": {}})
+        return httpx.Response(429, json={"error": {"code": 429}})
+
+    with ModelClient(
+        api_key="test-key",
+        base_url="https://openrouter.test/api/v1" if failure == "custom_url" else None,
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        caller = RetryingModelRequests()
+        caller.client = client
+        with pytest.raises(ModelClientError):
+            caller._request_model(
+                **synthesis_request_options(),
+                messages=[{"content": "evidence"}],
+                tools=[{"type": "web_search"}] if failure == "tools" else [],
+                max_tokens=65537 if failure == "cap" else 100,
+                access_denied=denied,
+            )
+    assert len(requests) == (2 if failure == "alternate_failure" else 1)
+    assert len(client.call_log) == len(requests)
+
+
+def test_paid_synthesis_slot_survives_correction_and_resets_next_report():
+    from src.core.openrouter_client import evidence_correction_options
+
+    requests = []
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        requests.append(model)
+        if model != PAID_BACKUP:
+            return httpx.Response(429, json={"error": {"code": 429}})
+        body = paid_completion()
+        body["usage"]["cost_details"] = {
+            "upstream_inference_cost": None,
+            "upstream_inference_prompt_cost": 0.0000015,
+            "upstream_inference_completions_cost": 0.000012,
+            "server_tool_cost": None,
+        }
+        return httpx.Response(200, json=body)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        client.bind_call_log([])
+        client.messages.create(**synthesis_request_options(), messages=[{"content": "first"}])
+        with pytest.raises(ModelClientError):
+            client.messages.create(
+                **evidence_correction_options(), messages=[{"content": "correction"}]
+            )
+        assert len(client.call_log) == 3
+        client.bind_call_log([])
+        client.messages.create(**synthesis_request_options(), messages=[{"content": "next"}])
+        assert len(client.call_log) == 2
+    primary = "google/gemini-3.5-flash-lite"
+    assert requests == [primary, PAID_BACKUP, primary, primary, PAID_BACKUP]
+
+
+@pytest.mark.parametrize("content", ['{"value":1', '{"value":1,"value":2}', '{"value":NaN}'])
+def test_paid_json_mode_never_repairs_partial_or_ambiguous_backup(content):
+    def respond(request):
+        if json.loads(request.content)["model"] != PAID_BACKUP:
+            return httpx.Response(503, json={"error": {"code": 503}})
+        body = paid_completion()
+        body["choices"][0]["message"]["content"] = content
+        return httpx.Response(200, json=body)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ModelClientError):
+            client.messages.create(
+                **synthesis_request_options(),
+                messages=[{"content": "evidence"}],
+                response_format=StructuredResult,
+                strict_response_schema=False,
+            )
+        assert len(client.call_log) == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "stale",
+        "late",
+        "other_client",
+        "synthesis",
+        "forged",
+        "copied",
+        "no_search",
+        "no_event",
+        "denied",
+        "reused",
+    ],
+)
+def test_recovery_rejection_belongs_to_one_live_search(case):
+    from threading import Event
+
+    paid_calls = []
+    denied = Event()
+
+    def respond(request):
+        body = json.loads(request.content)
+        if body["model"] == PAID_BACKUP:
+            paid_calls.append(body)
+            result = paid_completion()
+            result["choices"][0]["message"]["content"] = '{"citations":["S1:0123456789abcdef"]}'
+            return httpx.Response(200, json=result)
+        if case == "late":
+            client.bind_call_log([])
+        return httpx.Response(503, json={"error": {"code": 503}})
+
+    with (
+        ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client,
+        ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as other,
+    ):
+        client.bind_call_log([])
+        if case == "forged":
+            rejection = ModelRetryableError(
+                "made up", response=httpx.Response(503, json={"error": {"code": 503}})
+            )
+        else:
+            options = (
+                synthesis_request_options() if case == "synthesis" else research_request_options()
+            )
+            with pytest.raises(ModelRetryableError) as info:
+                client.messages.create(
+                    **options,
+                    tools=[] if case == "no_search" else [{"type": "web_search"}],
+                    messages=[{"content": "research"}],
+                    access_denied=None if case == "no_event" else denied,
+                )
+            rejection = info.value
+            if case == "copied":
+                rejection = ModelRetryableError("copy", response=rejection.response)
+        if case == "denied":
+            denied.set()
+        if case == "stale":
+            client.bind_call_log([])
+        target = other if case == "other_client" else client
+
+        def recover():
+            from src.core.research_plan import DEFAULT_RESEARCH
+
+            return target.recover_research(
+                {0: rejection},
+                options=DEFAULT_RESEARCH,
+                passages={"S1:0123456789abcdef": "Captured evidence"},
+            )
+
+        if case == "reused":
+            recover()
+            assert len(paid_calls) == 1
+            paid_calls.clear()
+        with pytest.raises(ModelClientError):
+            recover()
+        assert not paid_calls
+
+
+@pytest.mark.parametrize("case", ["length", "malformed", "missing", "byok", "timeout"])
+def test_paid_failure_distinguishes_known_charges_from_missing_receipts(case):
+    from src.core.generation_run import GenerationRun
+    from src.core.performance_metrics import PerformanceTracker, project_metrics
+
+    def respond(request):
+        if json.loads(request.content)["model"] != PAID_BACKUP:
+            return httpx.Response(429, json={"error": {"code": 429}})
+        if case == "timeout":
+            raise httpx.ReadTimeout("unknown")
+        body = paid_completion()
+        body["usage"].update(
+            prompt_tokens=100, completion_tokens=10, total_tokens=110, cost=0.00002
+        )
+        if case == "length":
+            body["choices"][0]["finish_reason"] = "length"
+        if case == "malformed":
+            body["choices"] = []
+        if case == "missing":
+            del body["usage"]["cost"]
+        if case == "byok":
+            body["is_byok"] = True
+        return httpx.Response(200, json=body)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ModelClientError):
+            client.messages.create(
+                **synthesis_request_options(), messages=[{"content": "evidence"}]
+            )
+    assert len(client.call_log) == 2 and not client.call_log[-1].succeeded
+    run = GenerationRun(tool_name="Example", model="google/gemini-3.5-flash-lite")
+    metrics = project_metrics(run, client.call_log)
+    expected = 0.00002 if case in ("length", "malformed") else None
+    assert client.call_log[-1].cost_usd == expected
+    assert metrics.reported_inference_cost == metrics.total_cost == expected
+    assert PerformanceTracker().generate_evaluation_summary([metrics])["total_cost_usd"] == expected

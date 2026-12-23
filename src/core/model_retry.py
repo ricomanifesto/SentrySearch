@@ -96,7 +96,7 @@ class RetryingModelRequests:
         **kwargs: Any,
     ) -> Any:
         # The client owns the complete two-attempt budget on opted-in routes.
-        if kwargs.get("free_fallback_model"):
+        if kwargs.get("free_fallback_model") or kwargs.get("paid_fallback_model"):
             return self.client.messages.create(**kwargs)
         return call_with_model_retry(
             lambda: self.client.messages.create(**kwargs),

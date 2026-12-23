@@ -8,8 +8,9 @@ telemetry, and safe provider-error mapping without an intermediary model SDK.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as data_field
 from decimal import Decimal, InvalidOperation
+import json
 import math
 import os
 import re
@@ -23,6 +24,8 @@ from uuid import uuid4
 import httpx
 from pydantic import ValidationError
 
+from src.core import paid_backup
+from src.core.research_plan import ResearchOptions
 from src.core.tls import default_verify_context
 from src.domain.model_calls import ModelCall, route_provenance
 from src.domain.model_routes import (
@@ -41,7 +44,7 @@ DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 DEFAULT_GENERATION_PROVIDER = "google-ai-studio"
 MODEL_ENV_VAR = "SENTRYSEARCH_MODEL"
 DEFAULT_SYNTHESIS_MODEL = "google/gemini-3.5-flash-lite"
-DEFAULT_GENERATION_FALLBACK = "z-ai/glm-5.3:free"
+GLM_FREE_MODEL = "z-ai/glm-5.3:free"
 PINNED_SYNTHESIS_MODELS = (DEFAULT_SYNTHESIS_MODEL, "google/gemini-helium")
 DEFAULT_SYNTHESIS_PROVIDER = "google-ai-studio"
 SYNTHESIS_MODEL_ENV_VAR = "SENTRYSEARCH_SYNTHESIS_MODEL"
@@ -156,12 +159,16 @@ def _generation_request_options(
         return options
     options["provider"] = {"only": [default_provider], "allow_fallbacks": False}
     variable = f"SENTRYSEARCH_{purpose.value.upper()}_FALLBACK_MODEL"
-    alternate = os.getenv(variable, "").strip() or DEFAULT_GENERATION_FALLBACK
-    if alternate.lower() != "off":
+    alternate = os.getenv(variable, "").strip() or paid_backup.MODEL
+    if alternate == paid_backup.MODEL:
+        options["paid_fallback_model"] = alternate
+    elif alternate.lower() != "off":
         if alternate.lower().startswith("openrouter/") or not re.fullmatch(
             r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*:free", alternate
         ):
-            raise ModelRequestRejectedError(f"{variable} requires one explicit :free model")
+            raise ModelRequestRejectedError(
+                f"{variable} requires the capped backup, off or one explicit :free model"
+            )
         options["free_fallback_model"] = alternate
     return options
 
@@ -173,6 +180,20 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(fields) != len(pairs):
         raise ModelRequestRejectedError("Ambiguous OpenRouter response")
     return fields
+
+
+def _require_complete_json(text: str) -> None:
+    """A paid answer must be a single object before any domain-level repair."""
+
+    def reject_constant(_: str) -> None:
+        raise ValueError("Nonfinite JSON number")
+
+    try:
+        value = json.loads(text, object_pairs_hook=_unique_fields, parse_constant=reject_constant)
+    except (ValueError, RecursionError) as error:
+        raise ModelOutputError("Malformed backup JSON") from error
+    if not isinstance(value, dict):
+        raise ModelOutputError("Unexpected backup JSON shape")
 
 
 def _validate_completion_entry(entry: dict[str, Any]) -> None:
@@ -315,11 +336,16 @@ def _validate_authoring_response(
         raise ModelOutputError("Ambiguous OpenRouter completion")
     if body.get("model") != request["model"]:
         raise ModelRequestRejectedError("Unexpected OpenRouter response model")
-    if request["model"] == alternate and not _valid_alternate_cost(body.get("usage", {}), request):
+    if request["model"] != alternate:
+        return
+    if alternate == paid_backup.MODEL:
+        if choices[0]["message"].get("annotations"):
+            raise ModelRequestRejectedError("Unexpected backup annotations")
+    elif not _valid_alternate_cost(body.get("usage", {}), request):
         raise ModelRequestRejectedError("Unexpected OpenRouter alternate cost")
 
 
-def _explicit_rejection(error: ModelClientError, selected_model: str) -> bool:
+def confirmed_rejection(error: ModelClientError, selected_model: str) -> bool:
     """Only replay a rejected request, never an ambiguous or partial completion."""
 
     response = getattr(error, "response", None)
@@ -456,6 +482,26 @@ def create_model_client() -> "ModelClient":
     return ModelClient()
 
 
+@dataclass
+class _Run:
+    """Keep late replies and deferred rejections attached to their original report."""
+
+    calls: list[ModelCall]
+    paid_attempts: set[ModelRoutePurpose] = data_field(default_factory=set)
+    searches: list[tuple[ModelRetryableError, Event]] = data_field(default_factory=list)
+
+    def claim_searches(self, rejections: tuple[ModelRetryableError, ...]) -> Event:
+        events = [
+            event
+            for error, event in self.searches
+            if any(error is rejected for rejected in rejections)
+        ]
+        if not events or len(events) != len(rejections) or len(set(events)) != 1:
+            raise ModelRequestRejectedError("Missing active research rejection")
+        self.searches.clear()
+        return events[0]
+
+
 class ModelClient:
     """Native OpenRouter adapter with the message surface used by the app."""
 
@@ -483,7 +529,8 @@ class ModelClient:
         self._http_client: httpx.Client | None = None
         # The run that owns this client binds its own log; appends are atomic,
         # so the concurrent research requests need no lock.
-        self.call_log: list[ModelCall] = []
+        self._run = _Run([])
+        self._budget_lock = Lock()
         self.messages = _Messages(self)
 
     def _get_http_client(self) -> httpx.Client:
@@ -517,11 +564,47 @@ class ModelClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-    def bind_call_log(self, calls: list[ModelCall]) -> list[ModelCall]:
-        """Record every following request attempt into ``calls`` and return it."""
+    @property
+    def call_log(self) -> list[ModelCall]:
+        return self._run.calls
 
-        self.call_log = calls
+    def bind_call_log(self, calls: list[ModelCall]) -> list[ModelCall]:
+        """Record every following request attempt into `calls` and return it."""
+        with self._budget_lock:
+            if self.call_log is not calls:
+                self._run = _Run(calls)
         return calls
+
+    def _reserve_backup(
+        self,
+        run: _Run,
+        purpose: ModelRoutePurpose | None,
+        rejections: tuple[ModelRetryableError, ...],
+        access_denied: Event | None,
+    ) -> Event | None:
+        """Claim one attempt against the same live run, including correction passes."""
+        with self._budget_lock:
+            if run is not self._run or purpose is None or purpose in run.paid_attempts:
+                raise ModelRequestRejectedError("Backup budget unavailable")
+            if purpose == ModelRoutePurpose.RESEARCH:
+                access_denied = run.claim_searches(rejections)
+            run.paid_attempts.add(purpose)
+            return access_denied
+
+    def _remember_search(
+        self, run: _Run, request: dict[str, Any], error: ModelClientError, denied: Event | None
+    ) -> None:
+        tools = request.get("tools", [])
+        if (
+            not isinstance(error, ModelRetryableError)
+            or denied is None
+            or len(tools) != 1
+            or tools[0].get("type") != "openrouter:web_search"
+        ):
+            return
+        with self._budget_lock:
+            if run is self._run and not denied.is_set():
+                run.searches.append((error, denied))
 
     def spending_limit_exhausted(self) -> bool | None:
         """Check the active key once. Unknown metadata must not disable scoring."""
@@ -598,40 +681,86 @@ class ModelClient:
         self, *, access_denied: Event | None = None, **kwargs: Any
     ) -> SimpleNamespace:
         """Generate a message through OpenRouter's Chat Completions API."""
-        route_purpose = (
-            ModelRoutePurpose(kwargs["route_purpose"])
-            if kwargs.get("route_purpose") is not None
-            else None
+        return self._dispatch(kwargs, access_denied=access_denied)
+
+    def recover_research(
+        self,
+        rejected: dict[int, ModelRetryableError],
+        *,
+        options: ResearchOptions,
+        passages: dict[str, str],
+    ) -> SimpleNamespace:
+        """Select admitted passages only for this report's rejected search requests."""
+        route = research_request_options()
+        if not route.get("paid_fallback_model") or not rejected:
+            raise ModelRequestRejectedError("Missing configured research recovery")
+        try:
+            selection = paid_backup.selection_request(options, tuple(rejected), passages)
+        except ValueError as error:
+            raise ModelRequestRejectedError("Invalid research recovery input") from error
+        return self._dispatch(
+            {**route, **selection},
+            access_denied=None,
+            rejections=tuple(rejected.values()),
         )
+
+    @staticmethod
+    def _candidates(
+        kwargs: dict[str, Any],
+        purpose: ModelRoutePurpose | None,
+        resume_research: bool,
+    ) -> tuple[list[str], str | None]:
         fallback_models = [
             str(model).strip()
             for model in kwargs.get("fallback_models") or []
             if str(model).strip()
         ]
-        free_fallback = kwargs.get("free_fallback_model")
-        if "free_fallback_model" in kwargs:
-            if (
-                not free_fallback
-                or fallback_models
-                or route_purpose
-                not in (
-                    ModelRoutePurpose.RESEARCH,
-                    ModelRoutePurpose.SYNTHESIS,
-                )
-            ):
-                raise ModelRequestRejectedError("Conflicting model routes")
-            expected = (
-                research_request_options()
-                if route_purpose == ModelRoutePurpose.RESEARCH
-                else synthesis_request_options()
-            )
-            if any(
-                kwargs.get(key) != expected.get(key)
-                for key in ("model", "free_fallback_model", "provider")
-            ):
-                raise ModelRequestRejectedError("Unconfigured model route")
-            fallback_models = [free_fallback]
-        attempt_limit = 1 if free_fallback else EMPTY_RESPONSE_RETRIES
+        primary = resolve_model_name(kwargs.get("model"))
+        if paid_backup.MODEL in fallback_models:
+            raise ModelRequestRejectedError("Backup requires a configured authoring route")
+        if "free_fallback_model" not in kwargs and "paid_fallback_model" not in kwargs:
+            return list(dict.fromkeys([primary, *fallback_models])), None
+        if fallback_models or purpose not in (
+            ModelRoutePurpose.RESEARCH,
+            ModelRoutePurpose.SYNTHESIS,
+        ):
+            raise ModelRequestRejectedError("Conflicting model routes")
+        expected = (
+            research_request_options()
+            if purpose == ModelRoutePurpose.RESEARCH
+            else synthesis_request_options()
+        )
+        alternate = kwargs.get("free_fallback_model") or kwargs.get("paid_fallback_model")
+        if not alternate or any(
+            kwargs.get(key) != expected.get(key)
+            for key in ("model", "free_fallback_model", "paid_fallback_model", "provider")
+        ):
+            raise ModelRequestRejectedError("Unconfigured model route")
+        if resume_research:
+            return [alternate], alternate
+        # Search prompts require a tool. Paid research resumes with admitted evidence
+        # only, and tool-dependent section enhancements have no safe alternate.
+        if alternate == paid_backup.MODEL and (
+            purpose == ModelRoutePurpose.RESEARCH or kwargs.get("tools")
+        ):
+            return [primary], alternate
+        return [primary, alternate], alternate
+
+    def _dispatch(
+        self,
+        kwargs: dict[str, Any],
+        *,
+        access_denied: Event | None,
+        rejections: tuple[ModelRetryableError, ...] = (),
+    ) -> SimpleNamespace:
+        run = self._run
+        route_purpose = (
+            ModelRoutePurpose(kwargs["route_purpose"])
+            if kwargs.get("route_purpose") is not None
+            else None
+        )
+        candidates, alternate = self._candidates(kwargs, route_purpose, bool(rejections))
+        attempt_limit = 1 if alternate else EMPTY_RESPONSE_RETRIES
         response_format = kwargs.get("response_format")
         strict_response_schema = bool(kwargs.get("strict_response_schema", True))
         request = self._request_payload(kwargs)
@@ -643,15 +772,15 @@ class ModelClient:
         )
 
         primary_model = str(request["model"])
-        candidates = list(dict.fromkeys([primary_model, *fallback_models]))
         last_error: ModelClientError | None = None
 
         for selected_model in candidates:
+            paid = alternate == selected_model == paid_backup.MODEL
             candidate_request = self._candidate_request(
                 request,
                 primary_model=primary_model,
                 selected_model=selected_model,
-                free_fallback=bool(free_fallback),
+                alternate=alternate,
             )
             state = ModelAttemptState(
                 requested_model=primary_model,
@@ -661,6 +790,10 @@ class ModelClient:
             while state.attempt < attempt_limit:
                 # Another section can be refused while a fallback or retry is pending.
                 # A suppressed request must not appear in the provider call log.
+                if paid:
+                    access_denied = self._reserve_backup(
+                        run, route_purpose, rejections, access_denied
+                    )
                 if access_denied is not None and access_denied.is_set():
                     raise ModelAccessDeniedError()
                 attempt_request = dict(candidate_request)
@@ -669,17 +802,21 @@ class ModelClient:
                     attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
                 started_at = time.time()
                 body: dict[str, Any] = {}
+                cost_usd = None
                 try:
-                    response = self._post(attempt_request, reject_duplicates=bool(free_fallback))
+                    response = self._post(attempt_request, reject_duplicates=bool(alternate))
                     body = self._response_body(
                         response,
-                        reject_duplicates=bool(free_fallback),
-                        exact_cost=selected_model == free_fallback,
+                        reject_duplicates=bool(alternate),
+                        exact_cost=selected_model == alternate,
                     )
+                    if paid and paid_backup.valid_receipt(body, state.max_tokens):
+                        cost_usd = float(body["usage"]["cost"])
                     self._raise_payload_error(body, response)
-
-                    if free_fallback:
-                        _validate_authoring_response(body, attempt_request, free_fallback)
+                    if alternate:
+                        _validate_authoring_response(body, attempt_request, alternate)
+                    if paid and cost_usd is None:
+                        raise ModelRequestRejectedError("Invalid OpenRouter backup receipt")
                     choice = self._first_choice(body)
                     finish_reason = str(choice.get("finish_reason") or "")
                     if finish_reason in {"cancelled", "error"}:
@@ -694,6 +831,7 @@ class ModelClient:
                         next_max_tokens = min(state.max_tokens * 2, MAX_COMPLETION_TOKENS)
                         if state.attempt + 1 < attempt_limit and next_max_tokens > state.max_tokens:
                             self._record_failed_attempt(
+                                run,
                                 route_purpose,
                                 requested_model=state.requested_model,
                                 selected_model=state.selected_model,
@@ -714,6 +852,7 @@ class ModelClient:
                         )
                         if state.attempt + 1 < attempt_limit:
                             self._record_failed_attempt(
+                                run,
                                 route_purpose,
                                 requested_model=state.requested_model,
                                 selected_model=state.selected_model,
@@ -726,6 +865,8 @@ class ModelClient:
                             continue
                         raise empty_error
 
+                    if paid and response_format is not None:
+                        _require_complete_json(text)
                     # JSON mode deliberately leaves domain validation to the caller.
                     # Large Gemini schemas use this path so the generator can give one
                     # near-valid response a bounded, evidence-preserving correction pass.
@@ -738,19 +879,27 @@ class ModelClient:
                     if access_denied is not None and isinstance(error, ModelAccessDeniedError):
                         access_denied.set()
                     self._record_failed_attempt(
+                        run,
                         route_purpose,
                         requested_model=state.requested_model,
                         selected_model=state.selected_model,
                         provider=attempt_request.get("provider"),
                         error=error,
                         started_at=started_at,
-                        actual_model=str(body.get("model") or "") if free_fallback else "",
-                        actual_provider=str(body.get("provider") or "") if free_fallback else "",
+                        cost_usd=cost_usd,
+                        actual_model=str(body.get("model") or "") if alternate else "",
+                        actual_provider=str(body.get("provider") or "") if alternate else "",
                     )
                     if not isinstance(error, (ModelRetryableError, ModelUnavailableError)):
                         raise
-                    if free_fallback and not _explicit_rejection(error, selected_model):
+                    if alternate and not confirmed_rejection(error, selected_model):
                         raise
+                    if (
+                        not paid
+                        and alternate == paid_backup.MODEL
+                        and route_purpose == ModelRoutePurpose.RESEARCH
+                    ):
+                        self._remember_search(run, attempt_request, error, access_denied)
                     last_error = error
                     break
 
@@ -758,6 +907,8 @@ class ModelClient:
                     body, choice
                 )
                 usage = self._usage(body, web_search_calls)
+                if paid:
+                    usage.cost = cost_usd
                 content: list[SimpleNamespace] = []
                 if web_search_sources:
                     content.append(
@@ -783,6 +934,7 @@ class ModelClient:
                     actual_model=actual_model,
                     provider=provider_name,
                     requested_providers=requested_providers,
+                    cost_usd=cost_usd,
                     input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
                     output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
                     cached_tokens=int(getattr(usage, "cached_tokens", 0) or 0),
@@ -791,7 +943,7 @@ class ModelClient:
                     web_search_calls=int(getattr(usage, "web_search_calls", 0) or 0),
                     total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
                 )
-                self.call_log.append(model_call)
+                run.calls.append(model_call)
 
                 return SimpleNamespace(
                     content=content,
@@ -817,26 +969,33 @@ class ModelClient:
             raise last_error
         raise AssertionError("model candidate loop exited without a request")
 
-    @staticmethod
     def _candidate_request(
+        self,
         request: dict[str, Any],
         *,
         primary_model: str,
         selected_model: str,
-        free_fallback: bool,
+        alternate: str | None,
     ) -> dict[str, Any]:
         """Build the request payload for one candidate model in the fallback sequence."""
 
+        if alternate == selected_model == paid_backup.MODEL:
+            if self.base_url != DEFAULT_OPENROUTER_BASE_URL:
+                raise ModelRequestRejectedError("Backup requires the canonical OpenRouter endpoint")
+            try:
+                return paid_backup.request_payload(request)
+            except ValueError as error:
+                raise ModelRequestRejectedError("Unsafe backup request") from error
         candidate_request = dict(request)
         candidate_request["model"] = selected_model
         if selected_model != primary_model:
             fallback_provider = dict(request.get("provider", {}))
             fallback_provider.pop("only", None)
             fallback_provider.pop("allow_fallbacks", None)
-            if free_fallback:
+            if alternate:
                 if request.get("tools"):
                     candidate_request["tools"] = _bounded_alternate_tools(request["tools"])
-                if selected_model == DEFAULT_GENERATION_FALLBACK and request.get("reasoning") == {
+                if selected_model == GLM_FREE_MODEL and request.get("reasoning") == {
                     "effort": "minimal"
                 }:
                     candidate_request["reasoning"] = {"effort": "low"}
@@ -853,8 +1012,9 @@ class ModelClient:
                 candidate_request.pop("provider", None)
         return candidate_request
 
+    @staticmethod
     def _record_failed_attempt(
-        self,
+        run: _Run,
         purpose: ModelRoutePurpose | None,
         *,
         requested_model: str,
@@ -864,6 +1024,7 @@ class ModelClient:
         started_at: float,
         actual_model: str = "",
         actual_provider: str = "",
+        cost_usd: float | None = None,
     ) -> None:
         if purpose is None:
             return
@@ -871,7 +1032,7 @@ class ModelClient:
         if not isinstance(provider_values, (list, tuple)):
             provider_values = ()
         provider_name = ", ".join(str(value) for value in provider_values)
-        self.call_log.append(
+        run.calls.append(
             ModelCall(
                 purpose=purpose,
                 requested_model=requested_model,
@@ -883,6 +1044,7 @@ class ModelClient:
                 provider=actual_provider or provider_name,
                 error_code=str(error.generation_error_code),
                 retryable=bool(error.retryable),
+                cost_usd=cost_usd,
             )
         )
 

@@ -14,6 +14,7 @@ from typing import Dict, Any, Iterable, Optional
 from dataclasses import dataclass, asdict, replace
 import uuid
 
+from src.core import paid_backup
 from src.core.generation_run import GenerationRun
 from src.core.openrouter_client import DEFAULT_MODEL, EXA_SEARCH_USD_PER_1K
 from src.domain.model_calls import ModelCall, usage_totals
@@ -51,7 +52,8 @@ class APIMetrics:
     cache_write_cost: float = 0.0
     cache_read_cost: float = 0.0
     web_search_cost: float = 0.0
-    total_cost: float = 0.0
+    total_cost: float | None = 0.0
+    reported_inference_cost: float | None = 0.0
     cache_enabled: bool = False
     cache_hit: bool = False
     prompt_size_chars: int = 0
@@ -443,6 +445,8 @@ class PerformanceTracker:
 
             latencies = [m.latency_ms for m in valid_metrics]
             costs = [m.total_cost for m in valid_metrics]
+            if None in costs:
+                return {}
             input_tokens = [m.input_tokens for m in valid_metrics]
 
             return {
@@ -500,14 +504,16 @@ class PerformanceTracker:
             return {"error": "No evaluation data"}
 
         count = len(metrics)
+        amounts = [m.total_cost for m in metrics if m.total_cost is not None]
+        total = sum(amounts) if len(amounts) == count else None
         return {
             "count": count,
             "response_success_rate": sum(m.response_valid for m in metrics) / count,
             "schema_success_rate": sum(m.schema_valid for m in metrics) / count,
             "source_attestation_rate": sum(m.source_attested for m in metrics) / count,
             "avg_latency_ms": sum(m.latency_ms for m in metrics) / count,
-            "avg_cost_usd": sum(m.total_cost for m in metrics) / count,
-            "total_cost_usd": sum(m.total_cost for m in metrics),
+            "avg_cost_usd": total / count if total is not None else None,
+            "total_cost_usd": total,
             "avg_reasoning_tokens": sum(m.reasoning_tokens for m in metrics) / count,
             "avg_source_count": sum(m.source_count for m in metrics) / count,
             "avg_web_search_calls": sum(m.web_search_calls for m in metrics) / count,
@@ -561,6 +567,8 @@ def _price_generation(metrics: APIMetrics, calls: list[ModelCall]) -> None:
 
     groups: dict[tuple[str, bool], list[ModelCall]] = {}
     for call in calls:
+        if call.cost_usd is not None:
+            continue
         model = call.actual_model or call.selected_model
         long_context = call.input_tokens > PerformanceTracker.LONG_CONTEXT_THRESHOLD
         groups.setdefault((model, long_context), []).append(call)
@@ -574,7 +582,8 @@ def _price_generation(metrics: APIMetrics, calls: list[ModelCall]) -> None:
         metrics.cache_read_cost += priced.cache_read_cost
         metrics.cache_write_cost += priced.cache_write_cost
         metrics.web_search_cost += priced.web_search_cost
-        metrics.total_cost += priced.total_cost
+        if metrics.total_cost is not None and priced.total_cost is not None:
+            metrics.total_cost += priced.total_cost
 
 
 def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetrics:
@@ -601,10 +610,21 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         cache_enabled=run.cache_enabled,
         prompt_size_chars=run.prompt_size_chars,
     )
+    routed = [call for call in calls if call.purpose in GENERATION_PURPOSES]
+    # A valid provider receipt still represents spend if local parsing later failed.
+    metrics.reported_inference_cost = sum(
+        call.cost_usd for call in routed if call.cost_usd is not None
+    )
+    if any(
+        call.selected_model == paid_backup.MODEL
+        and call.requested_model != call.selected_model
+        and call.cost_usd is None
+        for call in routed
+    ):
+        metrics.reported_inference_cost = None
+    metrics.total_cost = metrics.reported_inference_cost
     if run.api_ended_clock is not None:
-        generation = [
-            call for call in calls if call.succeeded and call.purpose in GENERATION_PURPOSES
-        ]
+        generation = [call for call in routed if call.succeeded]
         totals = usage_totals(generation)
         _price_generation(metrics, generation)
         metrics.end_time = run.api_ended_clock
