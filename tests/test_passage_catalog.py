@@ -10,6 +10,7 @@ import pytest
 
 from src.core.evidence_admissibility import classify_research_sources
 from src.core.source_snapshot import capture_source_snapshot, visible_source_text
+from src.core.profile_tables import CLAIM_FIELDS, flatten, resolve_lists
 
 from src.core import source_ledger as ledger
 from src.core.threat_profile_schema import (
@@ -1015,3 +1016,302 @@ def test_no_model_call_without_available_verified_passages(defect, threat_profil
     assert caught.value.assessment["status"] == "unassessed"
     assert caught.value.assessment["blockingFindings"]
     assert calls == ([ThreatProfile] if defect == "lost_before_repair" else [])
+
+
+@pytest.mark.parametrize("wrong, changed", [(2, 4), (4, 1)])
+def test_detection_selection_distinguishes_wrong_passage_from_changed_details(
+    threat_profile_data, wrong, changed
+):
+    observations = [
+        f"Repeated sign-in failures may indicate suspicious activity in zone {i}."
+        for i in range(wrong + changed)
+    ]
+    unrelated = "Publication notes."
+    source = _source(
+        "Remote access. example.exe. HTTPS callbacks. Process creation. Application control. "
+        "Monitor service creation. Isolate affected host. Rebuild compromised systems. "
+        + " ".join([unrelated, *observations])
+    )
+    choices = ledger.passage_catalog([source])["S1"]
+    ids = {value: key for key, value in choices.items()}
+    profile = generated_embedded_profile(threat_profile_data)
+    detection = profile["detectionAndMitigation"]
+    detection["iocs"]["filenames"] = []
+
+    def item(value, passage):
+        return {
+            "value": value,
+            "sourceIds": ["S1"],
+            "evidenceRole": "direct_evidence",
+            "supportingEvidence": [{"sourceId": "S1", "passageId": ids[passage]}],
+        }
+
+    def derive(items):
+        detection["behavioralIndicators"] = items
+        parsed = parse_threat_profile_response(_response(profile), sources=[source])
+        rejected = {}
+        gated, error = ledger.derive_embedded_attribution(
+            flatten(parsed, [source]),
+            require_complete_classes=True,
+            rejected_claims=rejected,
+        )
+        return [row.value for row in gated.field_rows("behavioralIndicators")], error, rejected
+
+    failures = [
+        item(value, unrelated) if i < wrong else item(value.replace("may ", ""), value)
+        for i, value in enumerate(observations)
+    ]
+    retained, error, rejected = derive(failures)
+    assert not retained and error.missing_classes == ("detection_indicator",)
+    assert rejected == error.rejected_claims
+    assert sum("lexical claim anchor" in reason for reason in rejected.values()) == wrong
+    assert sum("material detail" in reason for reason in rejected.values()) == changed
+
+    selected = [
+        item(text, text)
+        for text in choices.values()
+        if "behavioralIndicators" in ledger.passage_field_cues(text)
+    ]
+    retained, error, rejected_after = derive([*failures, *selected])
+    assert error is None and rejected_after == rejected
+    assert sorted(retained) == observations
+
+
+@pytest.mark.parametrize(
+    "passage, field",
+    [
+        ("Unexpected service creation.", "behavioralIndicators"),
+        ("Monitor unusual service creation.", "detectionMethods"),
+        ("Revoke affected sessions.", "responseActions"),
+        ("Enable multifactor authentication.", "preventiveMeasures"),
+        ("Restore verified backups.", "recoveryGuidance"),
+        ("Audit logs recorded a session change.", "logArtifacts"),
+        ("Unauthorized access was reported.", "riskFactors"),
+    ],
+)
+def test_passage_field_cues_keep_actions_separate_from_observations(passage, field):
+    assert field in ledger.passage_field_cues(passage)
+    if field != "behavioralIndicators":
+        assert "behavioralIndicators" not in ledger.passage_field_cues(passage)
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "Recommended checks\u2028Unexpected service creation.",
+        "Simulated examples\u2028Unexpected service creation.",
+        "No unusual sign-in activity was recorded.",
+        "example.exe.",
+    ],
+)
+def test_passage_field_cues_do_not_promote_examples_negations_or_bare_filenames(passage):
+    assert "behavioralIndicators" not in ledger.passage_field_cues(passage)
+
+
+def test_synthesis_suggests_short_source_bound_choices_without_duplicating_evidence():
+    from src.core.synthesis_prompt import synthesis_prompt
+
+    observed = "Unusual sign-in activity was reported."
+    longer = "Unexpected service creation was reported across several hosts during the review."
+    method = "Monitor unusual sign-in activity."
+    other = "Repeated login failures may indicate a problem."
+    sources = [_source(f"{longer} {method} {observed}"), _source(other, "S2")]
+    choices = ledger.passage_catalog(sources)
+    ids = {text: pid for choices_by_id in choices.values() for pid, text in choices_by_id.items()}
+    catalog = _catalog(sources)
+    prompt = synthesis_prompt(
+        "Example Threat", research_text="", source_catalog=catalog, withheld_source_count=0
+    )
+    instructions, supplied = prompt.split("BEGIN ATTESTED OPERATIONAL SOURCE CATALOG")
+    assert catalog in supplied
+    assert observed not in instructions and longer not in instructions
+    assert f"behavioralIndicators: S1/{ids[observed]}, S2/{ids[other]}" in instructions
+    assert f"detectionMethods: S1/{ids[method]}" in instructions
+    assert ids[longer] not in instructions
+    assert "copy one short complete sentence" in instructions
+    assert "each source independently" in instructions
+    assert "only the exact indicator" in instructions
+
+
+@pytest.mark.parametrize(
+    "second, valid",
+    [
+        ("Analysts observed unexpected service creation.", True),
+        ("Account records were archived.", False),
+        ("No unexpected service creation was observed.", False),
+        ("Simulated examples\u2028Unexpected service creation.", False),
+    ],
+)
+def test_literal_selection_does_not_override_a_second_source_or_typed_checks(
+    threat_profile_data, second, valid
+):
+    from src.core.evidence_admissibility import quarantine_indicators
+
+    observation = "Unexpected service creation."
+    sources = [_source(observation), _source(second, "S2")]
+    sources[1]["url"] = "https://other.example.org/observations"
+    catalog = ledger.passage_catalog(sources)
+    profile = generated_embedded_profile(threat_profile_data)
+    detection = profile["detectionAndMitigation"]
+    [behavior] = detection["behavioralIndicators"]
+    behavior.update(
+        value=observation,
+        sourceIds=["S1", "S2"],
+        supportingEvidence=[
+            {"sourceId": sid, "passageId": next(iter(catalog[sid]))} for sid in ("S1", "S2")
+        ],
+    )
+    detection["iocs"]["filenames"] = []
+    detection["iocs"]["ips"] = [deepcopy(behavior)]
+    parsed = parse_threat_profile_response(_response(profile), sources=sources)
+    tables, excluded = quarantine_indicators(flatten(parsed, sources))
+    assert [row.field for row in excluded] == ["ips"]
+    gated, _ = ledger.derive_embedded_attribution(tables)
+    assert [row.value for row in gated.field_rows("behavioralIndicators")] == (
+        [observation] if valid else []
+    )
+
+
+def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence():
+    from src.core.evidence_grounding import enforce_grounded_report_content
+    from src.core.synthesis_prompt import synthesis_prompt
+    from src.core.threat_profile_generator import _materialize_and_validate_evidence
+    from tests.conftest import build_threat_profile_data
+
+    first = "Unauthorized access was reported."
+    last = "Unexpected account changes were observed."
+    details = {
+        "architecture": "Rivermill forwards account events to a central collector.",
+        "capabilities": "Rivermill supports offline event analysis.",
+        "logArtifacts": "Audit logs recorded account changes.",
+        "detectionMethods": "Monitor unusual changes in account permissions.",
+        "responseActions": "Revoke affected sessions.",
+        "preventiveMeasures": "Require multifactor authentication.",
+        "recoveryGuidance": "Restore the last verified backup.",
+    }
+    content = [first, *(f"Monitor routine service event {i}." for i in range(255)), last]
+    # The old endpoint and midpoint sampling strategy skipped these odd positions.
+    for position, value in zip(range(91, 105, 2), details.values(), strict=True):
+        content[position] = value
+    source = _source(" ".join(content))
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    choices = ledger.passage_catalog([source])["S1"]
+    assert {first, last, *details.values()} <= set(choices.values())
+    assert len(set(choices.values())) == len(choices) <= 24
+    assert len(json.dumps([{"passages": choices}], indent=2)) <= 4096
+    prompt = synthesis_prompt(
+        "Rivermill", research_text="", source_catalog=_catalog([source]), withheld_source_count=0
+    )
+    ids = {text: pid for pid, text in choices.items()}
+    for field, text in details.items():
+        assert f"{field}: S1/{ids[text]}" in prompt
+    assert "independently supported" in prompt
+    assert "avoid filler" in prompt
+
+    technical = {
+        "architecture": details["architecture"],
+        "capabilities": [details["capabilities"], "Rivermill supports cloud hosting."],
+    }
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    profile["coreMetadata"]["name"] = "Rivermill"
+    profile["technicalDetails"].update(technical)
+    direct = {"riskFactors": first, "behavioralIndicators": last}
+    direct.update({field: text for field, text in details.items() if field not in technical})
+    for _, field, path in CLAIM_FIELDS:
+        [values] = resolve_lists(profile, path)
+        values.clear()
+        if field in direct:
+            values.append(
+                {
+                    "value": direct[field],
+                    "sourceIds": ["S1"],
+                    "evidenceRole": "direct_evidence",
+                    "supportingEvidence": [{"sourceId": "S1", "passageId": ids[direct[field]]}],
+                }
+            )
+    parsed = parse_threat_profile_response(_response(profile), sources=[source])
+    assert _materialize_and_validate_evidence(parsed, [source]) == {(field, 0) for field in direct}
+    enforce_grounded_report_content(parsed, [source])
+    assert parsed["technicalDetails"]["architecture"] == details["architecture"]
+    assert parsed["technicalDetails"]["capabilities"] == [details["capabilities"]]
+
+
+@pytest.mark.parametrize(
+    "passage, action",
+    [
+        ("Attackers disable audit logging.", None),
+        ("A password reset triggered unusual login activity.", None),
+        ("Attackers monitor incoming notifications.", None),
+        ("Attackers enable remote access.", None),
+        ("Operators observed a failed restore job.", None),
+        ("Review of the audit logs revealed unusual activity.", None),
+        ("Reset requests were recorded.", None),
+        ("Patch deployment was delayed.", None),
+        ("Restore jobs failed.", None),
+        ("Monitor password reset events.", "detectionMethods"),
+        ("Responders should revoke compromised sessions.", "responseActions"),
+        ("Please isolate the affected host.", "responseActions"),
+        ("Administrators should enforce stronger controls.", "preventiveMeasures"),
+        ("Restore the last verified backup.", "recoveryGuidance"),
+    ],
+)
+def test_action_hints_require_defensive_guidance(passage, action):
+    fields = set(ledger.passage_field_cues(passage))
+    actions = fields & set(ledger.CLAIM_CLASS_SELECTORS["mitigation_action"])
+    assert actions == ({action} if action else set())
+
+
+def test_password_reset_observation_is_not_suggested_as_a_response():
+    from src.core.synthesis_prompt import synthesis_prompt
+
+    observed = "A password reset triggered unusual login activity."
+    source = _source(f"Attackers disable audit logging. {observed}")
+    choices = ledger.passage_catalog([source])["S1"]
+    [pid] = [key for key, text in choices.items() if text == observed]
+    prompt = synthesis_prompt(
+        "Example Threat",
+        research_text="",
+        source_catalog=_catalog([source]),
+        withheld_source_count=0,
+    )
+    assert "responseActions: S1/" not in prompt
+    assert f"behavioralIndicators: S1/{pid}" in prompt
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "Review found unusual login activity.",
+        "Review identified a compromised account.",
+        "Reset requests increased.",
+        "Reset tokens expired overnight.",
+        "Restore operations resumed.",
+        "Patch availability varies.",
+        "Examine suspicious login activity.",
+        "Investigate repeated login failures.",
+        "Audit logs for unusual activity.",
+        "Analyze files for unusual changes.",
+        "Look for anomalous network traffic.",
+        "Consider monitoring suspicious sign-ins.",
+        "Examine the registry keys for unauthorized access.",
+        "A guide to suspicious login activity.",
+    ],
+)
+def test_ambiguous_labels_and_unrecognized_instructions_get_no_field_suggestion(passage):
+    assert ledger.passage_field_cues(passage) == ()
+
+
+@pytest.mark.parametrize(
+    "passage, field",
+    [
+        ("Review affected account logs.", "detectionMethods"),
+        ("Reset compromised passwords.", "responseActions"),
+        ("Analysts observed unexpected service creation.", "behavioralIndicators"),
+        ("Unusual login activity was detected.", "behavioralIndicators"),
+        ("Audit logs recorded sign-ins.", "logArtifacts"),
+    ],
+)
+def test_explicit_directives_and_observations_still_get_field_suggestions(passage, field):
+    assert ledger.passage_field_cues(passage) == (field,)

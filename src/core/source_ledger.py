@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -537,6 +538,103 @@ def verify_generation_snapshots(sources: Iterable[Mapping[str, Any]]) -> None:
             raise EvidenceAttestationError("Captured snapshot does not match its digest")
 
 
+# These are intentionally narrow suggestions. Require a directive with a
+# fitting object, or a recognizable observation. Keep all other choices in
+# the catalog without inferring a field from an isolated noun or verb.
+_ACTION_LEAD = re.compile(
+    r"^(?:please |(?:administrators|admins|analysts|responders|defenders|security teams|you) should )"
+)
+_ANOMALY = r"(?:unexpected|suspicious|anomalous|unusual|repeated|failed|abnormal)"
+_SIGNAL = (
+    r"(?:(?:account|service|process|login|sign[ -]?in|network|password reset|audit|access) ){0,2}"
+    r"(?:activity|attempts?|events?|access|creation|traffic|requests?|connections?|"
+    r"sign[ -]?ins?|logins?|failures?|sessions?|changes?|processes|logs?|alerts?)"
+)
+_ACTION_CUES = {
+    "detectionMethods": re.compile(
+        rf"(?:monitor|detect|alert on|inspect|correlate|review|query|check) "
+        rf"(?:the )?(?:(?:{_ANOMALY}|affected) )?{_SIGNAL}"
+        r"(?: (?:in|for|on) [\w -]+)?"
+    ),
+    "preventiveMeasures": re.compile(
+        r"(?:enable|require|enforce|restrict|patch|harden) (?:the )?"
+        r"(?:(?:stronger|multifactor|multi-factor|affected|access) )?"
+        r"(?:controls?|authentication|mfa|access|logging|systems?|hosts?)"
+    ),
+    "responseActions": re.compile(
+        r"(?:isolate|revoke|contain|disable|block|preserve|reset) (?:the )?"
+        r"(?:(?:affected|compromised|suspicious|active|confirmed) )?"
+        r"(?:hosts?|sessions?|accounts?|passwords?|credentials?|tokens?|systems?|devices?|evidence|logs?)"
+    ),
+    "recoveryGuidance": re.compile(
+        r"(?:restore|rebuild|recover) (?:the )?(?:last )?(?:(?:verified|clean|affected|compromised) )?"
+        r"(?:backups?|systems?|hosts?|devices?|data|services?)"
+    ),
+}
+_OBSERVATION_LEAD = re.compile(
+    r"^(?:(?:analysts|investigators|responders|we|(?:audit |event )?logs?) "
+    r"(?:observed|recorded|detected|reported|identified|found|showed)|"
+    r"(?:a|an|the) (?:[\w-]+ ){1,4}(?:triggered|caused|produced)) "
+)
+_BEHAVIOR = re.compile(
+    rf"{_ANOMALY} {_SIGNAL}(?: (?:was|were) (?:detected|observed|recorded|reported)"
+    r"(?: [\w -]+)?| (?:may |might |could )?indicate [\w -]+)?"
+)
+_ARTIFACT_CUES = {
+    "logArtifacts": re.compile(r"\b(?:logs?|telemetry|audit events?|event id)\b"),
+    "networkArtifacts": re.compile(
+        r"\b(?:callbacks?|dns requests?|network traffic|connections?)\b"
+    ),
+    "registryArtifacts": re.compile(r"\bregistry (?:keys?|values?|entries)\b"),
+    "fileSystemArtifacts": re.compile(r"\b(?:file paths?|files?|directories)\b"),
+    "memoryArtifacts": re.compile(r"\b(?:memory dumps?|memory images?|in memory)\b"),
+    "riskFactors": re.compile(
+        r"\b(?:breach|compromised?|unauthorized access|intrusion|exposure|remote access)\b"
+    ),
+}
+_TECHNICAL_CUES = {
+    "architecture": re.compile(
+        r"^[\w.-]+ (?:forwards|writes|connects|communicates|transmits|sends|stores|receives|generates|emits) \w"
+    ),
+    "capabilities": re.compile(r"^[\w.-]+ (?:supports|provides|collects|exports|produces) \w"),
+}
+
+
+def passage_field_cues(passage: str) -> tuple[str, ...]:
+    """Suggest fields for inspection only. Never validate a claim or infer a typed IOC."""
+    text = _detail_text(passage).casefold().rstrip(".!")
+    if _scope_tokens(text) & _NEGATION or _NON_OBSERVATIONAL.search(text):
+        return ()
+    directive = _ACTION_LEAD.sub("", text)
+    for field, cue in _ACTION_CUES.items():
+        if cue.fullmatch(directive):
+            return (field,)
+    if _INSTRUCTION.match(text) or _ADVISORY.search(text):
+        return ()
+    observation = _OBSERVATION_LEAD.sub("", text)
+    if _BEHAVIOR.fullmatch(observation):
+        return ("behavioralIndicators",)
+    if observation != text or re.fullmatch(
+        r"[\w -]+ (?:was|were) (?:detected|observed|recorded|reported)", text
+    ):
+        return tuple(field for field, cue in _ARTIFACT_CUES.items() if cue.search(text))
+    return tuple(field for field, cue in _TECHNICAL_CUES.items() if cue.match(text))
+
+
+def preferred_passage_positions(passages: list[str]) -> dict[str, int]:
+    """Pick one short candidate per field, favoring distinct prose over numbered boilerplate."""
+    templates = [re.sub(r"\d+", "#", text.casefold()) for text in passages]
+    counts = Counter(templates)
+    preferred: dict[str, int] = {}
+    for i in sorted(range(len(passages)), key=lambda i: (counts[templates[i]], len(passages[i]))):
+        text = passages[i]
+        if len(text) > MAX_PERSISTED_SUPPORT_EXCERPT or len(text.split()) < 3:
+            continue
+        for field in passage_field_cues(text):
+            preferred.setdefault(field, i)
+    return preferred
+
+
 def _selectable_passages(source: SourceRow) -> dict[str, str]:
     """Keep complete, uniquely resolvable passages within a per-source prompt budget."""
     text = source.snapshot_text
@@ -561,19 +659,20 @@ def _selectable_passages(source: SourceRow) -> dict[str, str]:
     count = len(boundaries) - 1 - int(len(text) == MAX_SNAPSHOT_TEXT)
     if count <= 0:
         return {}
-    # Start at both ends and bisect the gaps. Even with long navigation
-    # sections or repetitive lists we examine at most 129 candidate windows.
-    positions = [0, count - 1]
+    # Keep both ends, then sample a range of fields before bisecting the
+    # gaps. Only the normal resolver can admit any of these candidates.
+    sentences = [text[boundaries[i] : boundaries[i + 1]].strip() for i in range(count)]
+    positions = [0, count - 1, *preferred_passage_positions(sentences).values()]
     for parts in (2, 4, 8, 16, 32, 64, 128):
         positions.extend(round(i * (count - 1) / parts) for i in range(1, parts, 2))
         if parts >= count - 1:
             break
     passages: dict[str, str] = {}
-    for position in dict.fromkeys(positions):
+    for position in list(dict.fromkeys(positions))[:129]:
         if len(passages) >= _MAX_PASSAGE_CHOICES:
             break
         end = boundaries[position + 1]
-        sentence = text[boundaries[position] : end].strip()
+        sentence = sentences[position]
         if (
             not _claim_anchor_tokens(sentence)
             or _LIST_MARKER.fullmatch(sentence)
@@ -705,12 +804,14 @@ def derive_embedded_attribution(
     *,
     require_complete_classes: bool = False,
     original_ordinals: Mapping[str, int] | None = None,
+    rejected_claims: dict[str, str] | None = None,
 ) -> tuple[ProfileTables, EvidenceCoverageError | None]:
     """Derive schema-5 attribution and verify support against captured snapshots.
 
     Returns the gated tables and, when coverage is incomplete, the typed error
     the caller raises. Surviving claims keep their ``claim_id``; ``ordinal``
-    becomes their position in the surviving list.
+    becomes their position in the surviving list. Collect item failures by
+    original claim ID even when remaining siblings satisfy class coverage.
     """
 
     snapshots_by_id = {
@@ -852,6 +953,8 @@ def derive_embedded_attribution(
                 )
             )
 
+    if rejected_claims is not None:
+        rejected_claims.update(rejected)
     gated = with_claims(tables, kept)
     findings: list[str] = []
     if not records:
