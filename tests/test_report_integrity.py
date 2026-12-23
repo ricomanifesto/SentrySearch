@@ -930,6 +930,265 @@ def test_material_details_accept_intact_passages(claim, excerpt):
     assert material_details_supported(claim, ["Other context.", excerpt])
 
 
+@pytest.mark.parametrize(
+    "claim,excerpts",
+    [
+        ("render process exited.", ["preview process exited."]),
+        (
+            "The remote server contacted the mail server.",
+            ["The mail server contacted the remote file server."],
+        ),
+        (
+            "The mail server contacted the remote server.",
+            ["The mail server contacted the print server."],
+        ),
+        (
+            "The mail server contacted the remote server.",
+            [
+                "The remote file server contacted the print server.",
+                "The mail server contacted the print server.",
+            ],
+        ),
+        (
+            "Logs recorded a restart of dispatch server.",
+            ["Logs recorded a restart of mail server."],
+        ),
+        ("sync process contacted mail server.", ["mail server contacted sync process."]),
+        ("sync process contacted mail server.", ["mail server also contacted sync process."]),
+        ("sync process contacted mail server.", ["mail server previously contacted sync process."]),
+        (
+            "The print service stopped.",
+            ["The preview service stopped.", "The print queue filled."],
+        ),
+        (
+            "The journal records a restart of the export service.",
+            ["The journal records a restart of the import service."],
+        ),
+        (
+            "The layout service contacted the preview service.",
+            ["The preview service contacted the layout service."],
+        ),
+        (
+            "The layout service was contacted by the preview service.",
+            ["The preview service was contacted by the layout service."],
+        ),
+        (
+            "The layout service contacted the preview service.",
+            ["The layout service was contacted by the preview service."],
+        ),
+        (
+            "The layout service contacted the preview service.",
+            [
+                "The layout service contacted the print service.",
+                "The print service contacted the preview service.",
+            ],
+        ),
+        (
+            "The layout service contacted the preview service.",
+            [
+                "The layout service contacted the preview service.",
+                "The preview service contacted the layout service.",
+            ],
+        ),
+    ],
+)
+def test_component_participants_cannot_be_substituted_or_reversed(claim, excerpts):
+    from src.core.source_ledger import material_details_supported
+
+    assert not material_details_supported(claim, excerpts)
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        ("The print service stopped.", "The journal shows the print service stopped."),
+        ("A restart of the import service was logged.", "Logs recorded an import service restart."),
+        (
+            "The print service contacted the preview service.",
+            "The preview service was contacted by the print service.",
+        ),
+        (
+            "The preview service was alerted by the print service.",
+            "The print service alerted the preview service.",
+        ),
+        ("The service stopped.", "The print service stopped."),
+        (
+            "The service contacted the preview service.",
+            "The print service contacted the preview service.",
+        ),
+        ("Monitor service creation.", "Monitoring of service creation is recommended."),
+        ("Monitor process creation.", "Review process creation logs."),
+        (
+            "mail server was contacted by sync process.",
+            "The sync process contacted the mail server.",
+        ),
+        ("The render process exited.", "render process exited."),
+    ],
+)
+def test_component_participants_allow_rewording(claim, excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert material_details_supported(claim, ["The print queue emptied.", excerpt])
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        ("Watch for 4 retries in the mail spool.", "Monitor the mail spool for 4 retries."),
+        ("Watch for 2 read errors in the archive", "Monitor the archive for 2 read errors."),
+    ],
+)
+def test_monitoring_instruction_can_preserve_both_arguments(claim, excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert material_details_supported(claim, iter([excerpt]))
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "  Watch for 4 retries in the mail spool.  ",
+        "Recommendations\u2028Watch for 4 retries in the mail spool.",
+        "Review the queue. Watch for 4 retries in the mail spool. Check the delivery logs.",
+    ],
+)
+def test_direct_monitoring_quote_keeps_context(excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert material_details_supported(
+        "Watch for 4 retries in the mail spool.", [excerpt, "The mail spool records retries."]
+    )
+
+
+@pytest.mark.parametrize(
+    "excerpts",
+    [
+        ["Monitor the mail spool for 7 retries."],
+        ["Monitor the mail spool for 4 errors."],
+        ["Monitor the delivery spool for 4 retries."],
+        ["Monitor the Mail Spool for 4 retries."],
+        ["Monitor the mail spool for at least 4 retries."],
+        ["Monitor the mail spool for 4 retries if delivery stalls."],
+        ["Do not monitor the mail spool for 4 retries."],
+        ["Monitor the mail spool.", "The archive recorded 4 retries."],
+        ["Monitor the mail spool for 4 retries.", "Monitor the print spool for 4 retries."],
+        ["Monitor the mail spool for 4 retries. Review the delivery logs."],
+        ["Examples\u2028Monitor the mail spool for 4 retries."],
+        ["Examples\u2028Watch for 4 retries in the mail spool."],
+        ["If the queue is paused\u2028• Watch for 4 retries in the mail spool."],
+        ["Guidance: Watch for 4 retries in the mail spool archive."],
+        ["Guidance: Watch for 4 retries in the mail spool.archive."],
+        ["Please watch for 4 retries in the print spool."],
+        ["Monitor the mail spool for 4 retries. Watch for 4 retries in the archive."],
+    ],
+)
+def test_monitoring_instruction_needs_one_unambiguous_match(excerpts):
+    from src.core.source_ledger import material_details_supported
+
+    assert not material_details_supported("Watch for 4 retries in the mail spool.", excerpts)
+
+
+@pytest.mark.parametrize(
+    "claim,excerpt",
+    [
+        ("Watch for 4 days in the archive.", "Monitor the archive for 4 days."),
+        (
+            "Watch for 4 retries in the queue in the archive.",
+            "Monitor the queue in the archive for 4 retries.",
+        ),
+        (
+            "Watch for 4 retries in the queue or the archive.",
+            "Monitor the queue or the archive for 4 retries.",
+        ),
+        ("Watch for 4 retries in the archive.", "Recorded 4 retries in the archive."),
+        ("Watch the archive for 4 retries.", "Monitor the archive for 4 retries."),
+    ],
+)
+def test_monitoring_equivalence_excludes_ambiguous_and_unrelated_phrasing(claim, excerpt):
+    from src.core.source_ledger import material_details_supported
+
+    assert not material_details_supported(claim, [excerpt])
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "Recommendations\u2028• Watch for 3 packet errors in the transport logs.",
+        "Guidance: Watch for 3 packet errors in the transport logs.",
+        "Please watch for 3 packet errors in the transport logs.",
+        "Checks: WATCH for 3  packet errors in the transport logs.",
+        "The advisory states “Watch for 3 packet errors in the transport logs.”",
+        'The advisory states "Watch for 3 packet errors in the transport logs."',
+        "Instructions: (Watch for 3 packet errors in the transport logs).",
+        "• Watch for 3 packet errors in the transport logs; check the relay.",
+    ],
+)
+def test_direct_monitoring_claim_retains_attribution_under_a_label(passage):
+    claim = "Watch for 3 packet errors in the transport logs."
+    item, profile, source = _snapshot_case(passage, passage, claim)
+    del profile["threatIntelligence"]
+    profile["mitigationAndResponse"] = {"detectionMethods": [item]}
+    materialize_embedded_claim_evidence(profile, [source])
+    [record] = profile["claimAttribution"]["claims"]
+    assert record["claimField"] == "detectionMethods"
+    assert record["claim"] == claim
+
+
+@pytest.mark.parametrize("modifier", ["also", "subsequently", "has already"])
+def test_component_modifier_keeps_supported_roles(modifier):
+    claim = "The billing service notified the records server."
+    passage = f"The billing service {modifier} notified the records server."
+    _, profile, source = _snapshot_case(passage, passage, claim)
+    materialize_embedded_claim_evidence(profile, [source])
+    [record] = profile["claimAttribution"]["claims"]
+    assert record["claimField"] == "riskFactors"
+    assert record["claim"] == claim
+
+
+@pytest.mark.parametrize(
+    "claim,passage",
+    [
+        ("A new process appeared.", "A new child process appeared."),
+        ("The remote server restarted.", "The remote backup server restarted."),
+        ("The related service stopped.", "The related export service stopped."),
+        ("The other process exited.", "The other worker process exited."),
+        (
+            "A new process contacted the mail server.",
+            "A new child process contacted the mail server.",
+        ),
+        (
+            "The remote server contacted the mail server.",
+            "The remote file server contacted the mail server.",
+        ),
+        (
+            "The mail server notified the remote server.",
+            "The mail server notified the remote file server.",
+        ),
+        (
+            "The remote server was notified by the mail server.",
+            "The mail server notified the remote file server.",
+        ),
+        (
+            "The billing service notified the records service.",
+            "The primary billing service notified the records service.",
+        ),
+        (
+            "The preview service contacted the print service.",
+            "preview service contacted print service.",
+        ),
+        (
+            "Monitor the print service.",
+            "Monitor the backup service and the regional print service.",
+        ),
+    ],
+)
+def test_component_descriptors_need_not_be_identifiers(claim, passage):
+    _, profile, source = _snapshot_case(passage, passage, claim)
+    materialize_embedded_claim_evidence(profile, [source])
+    [record] = profile["claimAttribution"]["claims"]
+    assert record["claim"] == claim
+
+
 def _snapshot_case(text, excerpt, claim):
     item = {
         "value": claim,

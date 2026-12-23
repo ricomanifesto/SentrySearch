@@ -229,6 +229,77 @@ def _scope_tokens(text: str) -> set[str]:
     return set(_DETAIL_TOKEN.findall(re.sub(r"\bmay(?= \d)", "", text)))
 
 
+# Limit identifier matching to one label on a named component. Logs often
+# omit articles. A bare "the service" does not identify its participant.
+_COMPONENT = r"\b(?!(?:the|an?) )[\w-]+ (?:service|server|process)\b"
+_COMPONENT_NAME = re.compile(rf"(?:^|\b(?:the|an?|of|by|from|on|to) )({_COMPONENT})")
+_COMPONENT_INTERACTION = re.compile(
+    rf"({_COMPONENT}) (?:(?P<passive>was|is) )?(?:also |[a-z]+ly )?([a-z]+ed) "
+    rf"(?(passive)by )(?:the |an? )?({_COMPONENT})"
+)
+
+
+def _component_interactions(text: str) -> set[tuple[str, str, str]]:
+    """Normalize simple active and passive statements to (actor, action, recipient)."""
+    return {
+        (right, verb, left) if passive else (left, verb, right)
+        for left, passive, verb, right in _COMPONENT_INTERACTION.findall(text)
+    }
+
+
+def _component_names(text: str) -> set[str]:
+    return {
+        name
+        for name in _COMPONENT_NAME.findall(text)
+        if name.partition(" ")[0] not in _LEAD_WORDS | _SUPPORT_STOPWORDS
+    }
+
+
+def _component_roles_supported(claim: str, passages: list[str]) -> bool:
+    actions = _component_interactions(claim)
+    names = _component_names(claim)
+    for actor, _, recipient in actions:
+        names.update((actor, recipient))
+    if not names:
+        return True
+
+    # A short description can omit a modifier ("remote file server" becomes
+    # "remote server"). Use the same comparison for identity and direction.
+    # Keep the original passages intact for the other evidence checks.
+    for name in sorted(names):
+        label, kind = name.split()
+        expanded = re.compile(rf"\b{re.escape(label)} [\w-]+ {kind}\b")
+        passages = [expanded.sub(name, text) for text in passages]
+
+    # Require an actual competing label of the same kind before treating a
+    # missing phrase as a substitution.
+    labels = {name for text in passages for name in _component_names(text)}
+    kinds = {name.split()[-1] for name in labels}
+    for name in names - labels:
+        if name.split()[-1] in kinds and not any(
+            re.search(rf"\b{re.escape(name)}\b", text) for text in passages
+        ):
+            return False
+
+    if not actions:
+        return True
+    # Keep both participants together, but only infer reversal from explicit
+    # roles. A modifier or an unfamiliar construction can obscure the verb.
+    observed = [_component_interactions(text) for text in passages]
+    for actor, verb, recipient in actions:
+        forward = actor, verb, recipient
+        reverse = recipient, verb, actor
+        if not any(
+            actor in sentence and recipient in sentence
+            for passage in passages
+            for sentence in _SENTENCE_BREAK.split(passage)
+        ):
+            return False
+        if any(reverse in source and forward not in source for source in observed):
+            return False
+    return True
+
+
 def _detail_phrases(claim: str) -> Iterable[str]:
     """Require adjacent names, dates, quantities and qualified clauses to stay intact."""
     for name in _NAME.findall(claim):
@@ -244,8 +315,37 @@ def _detail_phrases(claim: str) -> Iterable[str]:
             yield clause.strip()
 
 
+def _monitoring_instruction(claim: str) -> str | None:
+    """Match a count of events, never a duration or a list of locations."""
+    match = re.fullmatch(
+        r"Watch for ([1-9][0-9]*(?: [a-z]+){0,2} (?:alerts|errors|failures|retries|timeouts)) "
+        r"in (the(?: [a-z]+){1,3})\.?",
+        claim,
+    )
+    if not match or _NON_OBSERVATIONAL.search(claim):
+        return None
+    event, location = match.groups()
+    if set((event + " " + location).split()) & {"and", "or", "for", "in", "from", "to", "with"}:
+        return None
+    return f"Monitor {location} for {event}"
+
+
 def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
     """Screen obvious additions and lost caveats. Token presence cannot prove entailment."""
+
+    alternative = _monitoring_instruction(claim)
+    if alternative:
+        excerpts = tuple(excerpts)
+        # A verbatim directive can keep its surrounding context. Only grant
+        # the alternate lead when the entire Monitor instruction matches.
+        directive = re.escape(claim.removesuffix(".").casefold())
+        if any(
+            re.search(rf"\b{directive}(?=$|[^\w\s/-](?!\w))", _detail_text(text).casefold())
+            for text in excerpts
+        ):
+            alternative = None
+        elif any(text.removesuffix(".") != alternative for text in excerpts):
+            return False
 
     claim = _detail_text(claim)
     passages = []
@@ -253,6 +353,8 @@ def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
         if _drops_heading_context(claim, text):
             return False
         passages.append(_detail_text(text).casefold())
+    if not _component_roles_supported(claim.casefold(), passages):
+        return False
     quantities = _quantities(claim.casefold())
     if quantities and not quantities.issubset(
         quantity for passage in passages for quantity in _quantities(passage)
@@ -264,6 +366,8 @@ def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
             return False
 
     supported = {word for excerpt in passages for word in _DETAIL_TOKEN.findall(excerpt)}
+    if alternative and passages:
+        supported.add("watch")
     for position, word in enumerate(_DETAIL_TOKEN.findall(claim)):
         key = word.casefold()
         if key in supported or (position == 0 and word.istitle() and key in _LEAD_WORDS):
