@@ -331,9 +331,74 @@ def _monitoring_instruction(claim: str) -> str | None:
     return f"Monitor {location} for {event}"
 
 
+def _alternate_sentence(claim: str) -> str | None:
+    """Reconstruct a complete source sentence from a single, bounded rewrite."""
+    keep = re.fullmatch(
+        r"Keep ((?:automatic|scheduled|daily|weekly) (?:updates|backups|scans)) "
+        r"enabled on ((?:shared|managed|remote) (?:computers|laptops|devices|servers))\.?",
+        claim,
+    )
+    if keep:
+        feature, devices = keep.groups()
+        return f"Do not disable {feature} on {devices}"
+
+    restore = re.fullmatch(
+        r"Use (the (?:latest|last|most recent) (?:backup|snapshot)) to restore "
+        r"(only the (?:affected|damaged|deleted|missing) (?:folders|files|directories|records))\.?",
+        claim,
+    )
+    if restore:
+        backup, target = restore.groups()
+        return f"Restore {target} from {backup}"
+
+    delayed = re.fullmatch(
+        r"([A-Z][a-z]+(?: [a-z]+){0,2}) (may|might|could) be delayed by "
+        r"((?:a|an|the) [a-z]+(?: [a-z]+){0,2})\.?",
+        claim,
+    )
+    if delayed:
+        target, modal, cause = delayed.groups()
+        participants = f"{target} {cause}".casefold()
+        if not _NON_OBSERVATIONAL.search(participants) and not _scope_tokens(participants) & (
+            _UNCERTAINTY | _NEGATION | {"and", "or", "but", "only", "by", "from", "to", "with"}
+        ):
+            return f"{cause.capitalize()} {modal} delay {target.lower()}"
+    return None
+
+
+def _changes_directive(claim: str, text: str) -> bool:
+    """Also guard abbreviated directives that no longer match a complete rewrite."""
+    if claim.startswith("keep "):
+        states = {"enabled", "disabled"}
+        return bool((_scope_tokens(text) - _scope_tokens(claim)) & states)
+    if claim.startswith(("use ", "restore ")) and "restore " in claim:
+        return "restore only " in text and "restore only " not in claim
+    return False
+
+
 def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
     """Screen obvious additions and lost caveats. Token presence cannot prove entailment."""
 
+    original = _alternate_sentence(claim)
+    if not original:
+        return _check_material_details(claim, excerpts)
+
+    # A source may include both phrasings. Compare in its voice only when the
+    # entire sentence matches. A partial match could drop a condition or actor.
+    excerpts = tuple(excerpts)
+    for text in excerpts:
+        if text.removesuffix(".") == original:
+            wording = original
+        elif text.removesuffix(".") == claim.removesuffix("."):
+            wording = claim
+        else:
+            return False
+        if not _check_material_details(wording, [text]):
+            return False
+    return bool(excerpts)
+
+
+def _check_material_details(claim: str, excerpts: Iterable[str]) -> bool:
     alternative = _monitoring_instruction(claim)
     if alternative:
         excerpts = tuple(excerpts)
@@ -353,7 +418,10 @@ def material_details_supported(claim: str, excerpts: Iterable[str]) -> bool:
     for text in excerpts:
         if _drops_heading_context(claim, text):
             return False
-        passages.append(_detail_text(text).casefold())
+        passage = _detail_text(text).casefold()
+        if _changes_directive(claim.casefold(), passage):
+            return False
+        passages.append(passage)
     if not _component_roles_supported(claim.casefold(), passages):
         return False
     quantities = _quantities(claim.casefold())
@@ -1014,6 +1082,56 @@ def attribute_claim_text(tables: ProfileTables) -> ProfileTables:
     return replace(tables, attributions=tuple(attributions))
 
 
+_GENERATION_CAVEAT = re.compile(
+    r"\b(?:only (?:if|when|on|during|in|for|after|before)|if|unless|whenever|except|"
+    r"provided (?:that|there)|as long as|subject to|contingent on|in (?:this|an) example|"
+    r"disput(?:ed|es?)|contested|contradict(?:ed|ory)|refuted|hypothetical(?:ly)?|"
+    r"simulat(?:ed|ions?)|drills?(?![- ]down\b)|training exercise|fictional|mock|"
+    r"tabletop|synthetic|emulated|test (?:environment|scenario|run)|"
+    r"rule[ds]? out|ruling out|disprov(?:ed|en)|debunked|excluded|dismissed|"
+    r"rejected|retracted|unfounded|unsupported|false (?:positive|alarm)s?|"
+    r"failed to (?:find|detect|observe|confirm|verify))\b"
+)
+
+
+def _qualified_statements(passages: Iterable[str], *, corroborating: bool) -> set[str]:
+    """Keep conditions and disproof even when a correction cites just one source."""
+    statements = set()
+    for text in passages:
+        for sentence in _SENTENCE_BREAK.split(text):
+            wording = _alternate_sentence(sentence) or sentence
+            wording = _detail_text(wording).casefold().removesuffix(".")
+            caveat = _GENERATION_CAVEAT.search(wording)
+            if corroborating:
+                if not (
+                    caveat
+                    or _NON_OBSERVATIONAL.search(wording)
+                    or _ILLUSTRATIVE_HEADING.search(wording)
+                    or "only" in _scope_tokens(wording)
+                ):
+                    continue
+            elif caveat:
+                # Allow a different introduction to the same qualified statement.
+                wording = wording[caveat.start() :]
+            else:
+                continue
+            statements.add(re.sub(r"\b(was|were) (?:observed|detected)\b", r"\1 recorded", wording))
+    return statements
+
+
+def _sources_support_claim(claim: str, groups: dict[str, list[str]], *, complete: bool) -> bool:
+    if not all(material_details_supported(claim, passages) for passages in groups.values()):
+        return False
+    if not complete:
+        return True
+    corroborating = len(groups) > 1
+    required = _qualified_statements([claim], corroborating=corroborating)
+    return all(
+        _qualified_statements(passages, corroborating=corroborating) == required
+        for passages in groups.values()
+    )
+
+
 def derive_embedded_attribution(
     tables: ProfileTables,
     *,
@@ -1069,8 +1187,8 @@ def derive_embedded_attribution(
             supports = raw_support if isinstance(raw_support, list) else []
             verified_support: list[dict[str, str]] = []
             support_ids: list[str] = []
-            selected: list[str] = []
-            contexts: list[str] = []
+            selected: dict[str, list[str]] = {}
+            contexts: dict[str, list[str]] = {}
             item_findings: list[str] = []
             claim_tokens = _claim_anchor_tokens(value) if supports and value else frozenset()
             for support in supports:
@@ -1101,8 +1219,11 @@ def derive_embedded_attribution(
                         f"{claim_field}[{claim_index}] support excerpt in {source_id} {reason}."
                     )
                     continue
-                selected.append(persisted_excerpt)
-                contexts.append(context)
+                # Complete generation requires independent support. The compatibility
+                # projection can retain claims built from complementary sources.
+                group = source_id if require_complete_classes else ""
+                selected.setdefault(group, []).append(persisted_excerpt)
+                contexts.setdefault(group, []).append(context)
                 support_ids.append(source_id)
                 verified_support.append(
                     {
@@ -1117,9 +1238,9 @@ def derive_embedded_attribution(
                 item_findings.append(
                     f"{claim_field}[{claim_index}] lacks verified captured support for every source."
                 )
-            elif role == "direct_evidence" and (
-                not material_details_supported(value, selected)
-                or not material_details_supported(value, contexts)
+            elif role == "direct_evidence" and any(
+                not _sources_support_claim(value, groups, complete=require_complete_classes)
+                for groups in (selected, contexts)
             ):
                 item_findings.append(
                     f"{claim_field}[{claim_index}] changes a material detail or qualifier in the cited passages."
