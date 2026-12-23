@@ -1222,3 +1222,238 @@ def test_unconfirmed_spending_limit_returns_unknown_without_provider_details(
         assert not client.call_log
     assert "private-detail" not in caplog.text
     assert "test-key" not in caplog.text
+
+
+@pytest.mark.parametrize("purpose", ["research", "synthesis"])
+def test_free_alternate_is_opt_in_and_scoped_to_default_authoring_route(monkeypatch, purpose):
+    options = {"research": research_request_options, "synthesis": synthesis_request_options}
+    before = {name: build() for name, build in options.items()}
+    evaluator = evaluation_request_options()
+    custom = options[purpose]("example/custom")
+    variable = f"SENTRYSEARCH_{purpose.upper()}_FALLBACK_MODEL"
+    monkeypatch.setenv(variable, "example/standby:free")
+    for name, build in options.items():
+        assert (build() != before[name]) == (name == purpose)
+    assert options[purpose]("example/custom") == custom
+    assert evaluation_request_options() == evaluator
+    for invalid in ("example/paid", "example/a,example/b:free", "example/a:online:free"):
+        monkeypatch.setenv(variable, invalid)
+        with pytest.raises(ModelRequestRejectedError):
+            options[purpose]()
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (429, {"error": {"code": 402}}),
+        (429, {"error": {"code": "429"}}),
+        (429, {"error": {"code": 429, "refusal": "policy"}}),
+        (503, {"error": {"code": 503, "usage": {"total_tokens": 1}}}),
+        (503, {"error": {"code": 503, "metadata": {"tool_calls": [{}]}}}),
+        (503, {"error": {"code": 503, "metadata": {"error": {"code": 403}}}}),
+        (503, {"error": {"code": 503, "metadata": {"status": 401}}}),
+        (429, {"error": {"code": 429, "metadata": {"type": "quota_exceeded"}}}),
+        (503, {"error": {"code": 503, "message": {"refusal": True}}}),
+        (
+            200,
+            {
+                **chat_response('{"value":"partial"}', model="google/gemini-3.5-flash-lite"),
+                "refusal": "policy",
+            },
+        ),
+        (503, {"error": {"code": 503, "metadata": {"error_type": "timeout"}}}),
+        (429, {"error": {"code": 429}, "choices": [{"error": {"code": "403"}}]}),
+        (503, {"error": {"code": 503}, "usage": {"total_tokens": 1}}),
+        (503, {"error": {"code": 503}, "model": "other/model"}),
+        (503, {}),
+        (502, {"error": {"code": 502}}),
+        (200, {"error": {"code": 429, "error_type": "rate_limit_exceeded"}}),
+        (200, chat_response("invalid route", model="other/model")),
+        (200, chat_response("", model="google/gemini-3.5-flash-lite")),
+        (
+            200,
+            chat_response(
+                "incomplete", model="google/gemini-3.5-flash-lite", finish_reason="length"
+            ),
+        ),
+        (200, chat_response("invalid JSON", model="google/gemini-3.5-flash-lite")),
+    ],
+)
+def test_authoring_never_replays_ambiguous_or_conflicting_responses(monkeypatch, status, body):
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "example/standby:free")
+    requests = []
+    with model_client([(status, body, {})], requests) as client, pytest.raises(ModelClientError):
+        client.messages.create(
+            **synthesis_request_options(), messages=[], response_format=StructuredResult
+        )
+    assert len(requests) == len(client.call_log) == 1
+    assert not client.call_log[0].succeeded
+
+
+@pytest.mark.parametrize("failure", ["timeout", "connection", "exhausted", "mismatch", "denied"])
+def test_research_route_owns_attempt_budget_across_outer_retries(monkeypatch, failure):
+    from threading import Event
+
+    from src.core.model_retry import RetryingModelRequests
+
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "example/standby:free")
+    requests = []
+    denied = Event()
+
+    def respond(request):
+        requests.append(json.loads(request.content)["model"])
+        if failure == "timeout":
+            raise httpx.ReadTimeout("unknown delivery")
+        if failure == "connection":
+            raise httpx.ReadError("unknown delivery")
+        if failure == "denied":
+            denied.set()
+        if failure == "mismatch" and len(requests) == 2:
+            return httpx.Response(200, json=chat_response("unexpected", model="example/paid"))
+        return httpx.Response(429, json={"error": {"code": 429}})
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        caller = RetryingModelRequests()
+        caller.client = client
+        with pytest.raises(ModelClientError):
+            caller._request_model(**research_request_options(), messages=[], access_denied=denied)
+    expected = ["google/gemini-3.5-flash-lite"]
+    if failure in ("exhausted", "mismatch"):
+        expected.append("example/standby:free")
+    assert requests == [call.selected_model for call in client.call_log] == expected
+    assert not any(call.succeeded for call in client.call_log)
+    if failure == "mismatch":
+        assert client.call_log[-1].actual_model == "example/paid"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"free_fallback_model": "example/paid"},
+        {"free_fallback_model": "openrouter/auto:free"},
+        {"free_fallback_model": "openrouter/free:free"},
+        {"free_fallback_model": "example/a:online:free"},
+        {"free_fallback_model": "example/unconfigured:free"},
+        {"model": "example/custom"},
+        {"route_purpose": "evaluation"},
+        {"fallback_models": ["example/paid"]},
+    ],
+)
+def test_invalid_alternate_options_stop_before_dispatch(monkeypatch, changes):
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "example/standby:free")
+    options = {**synthesis_request_options(), **changes}
+    with model_client([]) as client, pytest.raises(ModelRequestRejectedError):
+        client.messages.create(**options, messages=[])
+    assert not client.call_log
+
+
+@pytest.mark.parametrize("cost", [0.01, "0.01", True, None])
+def test_free_alternate_rejects_contradictory_price(monkeypatch, cost):
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "example/standby:free")
+    body = chat_response("recovered", model="example/standby:free")
+    body["usage"]["cost"] = cost
+    with model_client([(503, {"error": {"code": 503}}, {}), (200, body, {})]) as client:
+        with pytest.raises(ModelRequestRejectedError):
+            client.messages.create(**synthesis_request_options(), messages=[])
+        assert len(client.call_log) == 2
+        assert not client.call_log[-1].succeeded
+        assert client.call_log[-1].provider == "TestProvider"
+
+
+@pytest.mark.parametrize("alias", ["openrouter/free:free", "openrouter/auto:free", "../..:free"])
+def test_reject_automatic_or_invalid_route_names(monkeypatch, alias):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", alias)
+    with pytest.raises(ModelRequestRejectedError):
+        research_request_options()
+
+
+@pytest.mark.parametrize("failure", ["filtered", "nested", "duplicate_code", "duplicate_model"])
+def test_authoring_refuses_conflicting_completions_and_duplicate_fields(monkeypatch, failure):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "example/standby:free")
+    requests = []
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        requests.append(model)
+        if failure == "duplicate_code" and len(requests) == 1:
+            return httpx.Response(429, content=b'{"error":{"code":403,"code":429}}')
+        body = chat_response("partial output", model=model)
+        if failure == "filtered":
+            body["choices"][0]["finish_reason"] = "content_filter"
+        if failure == "nested":
+            body["choices"][0]["message"]["error"] = {"code": 403}
+        if failure == "duplicate_model":
+            return httpx.Response(200, content='{"model":"other/model",' + json.dumps(body)[1:])
+        return httpx.Response(200, json=body)
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ModelRequestRejectedError):
+            client.messages.create(**research_request_options(), messages=[])
+    assert len(requests) == len(client.call_log) == 1
+    assert not client.call_log[0].succeeded
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"native_finish_reason": "MAX_TOKENS"},
+        {"native_finish_reason": "SAFETY"},
+        {"native_finish_reason": "content_filter"},
+        {"native_finish_reason": "error"},
+        {"part": {"type": "refusal", "refusal": "denied"}},
+        {"part": {"type": "error", "error": {"code": 403}}},
+        {"part": {"type": "text", "text": "", "error": {"code": 403}}},
+        {"part": {"type": "text", "text": "", "refusal": "blocked"}},
+        {"part": {"type": "tool_call"}},
+        {"message": {"tool_calls": [{"type": "function"}]}},
+        {"message": {"role": "tool"}},
+        {"message": {"status": "failed"}},
+        {"part": {"type": "text", "status": "incomplete", "text": ""}},
+        {"part": {"type": "text", "blocked": True, "text": ""}},
+        {"part": {"type": "text", "text": {"refusal": "blocked"}}},
+        {"message": {"finish_reason": "content_filter"}},
+        {"message": {"native_finish_reason": "MAX_TOKENS"}},
+    ],
+)
+def test_alternate_rejects_partial_structured_content_before_usage_or_provenance(
+    monkeypatch, conflict
+):
+    from src.domain.model_calls import usage_totals
+
+    alternate = "example/standby:free"
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", alternate)
+    body = chat_response("", model=alternate)
+    choice = body["choices"][0]
+    message = choice["message"]
+    message["content"] = [{"type": "text", "text": '{"value":"partial"}'}]
+    if "part" in conflict:
+        message["content"].append(conflict["part"])
+    elif "message" in conflict:
+        message.update(conflict["message"])
+    else:
+        choice.update(conflict)
+    with model_client([(429, {"error": {"code": 429}}, {}), (200, body, {})]) as client:
+        options = synthesis_request_options()
+        with pytest.raises(ModelClientError):
+            client.messages.create(**options, messages=[], response_format=StructuredResult)
+        route = client.route_provenance("synthesis", requested_model=options["model"])
+        assert len(route.attempts) == 2 and not route.request_count
+        assert not route.actual_models and not route.selected_models
+        assert usage_totals(client.call_log)["total_tokens"] == 0
+
+
+def test_authoring_accepts_consistent_text_parts_and_native_stop(monkeypatch):
+    alternate = "example/standby:free"
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", alternate)
+    body = chat_response("", model=alternate)
+    choice = body["choices"][0]
+    choice["native_finish_reason"] = "STOP"
+    choice["message"]["content"] = [
+        {"type": "text", "text": '{"value":'},
+        {"type": "output_text", "text": '"complete"}'},
+    ]
+    with model_client([(503, {"error": {"code": 503}}, {}), (200, body, {})]) as client:
+        result = client.messages.create(
+            **synthesis_request_options(), messages=[], response_format=StructuredResult
+        )
+        assert result.parsed == StructuredResult(value="complete")

@@ -9,9 +9,9 @@ telemetry, and safe provider-error mapping without an intermediary model SDK.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import math
 import os
+import re
 from threading import Event, Lock
 import time
 from types import SimpleNamespace
@@ -140,27 +140,163 @@ def resolve_model_name(model_name: str | None = None) -> str:
 
 def _generation_request_options(
     purpose: ModelRoutePurpose,
-    model_name: str | None = None,
+    model: str,
+    default_model: str,
+    default_provider: str,
 ) -> dict[str, Any]:
-    """Return authoring-family routing with a typed pipeline purpose."""
+    """Opt in independently for each default route. Custom models own their routing."""
 
-    resolved_model = resolve_model_name(model_name)
-    options: dict[str, Any] = {
-        "model": resolved_model,
-        "route_purpose": purpose.value,
-    }
-    if resolved_model == DEFAULT_MODEL:
-        options["provider"] = {
-            "only": [DEFAULT_GENERATION_PROVIDER],
-            "allow_fallbacks": False,
-        }
+    options: dict[str, Any] = {"model": model, "route_purpose": purpose.value}
+    if model != default_model:
+        return options
+    options["provider"] = {"only": [default_provider], "allow_fallbacks": False}
+    variable = f"SENTRYSEARCH_{purpose.value.upper()}_FALLBACK_MODEL"
+    alternate = os.getenv(variable, "").strip()
+    if alternate:
+        if alternate.lower().startswith("openrouter/") or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*:free", alternate
+        ):
+            raise ModelRequestRejectedError(f"{variable} requires one explicit :free model")
+        options["free_fallback_model"] = alternate
     return options
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A second value must never hide a denial or change the reported route."""
+
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ModelRequestRejectedError("Ambiguous OpenRouter response")
+    return fields
+
+
+def _validate_completion_entry(entry: dict[str, Any]) -> None:
+    """Check every layer before extracting text, including provider-native signals."""
+
+    if (
+        entry.get("refusal") is not None
+        or entry.get("error") is not None
+        or entry.get("blocked")
+        or entry.get("status") in ("blocked", "refused", "denied")
+        or str(entry.get("type")).lower() in {"refusal", "error", "blocked"}
+    ):
+        raise ModelAccessDeniedError()
+    for field in ("finish_reason", "native_finish_reason"):
+        reason = entry.get(field)
+        if reason is None or reason in ("stop", "STOP"):
+            continue
+        if str(reason).lower() in {
+            "content_filter",
+            "safety",
+            "blocked",
+            "prohibited_content",
+            "refusal",
+        }:
+            raise ModelAccessDeniedError()
+        raise ModelOutputError("Incomplete OpenRouter completion")
+    if entry.get("status") not in (None, "completed", "success"):
+        raise ModelOutputError("Unexpected OpenRouter completion status")
+    if entry.get("tool_calls") or entry.get("function_call"):
+        raise ModelOutputError("Unexpected pending OpenRouter tool call")
+
+
+def _validate_authoring_response(body: dict[str, Any], selected_model: str, alternate: str) -> None:
+    _validate_completion_entry(body)
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ModelOutputError("Missing OpenRouter completion")
+    for choice in choices:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            raise ModelOutputError("Invalid OpenRouter completion")
+        _validate_completion_entry(choice)
+        _validate_completion_entry(message)
+        if message.get("role", "assistant") != "assistant":
+            raise ModelOutputError("Unexpected OpenRouter response role")
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    raise ModelOutputError("Invalid OpenRouter content part")
+                _validate_completion_entry(part)
+                if part.get("type") not in ("text", "output_text") or not isinstance(
+                    part.get("text"), str
+                ):
+                    raise ModelOutputError("Unexpected OpenRouter content part")
+        if choice.get("finish_reason") != "stop":
+            raise ModelOutputError("Incomplete OpenRouter completion")
+    if len(choices) != 1:
+        raise ModelOutputError("Ambiguous OpenRouter completion")
+    if body.get("model") != selected_model:
+        raise ModelRequestRejectedError("Unexpected OpenRouter response model")
+    if selected_model == alternate:
+        usage = body.get("usage", {})
+        cost = usage.get("cost", 0) if isinstance(usage, dict) else None
+        if isinstance(cost, bool) or cost != 0:
+            raise ModelRequestRejectedError("Unexpected OpenRouter alternate cost")
+
+
+def _explicit_rejection(error: ModelClientError, selected_model: str) -> bool:
+    """Only replay a rejected request, never an ambiguous or partial completion."""
+
+    response = getattr(error, "response", None)
+    if not isinstance(response, httpx.Response) or response.status_code not in (429, 503):
+        return False
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(body, dict) or body.get("model", selected_model) != selected_model:
+        return False
+    if body.keys() - {"error", "model", "user_id", "provider"} or not all(
+        isinstance(body.get(key, ""), str) for key in ("user_id", "provider")
+    ):
+        return False
+    signals = {"code", "type", "error_type", "status", "status_code"}
+    rejection = body.get("error")
+    if (
+        not isinstance(rejection, dict)
+        or rejection.keys() - signals - {"message", "metadata"}
+        or not isinstance(rejection.get("message", ""), str)
+        or type(rejection.get("code")) is not int
+        or rejection["code"] != response.status_code
+    ):
+        return False
+    metadata = rejection.get("metadata", {})
+    if (
+        not isinstance(metadata, dict)
+        or metadata.keys() - signals - {"provider_name"}
+        or not isinstance(metadata.get("provider_name", ""), str)
+    ):
+        return False
+    expected = (
+        {"rate_limit_exceeded"}
+        if response.status_code == 429
+        else {"provider_unavailable", "provider_overloaded"}
+    )
+    for details in (rejection, metadata):
+        if any(
+            str(details[key]) != str(response.status_code)
+            for key in ("code", "status", "status_code")
+            if key in details
+        ):
+            return False
+        if any(
+            str(details[key]) not in expected for key in ("type", "error_type") if key in details
+        ):
+            return False
+    return True
 
 
 def research_request_options(model_name: str | None = None) -> dict[str, Any]:
     """Return research routing and bounded room for reasoning plus evidence."""
 
-    options = _generation_request_options(ModelRoutePurpose.RESEARCH, model_name)
+    options = _generation_request_options(
+        ModelRoutePurpose.RESEARCH,
+        resolve_model_name(model_name),
+        DEFAULT_MODEL,
+        DEFAULT_GENERATION_PROVIDER,
+    )
     if options["model"] == DEFAULT_MODEL:
         options["reasoning"] = {"effort": "high"}
         options["max_tokens"] = HIGH_REASONING_COMPLETION_TOKENS
@@ -182,15 +318,13 @@ def synthesis_request_options(
     """Return deterministic routing for report-authoring and enhancement calls."""
 
     resolved_model = resolve_synthesis_model_name(model_name)
-    options: dict[str, Any] = {
-        "model": resolved_model,
-        "route_purpose": ModelRoutePurpose.SYNTHESIS.value,
-    }
+    options = _generation_request_options(
+        ModelRoutePurpose.SYNTHESIS,
+        resolved_model,
+        DEFAULT_SYNTHESIS_MODEL,
+        DEFAULT_SYNTHESIS_PROVIDER,
+    )
     if resolved_model == DEFAULT_SYNTHESIS_MODEL:
-        options["provider"] = {
-            "only": [DEFAULT_SYNTHESIS_PROVIDER],
-            "allow_fallbacks": False,
-        }
         options["reasoning"] = {"effort": "high"}
         if max_tokens is not None:
             max_tokens = max(max_tokens, HIGH_REASONING_COMPLETION_TOKENS)
@@ -326,23 +460,10 @@ class ModelClient:
             known = True
         return False if known else None
 
-    def create_message(
-        self, *, access_denied: Event | None = None, **kwargs: Any
-    ) -> SimpleNamespace:
-        """Generate a message through OpenRouter's Chat Completions API."""
+    def _request_payload(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         tools = self._normalize_tools(kwargs.get("tools"))
         response_format = kwargs.get("response_format")
         strict_response_schema = bool(kwargs.get("strict_response_schema", True))
-        route_purpose = (
-            ModelRoutePurpose(kwargs["route_purpose"])
-            if kwargs.get("route_purpose") is not None
-            else None
-        )
-        fallback_models = [
-            str(model).strip()
-            for model in kwargs.get("fallback_models") or []
-            if str(model).strip()
-        ]
         if tools and response_format is not None:
             raise ModelClientError(
                 "Tool use and structured output must use separate OpenRouter requests"
@@ -376,6 +497,50 @@ class ModelClient:
             provider.setdefault("sort", "throughput")
         if provider:
             request["provider"] = provider
+        return request
+
+    def create_message(
+        self, *, access_denied: Event | None = None, **kwargs: Any
+    ) -> SimpleNamespace:
+        """Generate a message through OpenRouter's Chat Completions API."""
+        route_purpose = (
+            ModelRoutePurpose(kwargs["route_purpose"])
+            if kwargs.get("route_purpose") is not None
+            else None
+        )
+        fallback_models = [
+            str(model).strip()
+            for model in kwargs.get("fallback_models") or []
+            if str(model).strip()
+        ]
+        free_fallback = kwargs.get("free_fallback_model")
+        if "free_fallback_model" in kwargs:
+            if (
+                not free_fallback
+                or fallback_models
+                or route_purpose
+                not in (
+                    ModelRoutePurpose.RESEARCH,
+                    ModelRoutePurpose.SYNTHESIS,
+                )
+            ):
+                raise ModelRequestRejectedError("Conflicting model routes")
+            expected = (
+                research_request_options()
+                if route_purpose == ModelRoutePurpose.RESEARCH
+                else synthesis_request_options()
+            )
+            if any(
+                kwargs.get(key) != expected.get(key)
+                for key in ("model", "free_fallback_model", "provider")
+            ):
+                raise ModelRequestRejectedError("Unconfigured model route")
+            fallback_models = [free_fallback]
+        attempt_limit = 1 if free_fallback else EMPTY_RESPONSE_RETRIES
+        response_format = kwargs.get("response_format")
+        strict_response_schema = bool(kwargs.get("strict_response_schema", True))
+        request = self._request_payload(kwargs)
+        provider = request.get("provider", {})
         requested_providers = tuple(
             str(provider_name)
             for provider_name in (provider.get("only") or [])
@@ -391,13 +556,14 @@ class ModelClient:
                 request,
                 primary_model=primary_model,
                 selected_model=selected_model,
+                free_fallback=bool(free_fallback),
             )
             state = ModelAttemptState(
                 requested_model=primary_model,
                 selected_model=selected_model,
                 max_tokens=int(request["max_tokens"]),
             )
-            while state.attempt < EMPTY_RESPONSE_RETRIES:
+            while state.attempt < attempt_limit:
                 # Another section can be refused while a fallback or retry is pending.
                 # A suppressed request must not appear in the provider call log.
                 if access_denied is not None and access_denied.is_set():
@@ -407,11 +573,14 @@ class ModelClient:
                 if state.attempt > 0 and not attempt_request.get("session_id"):
                     attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
                 started_at = time.time()
+                body: dict[str, Any] = {}
                 try:
-                    response = self._post(attempt_request)
-                    body = self._response_body(response)
+                    response = self._post(attempt_request, reject_duplicates=bool(free_fallback))
+                    body = self._response_body(response, reject_duplicates=bool(free_fallback))
                     self._raise_payload_error(body, response)
 
+                    if free_fallback:
+                        _validate_authoring_response(body, selected_model, free_fallback)
                     choice = self._first_choice(body)
                     finish_reason = str(choice.get("finish_reason") or "")
                     if finish_reason in {"cancelled", "error"}:
@@ -424,10 +593,7 @@ class ModelClient:
                             f"OpenRouter response was incomplete: {finish_reason or 'unknown'}"
                         )
                         next_max_tokens = min(state.max_tokens * 2, MAX_COMPLETION_TOKENS)
-                        if (
-                            state.attempt + 1 < EMPTY_RESPONSE_RETRIES
-                            and next_max_tokens > state.max_tokens
-                        ):
+                        if state.attempt + 1 < attempt_limit and next_max_tokens > state.max_tokens:
                             self._record_failed_attempt(
                                 route_purpose,
                                 requested_model=state.requested_model,
@@ -447,7 +613,7 @@ class ModelClient:
                         empty_error = ModelOutputError(
                             "OpenRouter response did not include text output"
                         )
-                        if state.attempt + 1 < EMPTY_RESPONSE_RETRIES:
+                        if state.attempt + 1 < attempt_limit:
                             self._record_failed_attempt(
                                 route_purpose,
                                 requested_model=state.requested_model,
@@ -469,7 +635,9 @@ class ModelClient:
                         if response_format is not None and not strict_response_schema
                         else self._parse_structured_output(text, response_format)
                     )
-                except (ModelRetryableError, ModelUnavailableError) as error:
+                except ModelClientError as error:
+                    if access_denied is not None and isinstance(error, ModelAccessDeniedError):
+                        access_denied.set()
                     self._record_failed_attempt(
                         route_purpose,
                         requested_model=state.requested_model,
@@ -477,19 +645,15 @@ class ModelClient:
                         provider=attempt_request.get("provider"),
                         error=error,
                         started_at=started_at,
+                        actual_model=str(body.get("model") or "") if free_fallback else "",
+                        actual_provider=str(body.get("provider") or "") if free_fallback else "",
                     )
+                    if not isinstance(error, (ModelRetryableError, ModelUnavailableError)):
+                        raise
+                    if free_fallback and not _explicit_rejection(error, selected_model):
+                        raise
                     last_error = error
                     break
-                except ModelClientError as error:
-                    self._record_failed_attempt(
-                        route_purpose,
-                        requested_model=state.requested_model,
-                        selected_model=state.selected_model,
-                        provider=attempt_request.get("provider"),
-                        error=error,
-                        started_at=started_at,
-                    )
-                    raise
 
                 web_search_sources, tool_events, web_search_calls = self._extract_tool_telemetry(
                     body, choice
@@ -560,15 +724,24 @@ class ModelClient:
         *,
         primary_model: str,
         selected_model: str,
+        free_fallback: bool,
     ) -> dict[str, Any]:
         """Build the request payload for one candidate model in the fallback sequence."""
 
         candidate_request = dict(request)
         candidate_request["model"] = selected_model
-        if selected_model != primary_model and isinstance(request.get("provider"), dict):
-            fallback_provider = dict(request["provider"])
+        if selected_model != primary_model:
+            fallback_provider = dict(request.get("provider", {}))
             fallback_provider.pop("only", None)
             fallback_provider.pop("allow_fallbacks", None)
+            if free_fallback:
+                fallback_provider["allow_fallbacks"] = False
+                fallback_provider["max_price"] = {
+                    "prompt": 0,
+                    "completion": 0,
+                    "request": 0,
+                    "image": 0,
+                }
             if fallback_provider:
                 candidate_request["provider"] = fallback_provider
             else:
@@ -584,6 +757,8 @@ class ModelClient:
         provider: object,
         error: ModelClientError,
         started_at: float,
+        actual_model: str = "",
+        actual_provider: str = "",
     ) -> None:
         if purpose is None:
             return
@@ -597,9 +772,10 @@ class ModelClient:
                 requested_model=requested_model,
                 selected_model=selected_model,
                 outcome=ModelRouteAttemptOutcome.FAILED,
+                actual_model=actual_model,
                 started_at=started_at,
                 ended_at=time.time(),
-                provider=provider_name,
+                provider=actual_provider or provider_name,
                 error_code=str(error.generation_error_code),
                 retryable=bool(error.retryable),
             )
@@ -621,7 +797,7 @@ class ModelClient:
             requested_providers=requested_providers,
         )
 
-    def _post(self, request: dict[str, Any]) -> httpx.Response:
+    def _post(self, request: dict[str, Any], *, reject_duplicates: bool) -> httpx.Response:
         try:
             response = self._get_http_client().post(
                 "/chat/completions",
@@ -637,7 +813,7 @@ class ModelClient:
             return response
         if response.status_code in (401, 403):
             raise ModelAccessDeniedError()
-        error_type = self._response_error_type(response)
+        error_type = self._response_error_type(response, reject_duplicates=reject_duplicates)
         if response.status_code == 429 or error_type == "rate_limit_exceeded":
             raise ModelRateLimitError("OpenRouter rate limit exceeded", response=response)
         if response.status_code in {500, 502, 503, 504, 529} or error_type in RETRYABLE_ERROR_TYPES:
@@ -650,10 +826,10 @@ class ModelClient:
         raise ModelRequestRejectedError(f"OpenRouter request failed: HTTP {response.status_code}")
 
     @staticmethod
-    def _response_body(response: httpx.Response) -> dict[str, Any]:
+    def _response_body(response: httpx.Response, *, reject_duplicates: bool) -> dict[str, Any]:
         try:
-            body = response.json()
-        except json.JSONDecodeError as error:
+            body = response.json(object_pairs_hook=_unique_fields if reject_duplicates else None)
+        except (ValueError, RecursionError) as error:
             raise ModelOutputError("OpenRouter returned invalid JSON") from error
         if not isinstance(body, dict):
             raise ModelOutputError("OpenRouter returned an invalid response envelope")
@@ -873,12 +1049,10 @@ class ModelClient:
         }
 
     @classmethod
-    def _response_error_type(cls, response: httpx.Response) -> str:
+    def _response_error_type(cls, response: httpx.Response, *, reject_duplicates: bool) -> str:
         try:
-            body = response.json()
-        except json.JSONDecodeError:
-            return ""
-        if not isinstance(body, dict):
+            body = cls._response_body(response, reject_duplicates=reject_duplicates)
+        except ModelOutputError:
             return ""
         cls._payload_errors(body)
         return cls._error_type(body["error"]) if isinstance(body.get("error"), dict) else ""

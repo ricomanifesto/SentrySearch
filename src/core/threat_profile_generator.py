@@ -11,6 +11,7 @@ import re
 from copy import deepcopy
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event
 from types import SimpleNamespace
 from src.core.openrouter_client import (
     MAX_COMPLETION_TOKENS,
@@ -911,11 +912,15 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         ]
 
         responses: dict[int, SimpleNamespace] = {}
+        options = research_request_options()
+        if options.get("free_fallback_model"):
+            # A refusal stops pending searches for this report only.
+            options["access_denied"] = Event()
         with ThreadPoolExecutor(max_workers=len(prompts)) as executor:
             futures = {
                 executor.submit(
                     self._request_model,
-                    **research_request_options(),
+                    **options,
                     temperature=0.3,
                     system=TARGET_DATA_BOUNDARY,
                     messages=[{"role": "user", "content": prompt}],

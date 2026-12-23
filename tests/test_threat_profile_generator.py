@@ -1425,3 +1425,149 @@ def test_generation_stops_when_all_captured_passages_repeat(monkeypatch):
     with pytest.raises(EvidenceUnavailableError, match="passage"):
         generator.get_threat_intelligence("Example Threat")
     request.assert_not_called()
+
+
+def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
+    monkeypatch, threat_profile_data
+):
+    primary = "google/gemini-3.5-flash-lite"
+    researcher, author = "example/research:free", "example/author:free"
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", researcher)
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", author)
+    url = "https://research.vendor-security.com/report"
+    profile = generated_embedded_profile(threat_profile_data)
+    profile["webSearchSources"]["primarySources"][0].update(
+        {"url": url, "domain": "research.vendor-security.com"}
+    )
+    profile["referencesAndIntelligenceSharing"]["sources"][0]["url"] = url
+    profile["operationalGuidance"]["communityResources"][0]["url"] = url
+    interrupted = True
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        research = "tools" in body
+        if interrupted and body["model"] == primary:
+            status = 429 if research else 503
+            return httpx.Response(status, json={"error": {"code": status}})
+        message = {"content": json.dumps(profile)}
+        if research:
+            message = {
+                "content": "Attested threat research",
+                "annotations": [{"type": "url_citation", "url_citation": {"url": url}}],
+            }
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "provider": "TestProvider",
+                "choices": [{"finish_reason": "stop", "message": message}],
+                "usage": {"total_tokens": 10},
+            },
+        )
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr("src.core.threat_profile_generator.create_model_client", lambda: client)
+        generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+        generator.enable_quality_control = False
+        report = generator.get_threat_intelligence("Example Threat")
+        assert report["evidenceAdmissibility"]["status"] == "passed"
+        assert len(requests) == 8
+        assert sum(call.total_tokens for call in client.call_log) == 40
+        for route, selected, count in [
+            (report["_research_route"], researcher, 3),
+            (report["_synthesis_route"], author, 1),
+        ]:
+            assert route["requested_models"] == [primary]
+            assert route["selected_models"] == route["actual_models"] == [selected]
+            assert route["used_fallback"] and route["request_count"] == count
+            assert len(route["attempts"]) == count * 2
+        for alternate in (item for item in requests if item["model"] != primary):
+            original = next(
+                item
+                for item in requests
+                if item["model"] == primary and item["messages"] == alternate["messages"]
+            )
+            assert original["provider"]["only"] == ["google-ai-studio"]
+            assert alternate == {
+                **original,
+                "model": researcher if "tools" in original else author,
+                "provider": {
+                    "allow_fallbacks": False,
+                    "require_parameters": True,
+                    "sort": "throughput",
+                    "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
+                },
+            }
+        interrupted = False
+        requests.clear()
+        next_report = generator.get_threat_intelligence("Example Threat")
+        assert [item["model"] for item in requests] == [primary] * 4
+        assert not next_report["_research_route"]["used_fallback"]
+        assert not next_report["_synthesis_route"]["used_fallback"]
+
+
+@pytest.mark.parametrize("denial", ["http", "refusal_part", "error_part", "filtered"])
+def test_parallel_research_denial_suppresses_sibling_alternates_only_for_this_report(
+    monkeypatch, denial
+):
+    from threading import Event
+
+    from src.core.openrouter_client import ModelAccessDeniedError
+
+    alternate = "example/research:free"
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", alternate)
+    started = Barrier(3)
+    denial_recorded = Event()
+    first_report = True
+    requests = []
+
+    class Calls(list):
+        def append(self, call):
+            super().append(call)
+            if not call.retryable:
+                denial_recorded.set()
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        requests.append(model)
+        if model != alternate:
+            if first_report:
+                if started.wait(timeout=10) == 0:
+                    if denial == "http":
+                        return httpx.Response(403)
+                    parts: list[dict[str, object]] = [{"type": "text", "text": "Partial findings"}]
+                    choice = {"finish_reason": "stop", "message": {"content": parts}}
+                    if denial == "filtered":
+                        choice["native_finish_reason"] = "content_filter"
+                    elif denial == "error_part":
+                        parts.append({"type": "error", "error": {"code": 403}})
+                    else:
+                        parts.append({"type": "refusal", "refusal": "denied"})
+                    return httpx.Response(200, json={"model": model, "choices": [choice]})
+                assert denial_recorded.wait(timeout=10)
+            return httpx.Response(429, json={"error": {"code": 429}})
+        message = {
+            "content": "Research findings",
+            "annotations": [
+                {"type": "url_citation", "url_citation": {"url": "https://example.com/report"}}
+            ],
+        }
+        return httpx.Response(
+            200, json={"model": model, "choices": [{"finish_reason": "stop", "message": message}]}
+        )
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        client.bind_call_log(Calls())
+        monkeypatch.setattr("src.core.threat_profile_generator.create_model_client", lambda: client)
+        generator = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+        with pytest.raises(ModelAccessDeniedError):
+            generator._research_evidence("Example Threat")
+        assert len(client.call_log) == len(requests) == 3
+        assert alternate not in requests
+        assert not any(call.succeeded for call in client.call_log)
+        first_report = False
+        requests.clear()
+        result = generator._research_evidence("Example Threat")
+        assert len(result.content) == requests.count(alternate) == 3
