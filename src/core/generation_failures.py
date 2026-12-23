@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
+from src.core.profile_tables import CLAIM_FIELD_CLASS
 from src.domain.reports import GenerationErrorCode, GenerationStage
-from src.domain.versioning import GENERATION_FAILURE_SCHEMA_VERSION
+from src.domain.versioning import (
+    EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
+    GENERATION_FAILURE_SCHEMA_VERSION,
+)
 
 
 class EvidenceUnavailableError(RuntimeError):
@@ -65,6 +70,140 @@ class EvidenceAdmissibilityError(EvidenceGateError):
 
     generation_error_code = GenerationErrorCode.EVIDENCE_INADMISSIBLE
     retryable = False
+
+
+def _safety_reasons(assessment: Mapping[str, Any]) -> list[str]:
+    """Retain rule meanings without promoting indicator values, paths or source text."""
+    descriptions = {
+        "indicator.ip-documentation": "an address reserved for documentation",
+        "indicator.ip-invalid": "an invalid address",
+        "indicator.ip-special-use": "a special-use address",
+        "indicator.ip-non-global": "a non-global address",
+    }
+    reasons = {
+        descriptions.get(item.get("ruleId"), "an unsafe indicator")
+        for item in assessment.get("indicatorObservations", [])
+        if item.get("disposition") == "rejected"
+    }
+    # A context-only source can be present without causing a safety finding.
+    # Match the gate's own finding templates and emit only fixed descriptions.
+    for finding in assessment.get("blockingFindings", []):
+        if finding.endswith(" contains an excluded virtual-event promotion."):
+            reasons.add("an excluded event promotion")
+        elif re.fullmatch(
+            r"Primary source S[0-9]+ is not operational evidence\."
+            r"|Operational claim cites S[0-9]+, which is (?:context_only|excluded_non_operational)\.",
+            finding,
+        ):
+            reasons.add("a source unsuitable for operational use")
+    return [f"Final safety checks rejected {reason}." for reason in sorted(reasons)] or [
+        "Final safety checks blocked the corrected evidence."
+    ]
+
+
+def _replacement_reason(reason: str) -> str:
+    """Never project exception text, model values or source identifiers."""
+    if reason == "quarantined":
+        return "indicator validation rejected the value"
+    if "lexical claim anchor" in reason:
+        return "the selected passage had no matching substantive term"
+    if "material detail" in reason or "qualifier" in reason:
+        return "a material detail or qualification changed"
+    return "the selected passage did not verify the claim"
+
+
+def correction_failure(
+    initial: EvidenceCoverageError,
+    *,
+    destinations: set[tuple[str, int]],
+    dropped: dict[tuple[str, int], str] | None = None,
+    remaining: EvidenceCoverageError | EvidenceAdmissibilityError | None = None,
+) -> EvidenceCoverageError | EvidenceAdmissibilityError:
+    """Project a failed correction into the existing reader audit, with separate counts."""
+    missing_classes = (
+        remaining.missing_classes if isinstance(remaining, EvidenceCoverageError) else ()
+    )
+    rejected = len(initial.rejected_claims)
+    missing = len(initial.missing_classes)
+    summary = {
+        "initialFailedItems": rejected,
+        "initialMissingClasses": missing,
+        "failedItems": rejected,
+        "safetyFindings": 0,
+    }
+    findings = [
+        f"Initial review rejected {rejected} claim{'s' if rejected != 1 else ''} and found "
+        f"{missing} missing claim class{'es' if missing != 1 else ''}."
+    ]
+    if dropped is None:
+        findings.append("Correction was invalid. No replacements were applied or assessed.")
+    else:
+        lost = destinations.intersection(dropped)
+        other = len(dropped) - len(lost)
+        summary.update(
+            failedItems=len(lost),
+            droppedReplacements=len(lost),
+            requestedReplacements=len(destinations),
+            otherDroppedItems=other,
+            remainingMissingClasses=len(missing_classes),
+        )
+        findings.append(
+            f"Correction discarded {len(lost)} of {len(destinations)} requested "
+            f"replacement{'s' if len(destinations) != 1 else ''} and {other} other claim{'s' if other != 1 else ''}."
+        )
+        if isinstance(remaining, EvidenceAdmissibilityError):
+            findings.extend(_safety_reasons(remaining.assessment))
+        elif missing_classes:
+            names = ", ".join(
+                name for name in missing_classes if name in CLAIM_FIELD_CLASS.values()
+            )
+            findings.append(f"Verified evidence is still missing for {names}.")
+        elif lost:
+            findings.append("All required classes were covered, but every replacement must pass.")
+        else:
+            findings.append("Corrected evidence failed the final coverage check.")
+        for field, index in sorted(lost):
+            if field in CLAIM_FIELD_CLASS:
+                findings.append(
+                    f"{field}[{index}] was discarded because {_replacement_reason(dropped[field, index])}."
+                )
+    blocked = isinstance(remaining, EvidenceAdmissibilityError)
+    assessment = {
+        "schemaVersion": str(EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT),
+        "status": "blocked" if blocked else "unassessed",
+        "sourceObservations": [],
+        "indicatorObservations": [],
+        "blockingFindings": findings,
+        "summary": summary,
+    }
+    if isinstance(remaining, EvidenceAdmissibilityError):
+        counts = remaining.assessment.get("summary", {})
+        for key in (
+            "safetyFindings",
+            "coverageFindings",
+            "operationalSources",
+            "contextSources",
+            "excludedSources",
+            "admittedIndicators",
+            "contextIndicators",
+            "rejectedIndicators",
+            "excludedIndicators",
+            "coveredOperationalClaims",
+        ):
+            if isinstance(counts.get(key), int):
+                summary[key] = counts[key]
+        return EvidenceAdmissibilityError(
+            "Corrected evidence failed the safety check",
+            findings=findings,
+            assessment=assessment,
+        )
+    summary["coverageFindings"] = len(findings)
+    return EvidenceCoverageError(
+        "Targeted evidence correction failed",
+        missing_classes=missing_classes,
+        findings=findings,
+        assessment=assessment,
+    )
 
 
 class ProfileOutputError(RuntimeError):

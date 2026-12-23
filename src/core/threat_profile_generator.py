@@ -55,6 +55,7 @@ from src.core.generation_failures import (
     EvidenceAttestationError,
     EvidenceUnavailableError,
     ProfileOutputError,
+    correction_failure,
 )
 from src.core.evidence_admissibility import (
     assess_profile_evidence,
@@ -560,7 +561,10 @@ def _apply_embedded_evidence_correction(
 
 
 def _materialize_and_validate_evidence(
-    profile: dict[str, Any], research_sources: list[dict[str, Any]]
+    profile: dict[str, Any],
+    research_sources: list[dict[str, Any]],
+    *,
+    dropped: dict[tuple[str, int], str] | None = None,
 ) -> set[tuple[str, int]]:
     """Validate the candidate and return the original positions that survived.
 
@@ -576,9 +580,22 @@ def _materialize_and_validate_evidence(
     original_ordinals = {row.claim_id: row.ordinal for row in tables.claims}
     try:
         tables, excluded = quarantine_indicators(tables)
+        before_attribution = tables.claims
+        rejected: dict[str, str] = {}
         tables, coverage_error = derive_embedded_attribution(
-            tables, require_complete_classes=True, original_ordinals=original_ordinals
+            tables,
+            require_complete_classes=True,
+            original_ordinals=original_ordinals,
+            rejected_claims=rejected,
         )
+        if dropped is not None:
+            for item in excluded:
+                dropped[item.field, item.ordinal] = "quarantined"
+            for row in before_attribution:
+                if row.claim_id in rejected:
+                    dropped[row.claim_field, original_ordinals[row.claim_id]] = rejected[
+                        row.claim_id
+                    ]
         if coverage_error is not None:
             raise coverage_error
         tables = attribute_claim_text(tables)
@@ -596,6 +613,29 @@ def _materialize_and_validate_evidence(
     )
     assert_claim_attribution_consistent(profile)
     return {(row.claim_field, original_ordinals[row.claim_id]) for row in tables.claims}
+
+
+def _validate_replacements(
+    profile: dict[str, Any],
+    sources: list[dict[str, Any]],
+    initial: EvidenceCoverageError,
+    destinations: set[tuple[str, int]],
+) -> None:
+    """Complete class coverage can mask discarded replacements, including appends."""
+    dropped: dict[tuple[str, int], str] = {}
+    try:
+        retained = _materialize_and_validate_evidence(profile, sources, dropped=dropped)
+    except (EvidenceCoverageError, EvidenceAdmissibilityError) as remaining:
+        raise correction_failure(
+            initial,
+            destinations=destinations,
+            dropped=dropped,
+            remaining=remaining,
+        ) from remaining
+    if lost := destinations - retained:
+        for destination in lost:
+            dropped.setdefault(destination, "not retained")
+        raise correction_failure(initial, destinations=destinations, dropped=dropped)
 
 
 def _embedded_evidence_correction_request(
@@ -1152,10 +1192,15 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     ),
                 )
                 synthesis_responses.append(correction_response)
+                destinations: set[tuple[str, int]] = set()
                 try:
                     if targets:
                         repaired_json_data = apply_targeted_correction(
-                            unvalidated_json_data, targets, correction_response, research_sources
+                            unvalidated_json_data,
+                            targets,
+                            correction_response,
+                            research_sources,
+                            destinations=destinations,
                         )
                     else:
                         correction = parse_embedded_evidence_correction(
@@ -1176,24 +1221,22 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                         "Structured evidence correction failed local validation: %s",
                         _profile_output_issue_text(correction_error),
                     )
-                    if targets:
-                        raise error from correction_error
+                    if targets and isinstance(error, EvidenceCoverageError):
+                        raise correction_failure(
+                            error, destinations=destinations
+                        ) from correction_error
                     raise ProfileOutputError(
                         "Structured evidence correction was invalid"
                     ) from correction_error
                 try:
-                    retained = _materialize_and_validate_evidence(
-                        repaired_json_data,
-                        response.web_search_sources,
-                    )
-                    # Complete class coverage can mask a discarded replacement.
-                    # Require every targeted item to survive quarantine and attribution.
-                    if any(
-                        target["claimIndex"] is not None
-                        and (target["allowedFields"][0], target["claimIndex"]) not in retained
-                        for target in targets
-                    ):
-                        raise error
+                    if destinations and isinstance(error, EvidenceCoverageError):
+                        _validate_replacements(
+                            repaired_json_data, response.web_search_sources, error, destinations
+                        )
+                    else:
+                        _materialize_and_validate_evidence(
+                            repaired_json_data, response.web_search_sources
+                        )
                 except ValueError as correction_error:
                     raise EvidenceAttestationError(
                         "Corrected profile evidence attestation failed"

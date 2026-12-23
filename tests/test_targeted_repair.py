@@ -210,8 +210,10 @@ def test_repair_does_not_bind_to_a_changed_sibling_or_renumbered_reason(threat_p
         )
 
 
-@pytest.mark.parametrize("defect", ["bad_patch", "quarantined", "duplicate", "valid"])
-def test_full_revalidation_cannot_hide_a_failed_patch_behind_a_sibling(defect):
+@pytest.mark.parametrize(
+    "defect", ["bad_patch", "quarantined", "duplicate", "dropped_append", "valid"]
+)
+def test_full_revalidation_cannot_hide_a_failed_patch_behind_a_sibling(defect, monkeypatch):
     import json
     from src.core.threat_profile_generator import ThreatProfileGenerator
     from tests.conftest import build_threat_profile_data
@@ -251,6 +253,16 @@ def test_full_revalidation_cannot_hide_a_failed_patch_behind_a_sibling(defect):
             emit_progress=lambda *_: None,
         )
 
+    if defect == "dropped_append":
+
+        def remove_append(*args, **kwargs):
+            retained = _materialize_and_validate_evidence(*args, **kwargs)
+            retained.remove(("riskFactors", 0))
+            return retained
+
+        monkeypatch.setattr(
+            "src.core.threat_profile_generator._materialize_and_validate_evidence", remove_append
+        )
     if defect == "valid":
         _, result, _ = synthesize()
         assert result["detectionAndMitigation"]["iocs"]["domains"] == [
@@ -343,3 +355,358 @@ def test_invalid_passage_stops_without_retrying_the_profile(threat_profile_data,
     [finding] = caught.value.assessment["blockingFindings"]
     assert "riskFactors[0]" in finding and reason in finding
     assert pid not in finding and "Remote access" not in finding
+
+
+def test_prompt_suggests_only_supplied_field_matches():
+    import json
+    from src.core.evidence_repair import targeted_correction_request
+
+    targets = [
+        {"allowedFields": ["behavioralIndicators", "domains"], "rejectedValue": "Unverified"},
+        {"allowedFields": ["responseActions"]},
+        {"allowedFields": ["hashes"]},
+    ]
+    catalog = json.dumps(
+        [
+            {
+                "sourceId": "S4",
+                "content": "Isolate hosts mentioned only in metadata.",
+                "passages": {
+                    "a" * 16: "Analysts observed unexpected service creation.",
+                    "b" * 16: "Isolate affected hosts.",
+                    "c" * 16: "example.org.",
+                    "d" * 16: "fixed.org.",
+                },
+            }
+        ]
+    )
+    prompt = targeted_correction_request("Example Threat", catalog, targets)
+    detection, response, hashes = json.loads(
+        prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0]
+    )
+    assert {
+        "claimField": "behavioralIndicators",
+        "sourceId": "S4",
+        "passageId": "a" * 16,
+    } in detection["suggestions"]
+    assert {"claimField": "domains", "sourceId": "S4", "passageId": "d" * 16} in detection[
+        "suggestions"
+    ]
+    assert all(item["passageId"] in {"a" * 16, "d" * 16} for item in detection["suggestions"])
+    assert response["suggestions"] == [
+        {"claimField": "responseActions", "sourceId": "S4", "passageId": "b" * 16}
+    ]
+    assert hashes["suggestions"] == []
+    assert "one atomic" in prompt and "predicate" in prompt
+    assert "verbatim" in prompt and "typed indicator" in prompt
+    assert "suggestions" not in targets[0]
+
+
+def test_appended_destination_uses_actual_selected_field_and_original_length(threat_profile_data):
+    from src.core.evidence_repair import apply_targeted_correction, repair_targets
+
+    profile, sources, _ = _failed(threat_profile_data)
+    error = EvidenceCoverageError("missing", missing_classes=("detection_indicator",))
+    targets = repair_targets(profile, error)
+    [patch] = _patches(targets, sources)
+    patch["claimField"] = "domains"
+    destinations = set()
+    repaired = apply_targeted_correction(
+        profile,
+        targets,
+        SimpleNamespace(parsed={"patches": [patch]}),
+        sources,
+        destinations=destinations,
+    )
+    assert destinations == {("domains", 4)}
+    assert repaired["detectionAndMitigation"]["iocs"]["domains"][4]["value"] == "fixed.org"
+
+
+@pytest.mark.parametrize("outcome", ["lost", "missing", "invalid"])
+def test_corrected_failure_round_trips_without_claim_text(outcome):
+    import json
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from tests.conftest import build_threat_profile_data
+
+    url = "https://research.vendor-security.com/report"
+    profile, sources, _ = _failed(build_threat_profile_data(url))
+    sources[0].update(url=url, title="Malware detection report")
+    detection = profile["detectionAndMitigation"]
+    detection["iocs"]["domains"] = [_item("not a domain"), _item("unknown.org")]
+    originals = {
+        "riskFactors": "Remote access",
+        "fileSystemArtifacts": "example.exe",
+        "filenames": "example.exe",
+        "behavioralIndicators": "Unexpected service creation",
+        "domains": "fixed.org",
+    }
+    risk = profile["threatIntelligence"]["riskAssessment"]
+    for section, field in [
+        (risk, "riskFactors"),
+        (profile["forensicArtifacts"], "fileSystemArtifacts"),
+        (detection["iocs"], "filenames"),
+        (detection, "behavioralIndicators"),
+    ]:
+        section[field] = [_item("PRIVATE original")]
+    requests = []
+
+    def respond(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            return SimpleNamespace(parsed=profile)
+        prompt = kwargs["messages"][0]["content"][0]["text"]
+        targets = json.loads(prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0])
+        assert len(targets) == 5
+        passages = {text: key for key, text in passage_catalog(sources)["S1"].items()}
+        patches = []
+        for target in targets:
+            [field] = target["allowedFields"]
+            value = originals[field]
+            pid = passages[value + "."]
+            if field in ("fileSystemArtifacts", "behavioralIndicators"):
+                value = "PRIVATE replacement"
+            if field == "riskFactors" and outcome == "missing":
+                value = "PRIVATE replacement"
+            if field == "domains" and outcome == "invalid":
+                field = "PRIVATE invalid field"
+            patches.append(
+                {
+                    "targetId": target["targetId"],
+                    "claimField": field,
+                    "evidenceRole": "direct_evidence",
+                    "value": value,
+                    "supportingEvidence": [{"sourceId": "S1", "passageId": pid}],
+                }
+            )
+        return SimpleNamespace(parsed={"patches": patches})
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = respond
+    with pytest.raises(EvidenceCoverageError) as caught:
+        generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=_catalog(sources),
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+    assert len(requests) == 2
+    _, audit = _saved_failure(caught.value, url)
+    assert audit.summary["initialFailedItems"] == 5
+    assert audit.summary["initialMissingClasses"] == 2
+    text = " ".join(audit.blocking_findings)
+    assert "Initial" in text and "Correction" in text
+    if outcome == "invalid":
+        assert "invalid" in text and "droppedReplacements" not in audit.summary
+    else:
+        lost = 3 if outcome == "missing" else 2
+        assert audit.summary["droppedReplacements"] == lost
+        assert audit.summary["failedItems"] == lost
+        assert audit.summary["otherDroppedItems"] == 1
+        assert audit.summary["remainingMissingClasses"] == int(outcome == "missing")
+        assert "fileSystemArtifacts[0]" in text and "behavioralIndicators[0]" in text
+        assert "matching" in text and "domains[0]" not in text
+        if outcome == "missing":
+            assert "threat_activity" in text
+
+
+def _saved_failure(error, url):
+    import json
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from src.api.report_projection import get_validated_evidence_admissibility
+    from src.core.generation_failures import build_generation_failure
+    from src.storage.models import Report
+    from src.storage.report_service import ReportStorageService
+
+    failure = build_generation_failure(error, stage="validating")
+    assert all(
+        token not in json.dumps(failure)
+        for token in ("PRIVATE", "unknown.org", "not a domain", "fixed.org", url)
+    )
+    report = Report(id=uuid4(), status="generating", generation_stage="validating")
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = MagicMock()
+    service._generation_report = MagicMock(return_value=report)
+    assert service.mark_report_failed(
+        str(report.id), error_code=failure["error_code"], failure=failure
+    )
+    saved = json.loads(json.dumps({"evidence_admissibility": report.evidence_admissibility}))
+    audit = get_validated_evidence_admissibility(saved)
+    assert audit is not None
+    return failure, audit
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_safety_failure_preserves_correction_audit_and_redacts_observations(lost):
+    import json
+    from src.core.generation_failures import EvidenceAdmissibilityError
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from tests.conftest import build_threat_profile_data
+
+    url = "https://research.vendor-security.com/report"
+    profile, sources, _ = _failed(build_threat_profile_data(url))
+    safety_text = "Isolate the affected device at 192.0.2.1."
+    sources = [_source(sources[0]["contentSnapshot"]["text"] + " " + safety_text)]
+    sources[0].update(url=url, title="Malware detection report")
+    profile["mitigationAndResponse"]["responseActions"] = [_item("PRIVATE unsupported action")]
+    calls = []
+
+    def respond(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return SimpleNamespace(parsed=profile)
+        prompt = kwargs["messages"][0]["content"][0]["text"]
+        targets = json.loads(prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0])
+        patches = _patches(targets, sources)
+        assert len(patches) == 3
+        for patch in patches:
+            if patch["claimField"] == "responseActions":
+                pid = next(
+                    pid
+                    for pid, text in passage_catalog(sources)["S1"].items()
+                    if text == safety_text
+                )
+                patch.update(
+                    value=safety_text, supportingEvidence=[{"sourceId": "S1", "passageId": pid}]
+                )
+            if patch["claimField"] == "domains" and lost:
+                patch["value"] = "different.org"
+        return SimpleNamespace(parsed={"patches": patches})
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = respond
+    with pytest.raises(EvidenceAdmissibilityError) as caught:
+        generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=_catalog(sources),
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+    assert len(calls) == 2
+    failure, audit = _saved_failure(caught.value, url)
+    assert failure["error_code"] == "evidence_inadmissible"
+    assert failure["retryable"] is False and audit.status == "blocked"
+    assert "192.0.2.1" not in json.dumps(failure) and "different.org" not in json.dumps(failure)
+    assert audit.summary["initialFailedItems"] == 2
+    assert audit.summary["initialMissingClasses"] == 1
+    assert audit.summary["requestedReplacements"] == 3
+    assert audit.summary["droppedReplacements"] == int(lost)
+    assert audit.summary["otherDroppedItems"] == 1
+    assert audit.summary["safetyFindings"] == 1
+    assert audit.summary["rejectedIndicators"] == 1
+    text = " ".join(audit.blocking_findings)
+    assert "Initial" in text and "Correction" in text
+    assert "safety" in text and "documentation" in text
+    assert ("domains[2]" in text) == lost
+
+
+@pytest.mark.parametrize("source_rejected", [True, False])
+def test_safety_summary_distinguishes_context_sources_from_blocking_sources(source_rejected):
+    from src.core.generation_failures import EvidenceAdmissibilityError, correction_failure
+
+    assessment = {
+        "summary": {
+            "safetyFindings": 1 + int(source_rejected),
+            "rejectedIndicators": 1,
+            "operationalSources": 2,
+            "contextSources": 1,
+        },
+        "blockingFindings": (
+            ["Primary source S2 is not operational evidence."] if source_rejected else []
+        ),
+        "sourceObservations": [{"purpose": "context_only", "title": "PRIVATE metadata"}],
+        "indicatorObservations": [
+            {
+                "disposition": "rejected",
+                "ruleId": "indicator.ip-invalid",
+                "value": "PRIVATE indicator",
+            }
+        ],
+    }
+    blocked = correction_failure(
+        EvidenceCoverageError("initial"),
+        destinations={("riskFactors", 0)},
+        dropped={},
+        remaining=EvidenceAdmissibilityError("blocked", assessment=assessment),
+    )
+    assert isinstance(blocked, EvidenceAdmissibilityError)
+    findings = " ".join(blocked.findings)
+    assert ("source unsuitable" in findings) == source_rejected
+    assert "invalid address" in findings and "PRIVATE" not in str(blocked.assessment)
+    assert blocked.assessment["summary"]["contextSources"] == 1
+    assert blocked.assessment["summary"]["operationalSources"] == 2
+
+
+def test_corrected_promotion_does_not_blame_uncited_source():
+    import json
+    from src.core.generation_failures import EvidenceAdmissibilityError
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from tests.conftest import build_threat_profile_data
+
+    url = "https://research.vendor-security.com/report"
+    profile, sources, _ = _failed(build_threat_profile_data(url))
+    sources[0].update(url=url, title="Malware detection report")
+    profile["webSearchSources"]["searchStrategy"] = "[Virtual Event] PRIVATE"
+    catalog = _catalog(sources)
+    sources.append(
+        {
+            "sourceId": "S2",
+            "url": "https://uncited.org/report",
+            "title": "PRIVATE metadata",
+            "evidencePurpose": "context_only",
+        }
+    )
+    requests = []
+
+    def respond(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            return SimpleNamespace(parsed=profile)
+        prompt = kwargs["messages"][0]["content"][0]["text"]
+        targets = json.loads(prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0])
+        return SimpleNamespace(parsed={"patches": _patches(targets, sources)})
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = respond
+    with pytest.raises(EvidenceAdmissibilityError) as caught:
+        generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=catalog,
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+    assert len(requests) == 2
+    failure, audit = _saved_failure(caught.value, url)
+    assert audit.status == "blocked" and audit.summary["contextSources"] == 1
+    assert audit.summary["safetyFindings"] == 1 and audit.summary["droppedReplacements"] == 0
+    text = " ".join(audit.blocking_findings)
+    assert "source unsuitable" not in text and "promotion" in text
+    assert "[Virtual Event]" not in json.dumps(failure) and "uncited.org" not in json.dumps(failure)
+
+
+def test_unknown_safety_rule_does_not_imply_a_source_failure():
+    from src.core.generation_failures import EvidenceAdmissibilityError, correction_failure
+
+    audit = {
+        "summary": {"safetyFindings": 1, "rejectedIndicators": 0},
+        "blockingFindings": ["PRIVATE unknown rule"],
+        "sourceObservations": [{"purpose": "context_only"}],
+    }
+    blocked = correction_failure(
+        EvidenceCoverageError("initial"),
+        destinations={("riskFactors", 0)},
+        dropped={},
+        remaining=EvidenceAdmissibilityError("blocked", assessment=audit),
+    )
+    assert "Final safety checks blocked the corrected evidence." in blocked.findings
+    assert "PRIVATE" not in str(blocked.assessment)
