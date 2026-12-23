@@ -216,6 +216,101 @@ def test_explicit_disproval_cannot_corroborate_an_observation(verdict):
 )
 @pytest.mark.parametrize("retain_context", [False, True])
 def test_correction_cannot_turn_a_qualified_account_into_confirmation(qualified, retain_context):
+    _check_correction(
+        "behavioralIndicators",
+        qualified,
+        qualified if retain_context else _OBSERVATION,
+        accepted=retain_context,
+    )
+
+
+@pytest.mark.parametrize(
+    "field,directive",
+    [
+        ("responseActions", "isolate affected hosts"),
+        ("responseActions", "revoke active sessions"),
+        ("responseActions", "isolate confirmed devices"),
+        ("detectionMethods", "monitor unusual logins"),
+        ("preventiveMeasures", "enable logging"),
+        ("recoveryGuidance", "restore clean backups"),
+        ("recoveryGuidance", "restore verified backups"),
+        ("recoveryGuidance", "restore the last backup"),
+    ],
+)
+@pytest.mark.parametrize("form", ["If approved {}.", "{} if approved.", "If approved, {}!"])
+def test_correction_preserves_one_conditional_directive(field, directive, form):
+    source = f"If approved, {directive}."
+    claim = form.format(directive).capitalize()
+    _check_correction(field, source, claim, accepted=True)
+    _attribute(source, claim, field=field)
+
+
+@pytest.mark.parametrize(
+    "source,claim",
+    [
+        ("If approved, isolate affected hosts.", "Isolate affected hosts."),
+        ("If approved, isolate affected hosts.", "Isolate affected hosts if needed."),
+        ("If approved, isolate affected hosts.", "Isolate affected hosts if permitted."),
+        ("If approved, isolate affected hosts.", "Isolate affected hosts if approved?"),
+        ("If approved, isolate affected hosts.", "If approved, isolate affected hosts?"),
+        ("Only if approved, isolate affected hosts.", "Isolate affected hosts if approved."),
+        ("Isolate affected hosts if approved.", "Block affected hosts if approved."),
+        ("Isolate affected hosts if approved.", "Isolate hosts if approved."),
+        ("Responders isolate affected hosts if approved.", "Isolate affected hosts if approved."),
+        ("Enable logging if approved.", "Disable logging if approved."),
+        ("Revoke active sessions if approved.", "Revoke sessions if approved."),
+        ("If approved, restore verified backups.", "Restore clean backups if approved."),
+        (
+            "Monitor events for failures if approved.",
+            "Monitor events for errors if approved.",
+        ),
+        (
+            "The responders isolate hosts if approved.",
+            "The analysts isolate hosts if approved.",
+        ),
+        (
+            "The responders isolate hosts if approval is granted.",
+            "The analysts isolate hosts if approval is granted.",
+        ),
+        (
+            "If approved, monitor events for failures and disable accounts.",
+            "Monitor events for failures and disable accounts if approved.",
+        ),
+        ("If approved, do not isolate affected hosts.", "Isolate affected hosts if approved."),
+        ("Disputed: if approved, isolate affected hosts.", "Isolate affected hosts if approved."),
+        (
+            "If approved, isolate hosts and preserve logs.",
+            "Isolate hosts and preserve logs if approved.",
+        ),
+        (
+            "If approved, isolate hosts, preserve logs.",
+            "If approved isolate hosts, preserve logs.",
+        ),
+        (
+            "If approved, isolate hosts unless exempt.",
+            "Isolate hosts unless exempt if approved.",
+        ),
+        (
+            "If approved, isolate affected hosts.",
+            "Isolate affected hosts if approved. Disable accounts.",
+        ),
+    ],
+)
+def test_correction_cannot_change_a_condition_or_its_scope(source, claim):
+    _check_correction("responseActions", source, claim, accepted=False)
+
+
+def test_approval_preserves_original_quotes_and_requires_independent_support():
+    _attribute("If authorized, enable logging!", "Enable logging if authorized.")
+    _attribute("Monitor logins, if permitted.", "If permitted, monitor logins.")
+    quote = "If approved, isolate hosts and preserve logs."
+    _attribute(quote, quote)
+    directive = "If approved, isolate affected hosts."
+    with pytest.raises(EvidenceCoverageError):
+        _attribute(directive, directive, "If approved, isolate hosts.")
+
+
+def _check_correction(field, qualified, replacement, *, accepted):
     import json
     from types import SimpleNamespace
 
@@ -228,7 +323,7 @@ def test_correction_cannot_turn_a_qualified_account_into_confirmation(qualified,
     sources = [
         _source(
             "Remote access. example.exe. HTTPS callbacks. Process creation. "
-            "Monitor service creation. Isolate affected host."
+            "Monitor service creation. Isolate affected host. Unexpected service creation."
         ),
         _source(_OBSERVATION, "S2"),
         _source(qualified, "S3"),
@@ -243,9 +338,15 @@ def test_correction_cannot_turn_a_qualified_account_into_confirmation(qualified,
     draft = generated_embedded_profile(build_threat_profile_data(sources[0]["url"]))
     detection = draft["detectionAndMitigation"]
     detection["iocs"]["filenames"] = []
-    detection["behavioralIndicators"] = [
-        dict(_item(_OBSERVATION), sourceIds=["S2", "S3"], supportingEvidence=support)
-    ]
+    if field == "behavioralIndicators":
+        detection[field] = [
+            dict(_item(_OBSERVATION), sourceIds=["S2", "S3"], supportingEvidence=support)
+        ]
+    else:
+        actions = draft["mitigationAndResponse"]
+        for name in actions:
+            actions[name] = []
+        actions[field] = [_item("Unsupported action.")]
     calls = []
 
     def request(**kwargs):
@@ -256,11 +357,11 @@ def test_correction_cannot_turn_a_qualified_account_into_confirmation(qualified,
         [target] = json.loads(
             prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0]
         )
-        assert target["allowedFields"] == ["behavioralIndicators"] and target["claimIndex"] == 0
+        assert target["allowedFields"] == [field] and target["claimIndex"] == 0
         patch = {
             "targetId": target["targetId"],
-            "claimField": "behavioralIndicators",
-            "value": qualified if retain_context else _OBSERVATION,
+            "claimField": field,
+            "value": replacement,
             "evidenceRole": "direct_evidence",
             "supportingEvidence": [support[1]],
         }
@@ -282,16 +383,13 @@ def test_correction_cannot_turn_a_qualified_account_into_confirmation(qualified,
             emit_progress=lambda *_: None,
         )
 
-    if retain_context:
+    if accepted:
         _, result, _ = synthesize()
-        [row] = [
-            r
-            for r in result["claimAttribution"]["claims"]
-            if r["claimField"] == "behavioralIndicators"
-        ]
-        assert row["claim"] == qualified and row["sourceIds"] == ["S3"]
+        [row] = [r for r in result["claimAttribution"]["claims"] if r["claimField"] == field]
+        assert row["claim"] == replacement and row["sourceIds"] == ["S3"]
         [entry] = row["supportingEvidence"]
         assert entry["excerpt"] == qualified
+        assert entry["snapshotSha256"] == sources[2]["contentSnapshot"]["sha256"]
     else:
         with pytest.raises(
             EvidenceCoverageError, match="Targeted evidence correction failed"

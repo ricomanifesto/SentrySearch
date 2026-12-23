@@ -732,11 +732,10 @@ _SIGNAL = (
     r"(?:activity|attempts?|events?|access|creation|traffic|requests?|connections?|"
     r"sign[ -]?ins?|logins?|failures?|sessions?|changes?|processes|logs?|alerts?)"
 )
-_ACTION_CUES = {
+_SIMPLE_ACTIONS = {
     "detectionMethods": re.compile(
         rf"(?:monitor|detect|alert on|inspect|correlate|review|query|check) "
         rf"(?:the )?(?:(?:{_ANOMALY}|affected) )?{_SIGNAL}"
-        r"(?: (?:in|for|on) [\w -]+)?"
     ),
     "preventiveMeasures": re.compile(
         r"(?:enable|require|enforce|restrict|patch|harden) (?:the )?"
@@ -751,6 +750,14 @@ _ACTION_CUES = {
     "recoveryGuidance": re.compile(
         r"(?:restore|rebuild|recover) (?:the )?(?:last )?(?:(?:verified|clean|affected|compromised) )?"
         r"(?:backups?|systems?|hosts?|devices?|data|services?)"
+    ),
+}
+_ACTION_CUES = {
+    **_SIMPLE_ACTIONS,
+    # A location or filter can help rank a passage, but its free-form text
+    # could include another clause and cannot establish a condition's scope.
+    "detectionMethods": re.compile(
+        _SIMPLE_ACTIONS["detectionMethods"].pattern + r"(?: (?:in|for|on) [\w -]+)?"
     ),
 }
 _REPORTING_LEAD = (
@@ -1092,12 +1099,39 @@ _GENERATION_CAVEAT = re.compile(
     r"rejected|retracted|unfounded|unsupported|false (?:positive|alarm)s?|"
     r"failed to (?:find|detect|observe|confirm|verify))\b"
 )
+_APPROVAL_TERM = r"(?:approved|authorized|permitted)"
+_APPROVAL_CONDITION = re.compile(
+    rf"\bif\b[^.!?]*\b(?:{_APPROVAL_TERM}|approval|authorization|permission)\b"
+)
+
+
+def _approval_directive(text: str) -> tuple[str, str] | None:
+    """Bind an approval condition to one complete imperative, in either order."""
+    if _SENTENCE_BREAK.search(text):
+        return None
+    match = re.fullmatch(
+        rf"(?:if ({_APPROVAL_TERM}),? ([a-z -]+)|([a-z -]+),? if ({_APPROVAL_TERM}))[.!]?",
+        _detail_text(text).casefold(),
+    )
+    if match:
+        before, following, preceding, after = match.groups()
+        directive = following or preceding
+        if any(pattern.fullmatch(directive) for pattern in _SIMPLE_ACTIONS.values()):
+            return before or after, directive
+    return None
 
 
 def _qualified_statements(passages: Iterable[str], *, corroborating: bool) -> set[str]:
     """Keep conditions and disproof even when a correction cites just one source."""
     statements = set()
     for text in passages:
+        if not corroborating:
+            # Outside the simple grammar, an approval suffix alone cannot
+            # establish who acts or what the condition governs.
+            wording = _detail_text(text).casefold()
+            if _APPROVAL_CONDITION.search(wording):
+                statements.add(text.strip().casefold().removesuffix("."))
+                continue
         for sentence in _SENTENCE_BREAK.split(text):
             wording = _alternate_sentence(sentence) or sentence
             wording = _detail_text(wording).casefold().removesuffix(".")
@@ -1120,6 +1154,15 @@ def _qualified_statements(passages: Iterable[str], *, corroborating: bool) -> se
 
 
 def _sources_support_claim(claim: str, groups: dict[str, list[str]], *, complete: bool) -> bool:
+    if complete and len(groups) == 1:
+        [passages] = groups.values()
+        directive = _approval_directive(claim)
+        if directive:
+            # Bind the condition first. Check the entire action as one phrase
+            # so a moved condition cannot split a detail like "active sessions".
+            if not passages or any(_approval_directive(text) != directive for text in passages):
+                return False
+            return material_details_supported(directive[1], passages)
     if not all(material_details_supported(claim, passages) for passages in groups.values()):
         return False
     if not complete:
