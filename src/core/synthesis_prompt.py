@@ -5,7 +5,11 @@ import re
 from datetime import datetime
 
 from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
-from src.core.source_ledger import preferred_passage_positions
+from src.core.source_ledger import HIGH_RISK_CLAIM_CLASSES, preferred_passage_positions
+from src.core.threat_profile_schema import MAX_REPAIR_TARGETS
+
+# Leave room for one correction per missing class even if every initial item fails.
+_INITIAL_CLAIM_GOAL = MAX_REPAIR_TARGETS - len(HIGH_RISK_CLAIM_CLASSES)
 
 
 def _selection_hints(source_catalog: str) -> str:
@@ -245,7 +249,7 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 4. Every URL in webSearchSources, referencesAndIntelligenceSharing, and operationalGuidance MUST exactly match a URL in the attested source catalog
 5. NEVER put an unavailability sentence or placeholder in a URL field. Use an empty communityResources array when no community resource is attested
 6. primarySources and referencesAndIntelligenceSharing.sources MUST each contain at least one real URL from the attested source catalog
-7. Cross-reference claims across multiple attested sources when possible. Retain distinct useful evidence across searches. Prefer original reporting, identify conflicting dates or scope, and avoid redundant citations to copies. A search match alone never answers a question.
+7. Cross-reference claims across multiple attested sources when possible. Consider evidence from all searches. Prefer original reporting, identify conflicting dates or scope, and avoid redundant citations to copies. A search match alone never answers a question.
 8. If the attested research is limited, acknowledge this limitation in the relevant sections
 9. Every item in riskFactors, every forensic-artifact array, every IOC array, behavioralIndicators, and every mitigation-and-response array MUST be an object with value, evidenceRole, sourceIds, and supportingEvidence; never emit a plain string in those arrays
 10. Preserve each sourceId exactly as supplied and use only those IDs inside the high-risk item it supports
@@ -254,20 +258,21 @@ CRITICAL INSTRUCTIONS FOR OUTPUT:
 13. Sources marked context_only or excluded_non_operational in the source catalog MUST NOT appear in primarySources or support high-risk items
 14. Documentation, reserved, special-use, training, tabletop, and fictional infrastructure MUST NOT appear in operational IOC fields or target-specific actions
 15. Do not emit claimAttribution; the application derives schema-5 claim selectors and verifies every excerpt against the captured source snapshot
-16. Use an empty array when attested evidence does not support a high-risk field; never copy a template placeholder into the output
+16. Leave unsupported high-risk fields empty. The only exception is useful generic mitigation guidance under rule 12. Never copy a template placeholder or add advice just to fill a field.
 17. ONLY riskFactors, the forensic-artifact arrays, IOC arrays, behavioralIndicators, and mitigation-and-response arrays accept embedded evidence objects. Keep technicalDetails.persistence, technicalDetails.capabilities, commandAndControl.beaconingPatterns.indicators, and every other ordinary array in its template shape. commandAndControl.commonCommands MUST remain an empty compatibility array
 18. Every direct-evidence value MUST reuse at least one exact nontrivial token from every supporting excerpt (for example a named behavior, filename, domain, IP, protocol, or control). If the value cannot be written as a concise reader-facing claim with that lexical overlap, omit it. Use concise verbatim passages with context. Copy dates, numbers, names, scope and uncertainty exactly from those passages. Preserve any negation
-19. The completed report MUST retain at least one verified item in each high-risk claim class: threat activity in riskFactors, a forensic artifact, a detection indicator, and mitigation actions covering preventiveMeasures, detectionMethods, and responseActions. Use direct_evidence from the attested catalog whenever supported; use general_practice only for generic defensive guidance in mitigationAndResponse (such as preventiveMeasures, detectionMethods, or responseActions) without asserting target-specific facts. Do not invent IOCs or target-specific claims when the attested sources omit them
+19. A complete report requires at least one verified item in each high-risk claim class: threat activity in riskFactors, a forensic artifact, a detection indicator and a mitigation action. Start with the strongest supported item in each class. Cover preventiveMeasures, detectionMethods, responseActions and recoveryGuidance wherever supported before adding a second item to any field. Use direct_evidence whenever available. Never invent IOCs or target-specific claims.
+20. Aim for at most {_INITIAL_CLAIM_GOAL} embedded items total across all high-risk arrays in the initial profile, counting both evidence roles. Use fewer when evidence is sparse. This goal does not limit technicalDetails or other ordinary sections.
 
-Choose the passage before writing the value. For narrative evidence, copy one short complete sentence from it when safe and readable. Keep any governing heading or condition. For multiple citations, verify that each source independently supports the entire value with the same scope. A shared word is insufficient. For typed IOCs use only the exact indicator in the matching field, never the sentence.
+Choose the passage before writing the value. For narrative evidence, copy one short complete sentence from it when safe and readable. Keep any governing heading or condition. Include independent corroboration on the same item whenever available. Additional citations do not count as extra items. Verify that each source independently supports the entire value with the same scope. A shared word is insufficient. For typed IOCs use only the exact indicator in the matching field, never the sentence.
 Use behavioralIndicators for observed patterns, detectionMethods for how to check them, preventiveMeasures for controls and responseActions for containment. Never turn an instruction, example or hypothetical into an observed event. If a passage is unrelated, choose another. If a detail changes, restore the source wording or omit the item.
 
-Keep distinct, independently supported details as separate items. Prefer concrete telemetry, detection criteria and response steps to generic advice. Do not combine partial facts into a stronger claim or repeat the same finding to fill fields. Preserve supported technical relationships and capabilities as plain text and avoid filler.
+Choose distinct, independently supported details. Prefer concrete telemetry, detection criteria and response steps to generic advice. Keep one claim per item. Do not combine partial facts into a stronger claim or repeat the same finding to fill fields. Preserve supported technical relationships and capabilities as plain text and avoid filler.
 
 Possible field matches (sourceId/passageId) are search hints only. Verify the target and meaning in the catalog and consider other passages too.
 {_selection_hints(source_catalog)}
 
-For each supported high-risk item, append exactly this embedded evidence shape to
+For each selected direct_evidence item, append this embedded evidence shape to
 the relevant empty array. If any source ID or supporting passage is unavailable,
 omit the item instead of returning a partially populated object:
 {{"value": "Supported claim", "evidenceRole": "direct_evidence", "sourceIds": ["S1"], "supportingEvidence": [{{"sourceId": "S1", "passageId": "Exact key from S1 passages"}}]}}

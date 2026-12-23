@@ -1108,6 +1108,117 @@ def test_passage_field_cues_do_not_promote_examples_negations_or_bare_filenames(
     assert "behavioralIndicators" not in ledger.passage_field_cues(passage)
 
 
+@pytest.mark.parametrize("rich", [False, True])
+def test_initial_claim_guidance_prioritizes_breadth_without_a_quota(rich):
+    from src.core.synthesis_prompt import synthesis_prompt
+    from src.core.threat_profile_schema import MAX_REPAIR_TARGETS
+
+    sources = [_source("Audit logs recorded account changes.")]
+    if rich:
+        sources.append(
+            _source(
+                "Audit logs recorded account changes. Unexpected service creation. "
+                "Require multifactor authentication. Monitor unusual sign-in activity. "
+                "Revoke affected sessions. Restore verified backups.",
+                "S2",
+            )
+        )
+        sources[1]["url"] = "https://other.example.org/review"
+    prompt = synthesis_prompt(
+        "Example", research_text="", source_catalog=_catalog(sources), withheld_source_count=0
+    )
+    instructions, _ = prompt.split("BEGIN ATTESTED EVIDENCE DOSSIER")
+    goal = MAX_REPAIR_TARGETS - len(ledger.HIGH_RISK_CLAIM_CLASSES)
+    assert goal == 8
+    assert (
+        f"Aim for at most {goal} embedded items total across all high-risk arrays" in instructions
+    )
+    assert "Use fewer when evidence is sparse" in instructions
+    assert "before adding a second item to any field" in instructions
+    assert (
+        "preventiveMeasures, detectionMethods, responseActions and recoveryGuidance" in instructions
+    )
+    assert "independent corroboration on the same item" in instructions
+    assert "does not limit technicalDetails" in instructions
+    assert "For each supported high-risk item, append" not in instructions
+    assert "logArtifacts: S1/" in instructions
+    assert (", S2/" in instructions) is rich
+    assert ("recoveryGuidance: S2/" in instructions) is rich
+
+
+def test_initial_claim_goal_leaves_room_for_every_uncovered_class():
+    from src.core.evidence_repair import repair_targets
+    from src.core.threat_profile_schema import MAX_REPAIR_TARGETS
+
+    # Concentrating all rejections in one class leaves the most classes to add.
+    goal = MAX_REPAIR_TARGETS - len(ledger.HIGH_RISK_CLAIM_CLASSES)
+    items = [
+        {
+            "value": f"Audit logs recorded event {i}.",
+            "evidenceRole": "direct_evidence",
+            "sourceIds": ["S1"],
+            "supportingEvidence": [{"sourceId": "S1", "excerpt": "Archive inventory."}],
+        }
+        for i in range(goal)
+    ]
+    profile = {"forensicArtifacts": {"logArtifacts": items}}
+    _, error = ledger.derive_embedded_attribution(
+        flatten(profile, [_source("Archive inventory.")]), require_complete_classes=True
+    )
+    assert error and set(error.missing_classes) == ledger.HIGH_RISK_CLAIM_CLASSES
+    targets = repair_targets(profile, error)
+    assert len(targets) == 11 <= MAX_REPAIR_TARGETS
+    assert {t["claimIndex"] for t in targets if t["claimIndex"] is not None} == set(range(goal))
+    assert {t["claimClass"] for t in targets if t["claimIndex"] is None} == (
+        ledger.HIGH_RISK_CLAIM_CLASSES - {"forensic_artifact"}
+    )
+
+
+def test_valid_synthesis_above_repair_capacity_keeps_every_item():
+    from src.core.synthesis_prompt import synthesis_prompt
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from src.core.threat_profile_schema import MAX_REPAIR_TARGETS
+    from tests.conftest import build_threat_profile_data
+
+    events = [f"Audit logs recorded account change {i}." for i in range(MAX_REPAIR_TARGETS + 1)]
+    source = _source(
+        "Remote access. example.exe. HTTPS callbacks. Unexpected service creation. "
+        "Monitor service creation. Isolate affected host. " + " ".join(events)
+    )
+    source.update(
+        url="https://research.vendor-security.com/report", title="Detection and mitigation report"
+    )
+    ids = {text: pid for pid, text in ledger.passage_catalog([source])["S1"].items()}
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    profile["forensicArtifacts"]["logArtifacts"] = [
+        {
+            "value": event,
+            "evidenceRole": "direct_evidence",
+            "sourceIds": ["S1"],
+            "supportingEvidence": [{"sourceId": "S1", "passageId": ids[event]}],
+        }
+        for event in events
+    ]
+    catalog = _catalog([source])
+    prompt = synthesis_prompt(
+        "Example Threat", research_text="", source_catalog=catalog, withheld_source_count=0
+    )
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = lambda **kwargs: _response(profile)
+    _, result, responses = generator._synthesize_validated_profile(
+        tool_name="Example Threat",
+        prompt=prompt,
+        source_catalog=catalog,
+        research_response=SimpleNamespace(),
+        research_sources=[source],
+        source_observations=[],
+        emit_progress=lambda *_: None,
+    )
+    assert len(responses) == 1
+    assert result["forensicArtifacts"]["logArtifacts"] == events
+    assert len(result["claimAttribution"]["claims"]) == len(flatten(profile).claims)
+
+
 def test_synthesis_suggests_short_source_bound_choices_without_duplicating_evidence():
     from src.core.synthesis_prompt import synthesis_prompt
 
