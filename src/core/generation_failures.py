@@ -112,6 +112,77 @@ def _replacement_reason(reason: str) -> str:
     return "the selected passage did not verify the claim"
 
 
+def _initial_review(rejected: int, missing: int) -> tuple[dict[str, int], str]:
+    summary = {
+        "initialFailedItems": rejected,
+        "initialMissingClasses": missing,
+        "failedItems": rejected,
+        "safetyFindings": 0,
+    }
+    finding = (
+        f"Initial review rejected {rejected} claim{'s' if rejected != 1 else ''} and found "
+        f"{missing} missing claim class{'es' if missing != 1 else ''}."
+    )
+    return summary, finding
+
+
+def _rejection_counts(rejected: Mapping[str, str]) -> tuple[int, int, int]:
+    """Count only complete ledger templates. Unrecognized findings stay unclassified."""
+    unanchored = changed = 0
+    for reason in rejected.values():
+        match = re.fullmatch(r"([A-Za-z]+)\[[0-9]+\] (.+)", reason)
+        if not match or match[1] not in CLAIM_FIELD_CLASS:
+            continue
+        detail = match[2]
+        if re.fullmatch(r"support excerpt in S[0-9]+ has no lexical claim anchor\.", detail):
+            unanchored += 1
+        elif (
+            detail == "changes a material detail or qualifier in the cited passages."
+            or re.fullmatch(
+                r"support excerpt in S[0-9]+ lacks unambiguous source context \(dropped_qualifier\)\.",
+                detail,
+            )
+        ):
+            changed += 1
+    return unanchored, changed, len(rejected) - unanchored - changed
+
+
+def correction_limit_failure(
+    initial: EvidenceCoverageError, *, required: int, limit: int
+) -> EvidenceCoverageError:
+    """Explain an unattempted correction without copying rejection text into storage."""
+    missing = tuple(dict.fromkeys(initial.missing_classes))
+    summary, review = _initial_review(len(initial.rejected_claims), len(missing))
+    unanchored, changed, other = _rejection_counts(initial.rejected_claims)
+    findings = [
+        f"Correction skipped because {required} targets exceed the limit of {limit}.",
+        review,
+        f"Of the rejected claims, {unanchored} lacked a matching term, "
+        f"{changed} changed a detail or qualifier, and {other} failed for other reasons.",
+    ]
+    return EvidenceCoverageError(
+        "Targeted evidence correction skipped",
+        missing_classes=missing,
+        findings=findings,
+        assessment={
+            "schemaVersion": str(EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT),
+            "status": "unassessed",
+            "sourceObservations": [],
+            "indicatorObservations": [],
+            "blockingFindings": findings,
+            "summary": {
+                **summary,
+                "coverageFindings": len(findings),
+                "requiredRepairTargets": required,
+                "repairTargetLimit": limit,
+                "unanchoredClaims": unanchored,
+                "changedDetailClaims": changed,
+                "otherRejectedClaims": other,
+            },
+        },
+    )
+
+
 def correction_failure(
     initial: EvidenceCoverageError,
     *,
@@ -123,18 +194,8 @@ def correction_failure(
     missing_classes = (
         remaining.missing_classes if isinstance(remaining, EvidenceCoverageError) else ()
     )
-    rejected = len(initial.rejected_claims)
-    missing = len(initial.missing_classes)
-    summary = {
-        "initialFailedItems": rejected,
-        "initialMissingClasses": missing,
-        "failedItems": rejected,
-        "safetyFindings": 0,
-    }
-    findings = [
-        f"Initial review rejected {rejected} claim{'s' if rejected != 1 else ''} and found "
-        f"{missing} missing claim class{'es' if missing != 1 else ''}."
-    ]
+    summary, review = _initial_review(len(initial.rejected_claims), len(initial.missing_classes))
+    findings = [review]
     if dropped is None:
         findings.append("Correction was invalid. No replacements were applied or assessed.")
     else:

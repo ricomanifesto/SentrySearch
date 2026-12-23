@@ -8,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from src.core.evidence_admissibility import EvidenceDisposition, _classify_indicator
-from src.core.generation_failures import EvidenceCoverageError
+from src.core.generation_failures import EvidenceCoverageError, correction_limit_failure
 from src.core.profile_tables import CLAIM_FIELD_PATHS, flatten, resolve_lists
 from src.core.source_ledger import CLAIM_CLASS_SELECTORS, passage_catalog, passage_field_cues
 from src.core.threat_profile_schema import (
@@ -40,7 +40,7 @@ def repair_targets(profile: dict[str, Any], error: EvidenceCoverageError) -> lis
             }
         )
     addressed = {target["claimClass"] for target in targets}
-    for missing in error.missing_classes:
+    for missing in dict.fromkeys(error.missing_classes):
         if missing not in addressed:
             targets.append(
                 {
@@ -52,7 +52,9 @@ def repair_targets(profile: dict[str, Any], error: EvidenceCoverageError) -> lis
                 }
             )
     if len(targets) > MAX_REPAIR_TARGETS:
-        raise error
+        raise correction_limit_failure(
+            error, required=len(targets), limit=MAX_REPAIR_TARGETS
+        ) from error
     return targets
 
 

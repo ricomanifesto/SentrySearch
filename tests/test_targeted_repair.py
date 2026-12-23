@@ -540,6 +540,128 @@ def _saved_failure(error, url):
     return failure, audit
 
 
+@pytest.mark.parametrize("rejected,missing_artifacts", [(12, False), (12, True), (15, False)])
+def test_correction_limit_counts_only_distinct_destinations(rejected, missing_artifacts):
+    import json
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from src.core.threat_profile_schema import TargetedEvidenceCorrection, ThreatProfile
+    from tests.conftest import build_threat_profile_data
+
+    url = "https://research.vendor-security.com/report"
+    profile, sources, _ = _failed(build_threat_profile_data(url))
+    sources[0].update(url=url, title="Malware detection report")
+    profile["detectionAndMitigation"]["iocs"]["domains"] = []
+    risks = profile["threatIntelligence"]["riskAssessment"]
+    risks["riskFactors"] = [_item(f"PRIVATE unsupported claim {i}") for i in range(rejected)]
+    if rejected == 15:
+        for index, claim in enumerate(risks["riskFactors"]):
+            claim["supportingEvidence"][0]["excerpt"] = "Remote access."
+            if index >= 7:
+                claim["value"] = f"Remote access to {index} PRIVATE devices."
+    if missing_artifacts:
+        for field in ("fileSystemArtifacts", "networkArtifacts", "logArtifacts"):
+            profile["forensicArtifacts"][field] = []
+    calls = []
+
+    def request(**kwargs):
+        calls.append(kwargs["response_format"])
+        if len(calls) == 1:
+            return SimpleNamespace(parsed=profile)
+        prompt = kwargs["messages"][0]["content"][0]["text"]
+        targets = json.loads(prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0])
+        assert [target["claimIndex"] for target in targets] == list(range(12))
+        return SimpleNamespace(parsed={"patches": _patches(targets, sources)})
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = request
+
+    def synthesize():
+        return generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=_catalog(sources),
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+
+    required = rejected + int(missing_artifacts)
+    if required == 12:
+        _, result, _ = synthesize()
+        assert calls == [ThreatProfile, TargetedEvidenceCorrection]
+        assert result["evidenceAdmissibility"]["status"] == "passed"
+        return
+
+    with pytest.raises(EvidenceCoverageError) as caught:
+        synthesize()
+    assert calls == [ThreatProfile]
+    failure, audit = _saved_failure(caught.value, url)
+    assert failure["error_code"] == "evidence_incomplete"
+    assert failure["retryable"] is True and audit.status == "unassessed"
+    assert audit.blocking_findings[0] == (
+        f"Correction skipped because {required} targets exceed the limit of 12."
+    )
+    assert audit.summary["requiredRepairTargets"] == required
+    assert audit.summary["repairTargetLimit"] == 12
+    assert audit.summary["initialFailedItems"] == audit.summary["failedItems"] == rejected
+    assert audit.summary["initialMissingClasses"] == 1 + int(missing_artifacts)
+    assert audit.summary["coverageFindings"] == len(audit.blocking_findings)
+    if rejected == 15:
+        assert audit.summary["unanchoredClaims"] == 7
+        assert audit.summary["changedDetailClaims"] == 8
+        assert audit.summary["otherRejectedClaims"] == 0
+        assert audit.blocking_findings[2] == (
+            "Of the rejected claims, 7 lacked a matching term, "
+            "8 changed a detail or qualifier, and 0 failed for other reasons."
+        )
+    else:
+        assert audit.summary["otherRejectedClaims"] == 12
+    assert "requestedReplacements" not in audit.summary
+    assert "droppedReplacements" not in audit.summary
+
+
+def test_skipped_correction_only_counts_known_rejection_templates():
+    from src.core.evidence_repair import repair_targets
+
+    profile = {"threatIntelligence": {"riskAssessment": {"riskFactors": [_item("x")] * 13}}}
+    reasons = [
+        "riskFactors[0] support excerpt in S1 has no lexical claim anchor.",
+        "riskFactors[1] changes a material detail or qualifier in the cited passages.",
+        "riskFactors[2] support excerpt in S2 lacks unambiguous source context (dropped_qualifier).",
+        "PRIVATE[3] support excerpt in S1 has no lexical claim anchor.",
+        "riskFactors[4] PRIVATE has no lexical claim anchor.",
+        "riskFactors[5] changes a material detail or qualifier in the cited passages. PRIVATE",
+    ] + ["PRIVATE unknown qualifier"] * 7
+    error = EvidenceCoverageError(
+        "PRIVATE message",
+        rejected_claims={f"C{i}": reason for i, reason in enumerate(reasons, 1)},
+        findings=["PRIVATE finding"],
+        assessment={"blockingFindings": ["PRIVATE finding"]},
+    )
+    with pytest.raises(EvidenceCoverageError) as caught:
+        repair_targets(profile, error)
+    _, audit = _saved_failure(caught.value, "https://example.org/report")
+    assert audit.summary["unanchoredClaims"] == 1
+    assert audit.summary["changedDetailClaims"] == 2
+    assert audit.summary["otherRejectedClaims"] == 10
+
+
+def test_repeated_missing_class_adds_only_one_target():
+    from src.core.evidence_repair import repair_targets
+
+    profile = {"threatIntelligence": {"riskAssessment": {"riskFactors": [_item("x")] * 11}}}
+    error = EvidenceCoverageError(
+        "missing",
+        rejected_claims={f"C{i}": "unsupported" for i in range(1, 12)},
+        missing_classes=("threat_activity", "forensic_artifact", "forensic_artifact"),
+    )
+    targets = repair_targets(profile, error)
+    assert len(targets) == 12
+    assert targets[-1]["claimClass"] == "forensic_artifact"
+    assert targets[-1]["claimIndex"] is None
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_safety_failure_preserves_correction_audit_and_redacts_observations(lost):
     import json
