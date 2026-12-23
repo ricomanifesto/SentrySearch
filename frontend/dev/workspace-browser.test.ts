@@ -207,9 +207,18 @@ test('saved briefing ties judgments, evidence coverage and capture dates to keyb
   }
   for (const section of [matrix, timeline, briefing]) {
     await section.locator('a[href="#source-S1"]').first().press('Enter');
-    await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+    // Native fragment focus can precede the hashchange handler that updates the source highlight.
+    await page.waitForFunction(() =>
+      location.hash === '#source-S1' &&
+      document.activeElement?.id === 'source-S1' &&
+      document.activeElement.getAttribute('data-active-source') === 'true'
+    );
     await page.locator('#source-evidence').getByRole('link', { name: 'Back to briefing' }).press('Enter');
-    await page.waitForFunction(() => document.activeElement?.id === 'briefing');
+    await page.waitForFunction(() =>
+      location.hash === '#briefing' &&
+      document.activeElement?.id === 'briefing' &&
+      !document.querySelector('[data-active-source="true"]')
+    );
   }
   await briefing.locator('summary').filter({hasText:'View excerpts'}).first().press('Enter');
   assert.ok(await briefing.locator('blockquote').first().isVisible());
