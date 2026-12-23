@@ -945,6 +945,20 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             session.commit()
             return True
 
+    def get_runtime_dispatch(self, report_id: str) -> RuntimeDispatchSnapshot | None:
+        """Read the committed dispatch for the exact report key without loading its content."""
+        try:
+            key = uuid.UUID(report_id)
+        except ValueError:
+            return None
+        if str(key) != report_id:
+            return None
+        with self._read_session() as session:
+            dispatch = session.get(ReportRuntimeDispatch, key)
+            return (
+                RuntimeDispatchSnapshot.from_persisted(dispatch) if dispatch is not None else None
+            )
+
     def get_pending_runtime_dispatches(self, *, limit: int = 20) -> List[str]:
         """Return durable runtime intents that have not been acknowledged."""
 

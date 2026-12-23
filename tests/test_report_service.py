@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
 from src.api.contracts import ModelRouteProvenance, PaginationParams, ReportDetail, SearchFilters
+from src.domain.execution import DispatchState, RuntimeDispatchSnapshot
 from src.domain.model_routes import generation_fallback_state
 from src.domain.reports import (
     AnalystDisposition,
@@ -174,6 +175,31 @@ def test_pending_report_and_runtime_dispatch_are_added_before_one_commit(monkeyp
     assert isinstance(added[1], ReportRuntimeDispatch)
     assert added[1].report_id == added[0].id
     assert commits == 1
+
+
+def test_runtime_dispatch_read_uses_exact_report_key_and_returns_a_snapshot():
+    report_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    row = ReportRuntimeDispatch(report_id=report_id, runtime_run_id=run_id, state="submitted")
+
+    class FakeSession:
+        def get(self, model, key):
+            assert model is ReportRuntimeDispatch
+            return row if key == report_id else None
+
+    class FakeDatabaseManager:
+        @contextmanager
+        def get_read_session(self):
+            yield FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, FakeDatabaseManager())
+    assert service.get_runtime_dispatch(str(report_id)) == RuntimeDispatchSnapshot(
+        DispatchState.SUBMITTED, str(run_id)
+    )
+    assert service.get_runtime_dispatch(str(uuid.uuid4())) is None
+    assert service.get_runtime_dispatch(report_id.hex) is None
+    assert service.get_runtime_dispatch("invalid") is None
 
 
 def test_runtime_dispatch_acknowledgement_records_run_id_and_attempt():

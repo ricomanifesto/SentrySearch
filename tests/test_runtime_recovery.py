@@ -1,11 +1,18 @@
 from dataclasses import replace
 import threading
 from typing import Any
+from unittest.mock import Mock, call
 
 import httpx
 import pytest
 
-from src.domain.execution import GenerationLease, GenerationLeaseLost
+from src.domain.execution import (
+    DispatchState,
+    GenerationLease,
+    GenerationLeaseLost,
+    RuntimeDispatchSnapshot,
+)
+from src.execution.dispatcher import dispatch_pending_reports
 from src.execution.reconciler import reconcile_runtime_reports
 from src.execution.runtime_client import (
     RuntimeAccessDenied,
@@ -59,6 +66,10 @@ class Reports:
     def __init__(self):
         self.errors = []
         self.observations = []
+
+    def get_runtime_dispatch(self, report_id: str) -> RuntimeDispatchSnapshot:
+        assert report_id == "report-1"
+        return RuntimeDispatchSnapshot(DispatchState.SUBMITTED, RUN.run_id)
 
     def get_report(self, report_id: str, include_content: bool = False, **_scope):
         return {"status": "generating", "tool_name": "Example", "user_id": "owner"}
@@ -125,6 +136,104 @@ def test_reconciler_passes_terminal_evidence_to_the_product_store():
             {"state": "failed", "lease_version": 1, "error_code": "worker_lost"},
         )
     ]
+
+
+@pytest.mark.parametrize("reference", [{}, {"report_id": "other"}])
+def test_dispatcher_keeps_unconfirmed_submission_pending(reference):
+    runtime, reports = Mock(), Mock()
+    reports.get_pending_runtime_dispatches.return_value = ["report-1"]
+    runtime.submit_report.return_value = replace(RUN, input_ref=reference)
+
+    assert dispatch_pending_reports(runtime, reports) == 0
+
+    reports.mark_runtime_dispatch_submitted.assert_not_called()
+    reports.record_runtime_dispatch_failure.assert_called_once_with(
+        "report-1", "runtime_reference_mismatch"
+    )
+
+
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        None,
+        RuntimeDispatchSnapshot(DispatchState.PENDING),
+        RuntimeDispatchSnapshot(DispatchState.SUBMITTED),
+        RuntimeDispatchSnapshot(DispatchState.FAILED, RUN.run_id),
+        RuntimeDispatchSnapshot(DispatchState.SUBMITTED, "22222222-2222-2222-2222-222222222222"),
+    ],
+)
+@pytest.mark.parametrize("status", ["generating", "completed"])
+def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, dispatch, status):
+    delays = []
+    monkeypatch.setattr("src.execution.worker.sleep", delays.append)
+    runtime, reports, generate, after_complete = Mock(), Mock(), Mock(), Mock()
+    runtime.claim.return_value = RUN
+    reports.get_runtime_dispatch.return_value = dispatch
+    reports.get_report.return_value = {
+        "status": status,
+        "tool_name": "Example",
+        "user_id": "owner",
+        "evaluation_status": "pending",
+    }
+    worker = DurableGenerationWorker(
+        runtime=runtime,
+        reports=reports,
+        generate=generate,
+        after_complete=after_complete,
+        worker_id="worker",
+        lease_seconds=3,
+    )
+    assert worker.run_once()
+    if dispatch is not None and dispatch.state is DispatchState.PENDING:
+        assert 0 < len(delays) <= 3
+        assert 0 < sum(delays) < 1
+    else:
+        assert delays == []
+    assert reports.get_runtime_dispatch.call_count == 1 + len(delays)
+    reports.get_report.assert_not_called()
+    reports.begin_runtime_attempt.assert_not_called()
+    reports.mark_report_failed.assert_not_called()
+    generate.assert_not_called()
+    after_complete.assert_not_called()
+    runtime.heartbeat.assert_not_called()
+    runtime.complete.assert_not_called()
+    runtime.fail.assert_not_called()
+
+
+def test_worker_rejects_missing_report_reference_without_product_access():
+    runtime, reports = Mock(), Mock()
+    runtime.claim.return_value = replace(RUN, input_ref={})
+    worker = DurableGenerationWorker(
+        runtime=runtime, reports=reports, generate=Mock(), worker_id="worker", lease_seconds=3
+    )
+    assert worker.run_once()
+    assert reports.method_calls == []
+    runtime.fail.assert_called_once()
+    assert runtime.fail.call_args.kwargs["error_code"] == "invalid_input"
+    runtime.complete.assert_not_called()
+
+
+def test_worker_accepts_acknowledgement_during_first_claim():
+    runtime, reports, generate = Mock(), Mock(), Mock()
+    runtime.claim.return_value = RUN
+    reports.get_runtime_dispatch.side_effect = [
+        RuntimeDispatchSnapshot(DispatchState.PENDING),
+        RuntimeDispatchSnapshot(DispatchState.SUBMITTED, RUN.run_id),
+    ]
+    reports.get_report.side_effect = [
+        {"status": "generating", "tool_name": "Example", "user_id": "owner"},
+        {"status": "completed"},
+    ]
+    worker = DurableGenerationWorker(
+        runtime=runtime, reports=reports, generate=generate, worker_id="worker", lease_seconds=3
+    )
+    assert worker.run_once()
+    assert reports.method_calls[:2] == [call.get_runtime_dispatch("report-1")] * 2
+    lease = GenerationLease(RUN.run_id, RUN.lease_owner, RUN.lease_version)
+    reports.begin_runtime_attempt.assert_called_once_with("report-1", lease)
+    generate.assert_called_once_with("report-1", "Example", "owner", lease)
+    runtime.complete.assert_called_once()
+    runtime.fail.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [GenerationLeaseLost(), RuntimeLeaseFenced()])

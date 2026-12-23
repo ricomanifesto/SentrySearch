@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 import threading
+from time import sleep
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -15,8 +16,10 @@ from src.core.report_content_policy import load_checked_report
 from src.domain.reports import EvaluationStatus, GenerationErrorCode, ReportStatus
 from src.domain.report_access import ReportAccessScope
 from src.domain.execution import (
+    DispatchState,
     GenerationLease,
     GenerationLeaseLost,
+    RuntimeDispatchSnapshot,
     RuntimeRunState,
     RuntimeWorkerErrorCode,
 )
@@ -63,6 +66,8 @@ class RuntimePort(Protocol):
 
 
 class ReportPort(Protocol):
+    def get_runtime_dispatch(self, report_id: str) -> RuntimeDispatchSnapshot | None: ...
+
     def begin_runtime_attempt(self, report_id: str, lease: GenerationLease) -> bool: ...
 
     def get_report(
@@ -178,6 +183,21 @@ class DurableGenerationWorker:
             logger.info("Generation attempt was fenced; leaving recovery to the current owner")
             return True
 
+    def _require_submitted_dispatch(self, report_id: str, run_id: str) -> None:
+        # A different worker can claim a run just before the dispatcher commits its reply.
+        dispatch = self.reports.get_runtime_dispatch(report_id)
+        for delay in (0.05, 0.1, 0.2):
+            if dispatch is None or dispatch.state is not DispatchState.PENDING:
+                break
+            sleep(delay)
+            dispatch = self.reports.get_runtime_dispatch(report_id)
+        if (
+            dispatch is None
+            or dispatch.state is not DispatchState.SUBMITTED
+            or dispatch.runtime_run_id != run_id
+        ):
+            raise GenerationLeaseLost("runtime claim has no matching submitted dispatch")
+
     def _run_once(self) -> bool:
 
         run = self.runtime.claim(self.worker_id, lease_seconds=self.lease_seconds)
@@ -190,6 +210,7 @@ class DurableGenerationWorker:
         if not isinstance(report_id, str) or not report_id:
             self._fail_invalid_input(run, "runtime input is invalid")
             return True
+        self._require_submitted_dispatch(report_id, run.run_id)
         report = self.reports.get_report(
             report_id, include_content=False, owner_user_id=ReportAccessScope.ALL
         )

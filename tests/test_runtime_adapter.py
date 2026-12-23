@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from src.core.generation_failures import EvidenceAttestationError
-from src.domain.execution import GenerationLease
+from src.domain.execution import DispatchState, GenerationLease, RuntimeDispatchSnapshot
 from src.execution.dispatcher import dispatch_pending_reports
 from src.execution.runtime_client import (
     RuntimeAccessDenied,
@@ -234,6 +234,13 @@ def test_runtime_client_rejects_non_loopback_urls(runtime_url: str):
         RuntimeClient(runtime_url)
 
 
+class SubmittedDispatch:
+    def get_runtime_dispatch(self, report_id: str) -> RuntimeDispatchSnapshot:
+        return RuntimeDispatchSnapshot(
+            DispatchState.SUBMITTED, "11111111-1111-1111-1111-111111111111"
+        )
+
+
 def test_worker_acknowledges_completed_report_replay_without_regeneration():
     run = RuntimeRun(
         run_id="11111111-1111-1111-1111-111111111111",
@@ -275,7 +282,7 @@ def test_worker_acknowledges_completed_report_replay_without_regeneration():
         def fail(self, *_args: Any, **_kwargs: Any) -> RuntimeRun:
             raise AssertionError("completed replay must not fail")
 
-    class Reports:
+    class Reports(SubmittedDispatch):
         def get_report(self, report_id: str, include_content: bool = False, **_scope):
             assert report_id == "report-1"
             assert include_content is False
@@ -415,7 +422,7 @@ def test_worker_heartbeats_while_generation_is_running():
         def fail(self, *_args: Any, **_kwargs: Any) -> RuntimeRun:
             raise AssertionError("successful generation must not fail the run")
 
-    class Reports:
+    class Reports(SubmittedDispatch):
         def get_report(self, *_args: Any, **_kwargs: Any):
             return {
                 "id": "report-1",
@@ -482,7 +489,7 @@ def test_worker_leaves_retryable_report_nonterminal_when_runtime_schedules_retry
                 input_ref=run.input_ref,
             )
 
-    class Reports:
+    class Reports(SubmittedDispatch):
         marked_failed = False
 
         def get_report(self, *_args: Any, **_kwargs: Any):
@@ -554,7 +561,7 @@ def test_worker_maps_nonretryable_result_failure_to_terminal_runtime_category():
                 input_ref=run.input_ref,
             )
 
-    class Reports:
+    class Reports(SubmittedDispatch):
         failure: dict[str, Any] | None = None
 
         def get_report(self, *_args: Any, **_kwargs: Any):
@@ -620,7 +627,7 @@ def test_worker_fails_missing_product_record_as_invalid_input():
             self.error_code = kwargs["error_code"]
             return run
 
-    class Reports:
+    class Reports(SubmittedDispatch):
         def get_report(self, *_args: Any, **_kwargs: Any):
             return None
 

@@ -13,6 +13,7 @@ from dev import run_runtime_worker as runner
 from src.api import main as api
 from src.auth.supabase_auth import AuthenticatedUser
 from src.core.evidence_admissibility import ContentPolicyExclusion
+from src.domain.execution import DispatchState, RuntimeDispatchSnapshot
 from src.execution.runtime_client import RuntimeRun
 from src.execution.supervisor import WorkerSettings
 from src.execution.worker import DurableGenerationWorker
@@ -86,6 +87,9 @@ def test_durable_replay_rejects_policy_before_product_transition_or_generator(bl
     runtime = Mock()
     runtime.claim.return_value = run
     reports = Mock()
+    reports.get_runtime_dispatch.return_value = RuntimeDispatchSnapshot(
+        DispatchState.SUBMITTED, run.run_id
+    )
     row = {
         "id": "retained",
         "user_id": "owner",
@@ -376,6 +380,9 @@ def test_invalid_retained_job_does_not_terminate_worker_loop(monkeypatch, failur
         for i, key in enumerate(rows)
     ]
     runtime.claim.side_effect = runs
+    reports.get_runtime_dispatch.side_effect = [
+        RuntimeDispatchSnapshot(DispatchState.SUBMITTED, run.run_id) for run in runs
+    ]
     reports.get_report.side_effect = lambda report_id, **_: rows[report_id]
     if failure in {"missing", "timeout"}:
         error = (

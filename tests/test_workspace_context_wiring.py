@@ -31,6 +31,7 @@ from src.core.workspace_context import (
     render_sibling_seed_prompt_block,
     validate_sibling_seed_context,
 )
+from src.domain.execution import DispatchState, RuntimeDispatchSnapshot
 from src.execution.runtime_client import RuntimeRun
 from src.execution.worker import DurableGenerationWorker
 from tests.test_threat_profile_generator import generated_embedded_profile
@@ -683,6 +684,9 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
     runtime = Mock()
     runtime.claim.return_value = runtime_run
     runtime.complete.return_value = runtime_run
+    reports.get_runtime_dispatch.return_value = RuntimeDispatchSnapshot(
+        DispatchState.SUBMITTED, runtime_run.run_id
+    )
 
     worker = DurableGenerationWorker(
         runtime=runtime,
@@ -909,6 +913,9 @@ def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(
     runtime = Mock()
     runtime.claim.return_value = runtime_run
     runtime.complete.return_value = runtime_run
+    reports.get_runtime_dispatch.return_value = RuntimeDispatchSnapshot(
+        DispatchState.SUBMITTED, runtime_run.run_id
+    )
 
     worker = DurableGenerationWorker(
         runtime=runtime,

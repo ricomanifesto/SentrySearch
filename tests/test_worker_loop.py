@@ -65,7 +65,7 @@ def test_dispatch_stops_between_submissions():
         def submit_report(self, report_id):
             calls.append(report_id)
             stop.set()
-            return SimpleNamespace(run_id="run-1")
+            return SimpleNamespace(run_id="run-1", input_ref={"report_id": report_id})
 
     class Reports:
         def get_pending_runtime_dispatches(self, *, limit):

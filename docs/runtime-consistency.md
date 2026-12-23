@@ -7,8 +7,19 @@ deployed-service release. See [admission and transport](runtime-admission.md).
 
 ## Publication boundary
 
-After claiming a runtime lease, the worker registers `(run_id, lease_version,
-lease_owner)` against the report's dispatch intent. Registration locks the
+The dispatcher saves the run ID only when the submission response names the
+requested report. A different or missing report reference leaves the intent
+pending for idempotent resubmission and records `runtime_reference_mismatch`.
+
+Before loading a report or replaying completion, the worker checks that the
+submitted dispatch for the claimed report names the same run. If submission
+is still pending, the worker rereads the intent up to three times with 350 ms
+of total backoff to allow a concurrent acknowledgment to commit. Without
+confirmation it leaves the claim to expire.
+Lease expiry can consume a runtime attempt, including the last available one.
+
+Before generation, the worker registers `(run_id, lease_version, lease_owner)`
+against the report's dispatch intent. Registration locks the
 report before the dispatch row and rejects a different run ID or an older lease.
 Every generation progress, failure, and finalization write checks this tuple.
 

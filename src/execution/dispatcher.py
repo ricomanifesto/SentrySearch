@@ -45,6 +45,11 @@ def dispatch_pending_reports(
                 report_id, DispatchErrorCode.RUNTIME_UNAVAILABLE.value
             )
             continue
+        if run.input_ref.get("report_id") != report_id:
+            reports.record_runtime_dispatch_failure(
+                report_id, DispatchErrorCode.RUNTIME_REFERENCE_MISMATCH.value
+            )
+            continue
         if reports.mark_runtime_dispatch_submitted(report_id, run.run_id):
             submitted += 1
     return submitted
