@@ -251,14 +251,15 @@ test('LocalSandboxPage renders offline multi-profile comparison for eligible see
 
   assert.equal(fetchSpy.mock.callCount(), 0);
   assert.match(html, /data-contract="Sandbox\.EvidenceComparison\.v1"/);
-  assert.match(html, /Compare local profiles \(3 eligible\)/);
+  assert.match(html, /Compare local profiles \(4 eligible\)/);
   assert.match(html, /data-contract="Report\.EvidenceMatrix\.v1"/);
-  assert.match(html, /Evidence comparison matrix across 3 threat profiles/);
+  assert.match(html, /Evidence comparison matrix across 4 threat profiles/);
   assert.match(html, /Unknown — no verified finding/);
   assert.match(html, /sha256:[a-f0-9]{12}/);
 
   const matrixSection = html.split('data-contract="Sandbox.EvidenceComparison.v1"')[1]?.split('</section>')[0] ?? '';
   assert.match(matrixSection, /Sliver C2/);
+  assert.match(matrixSection, /Oktos Agentic C2 Framework/);
   assert.match(matrixSection, /Brute Ratel C4/);
   assert.match(matrixSection, /LockBit 3\.0 Affiliate Tradecraft/);
   assert.doesNotMatch(matrixSection, /Noodle RAT|Lumma Stealer|Havoc C2/);
@@ -720,14 +721,14 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   await page.getByText('Evidence comparison matrix across 3 threat profiles').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 
-  // 2. /sandbox: offline 3-profile matrix, cross-profile #source-S2 jump through an active search filter, & 2-profile toggle at 320px
+  // 2. /sandbox: offline 4-profile matrix, cross-profile #source-S2 jump through an active search filter, & 2-profile toggle at 320px
   await open('/sandbox');
   // Apply a search filter that selects LockBit and hides Sliver C2 from the visible queue.
   await page.getByLabel('Search local queue').fill('LockBit');
   await page.getByRole('heading', { name: 'LockBit 3.0 Affiliate Tradecraft' }).waitFor();
 
-  await page.getByText('Compare local profiles (3 eligible)').click();
-  await page.getByText('Evidence comparison matrix across 3 threat profiles').waitFor();
+  await page.getByText('Compare local profiles (4 eligible)').click();
+  await page.getByText('Evidence comparison matrix across 4 threat profiles').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 
   // Clicking "Inspect source S2" inside Sliver C2's matrix row clears the conflicting filter,
@@ -770,6 +771,7 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 
   await page.getByRole('checkbox', { name: 'LockBit 3.0 Affiliate Tradecraft' }).uncheck();
+  await page.getByRole('checkbox', { name: 'Oktos Agentic C2 Framework' }).uncheck();
   await page.getByRole('button', { name: 'Tabular matrix' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 

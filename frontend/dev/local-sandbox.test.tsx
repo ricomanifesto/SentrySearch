@@ -276,7 +276,7 @@ test('querySandboxReports filters by query, reviewState, evaluationGate, and sor
 
   // Evaluation gate filter
   const passedOnly = querySandboxReports(reports, { evaluationGate: 'pass' });
-  assert.equal(passedOnly.length, 2);
+  assert.equal(passedOnly.length, 3);
   assert.ok(passedOnly.every((r) => r.evaluation_verdict === 'pass'));
 
   const enhanceOnly = querySandboxReports(reports, { evaluationGate: 'needs_enhancement' });

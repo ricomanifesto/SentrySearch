@@ -80,6 +80,7 @@ const INITIAL_EXPORT_LAYERS: ExportLayersState = {
 // Only public subjects belong in the workspace URL, even when a profile has local review notes.
 const researchTargets = new Map([
   ['sandbox-sliver-c2', 'Sliver C2'],
+  ['sandbox-oktos-agentic-c2', 'Oktos Agentic C2 Framework'],
   ['sandbox-brute-ratel', 'Brute Ratel C4'],
   ['sandbox-lockbit-conflict', 'LockBit 3.0'],
   ['sandbox-noodle-rat-blocked', 'Noodle RAT'],

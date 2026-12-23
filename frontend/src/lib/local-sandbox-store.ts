@@ -193,6 +193,129 @@ function makePassedAdmissibility(
   };
 }
 
+const OKTOS_SOURCE_SNAPSHOTS = {
+  S1: {
+    source_id: 'S1',
+    title: 'MITRE ATLAS: LLM Prompt Injection and Autonomous Agent Abuse (AML.T0051)',
+    url: 'https://atlas.mitre.org/techniques/AML.T0051',
+    domain: 'atlas.mitre.org',
+    access_date: '2026-09-14',
+    relevance_score: '0.98',
+    content_type: 'Threat knowledge base',
+    key_findings:
+      'Documents indirect prompt injection and unauthorized tool invocation across LLM-backed operator workflows.',
+    snapshot_sha256: '3a7f9c2e8b4d1065f1e2a3c4b5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8',
+    snapshot_captured_at: '2026-09-14T15:48:00Z',
+  },
+  S2: {
+    source_id: 'S2',
+    title: 'CISA Joint Guidance: Deploying AI Systems Securely and Monitoring API Egress',
+    url: 'https://www.cisa.gov/resources-tools/resources/joint-guidance-deploying-ai-systems-securely',
+    domain: 'cisa.gov',
+    access_date: '2026-09-14',
+    relevance_score: '0.96',
+    content_type: 'Government guidance',
+    key_findings:
+      'Details telemetry requirements for outbound model-provider HTTPS relays, process lineage auditing, and egress allowlisting.',
+    snapshot_sha256: '7c4e19b2d8a35061e4f5c6d7a8b90123456789abcdef0123456789abcdef1024',
+    snapshot_captured_at: '2026-09-14T15:48:30Z',
+  },
+  S3: {
+    source_id: 'S3',
+    title: 'OWASP GenAI Security Project: Prompt Injection and Agent Tool-Chain Controls',
+    url: 'https://genai.owasp.org/llmrisk/llm01-prompt-injection/',
+    domain: 'genai.owasp.org',
+    access_date: '2026-09-14',
+    relevance_score: '0.95',
+    content_type: 'Security standard',
+    key_findings:
+      'Catalogs prompt-injected tool chaining failure modes, runtime transcript artifacts, and least-privilege tool sandboxing.',
+    snapshot_sha256: '9e2d5a8c1f4b7036a2c4e6f81032547698badcfe13579bdf2468ace019283746',
+    snapshot_captured_at: '2026-09-14T15:49:00Z',
+  },
+} as const;
+
+const OKTOS_SOURCE_LIST = Object.values(OKTOS_SOURCE_SNAPSHOTS);
+
+const OKTOS_CLAIMS = [
+  {
+    claim_class: 'threat_activity' as const,
+    claim_field: 'riskFactors',
+    claim_index: 0,
+    claim:
+      'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
+    source_ids: ['S1', 'S2'],
+    supporting_evidence: [
+      {
+        source_id: 'S1',
+        excerpt:
+          'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S1.snapshot_sha256,
+      },
+      {
+        source_id: 'S2',
+        excerpt:
+          'Adversaries abused encrypted HTTPS calls to commercial model-provider APIs as covert command-and-control relay beacons for autonomous post-exploitation tasking.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
+      },
+    ],
+  },
+  {
+    claim_class: 'forensic_artifact' as const,
+    claim_field: 'logArtifacts',
+    claim_index: 0,
+    claim:
+      'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
+    source_ids: ['S3'],
+    supporting_evidence: [
+      {
+        source_id: 'S3',
+        excerpt:
+          'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S3.snapshot_sha256,
+      },
+    ],
+  },
+  {
+    claim_class: 'detection_indicator' as const,
+    claim_field: 'behavioralIndicators',
+    claim_index: 0,
+    claim:
+      'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
+    source_ids: ['S2'],
+    supporting_evidence: [
+      {
+        source_id: 'S2',
+        excerpt:
+          'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
+      },
+    ],
+  },
+  {
+    claim_class: 'mitigation_action' as const,
+    claim_field: 'preventiveMeasures',
+    claim_index: 0,
+    claim:
+      'Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes.',
+    source_ids: ['S2', 'S3'],
+    supporting_evidence: [
+      {
+        source_id: 'S2',
+        excerpt:
+          'Enforce egress allowlists for model-provider API gateways and restrict non-interactive host access to inference tokens.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
+      },
+      {
+        source_id: 'S3',
+        excerpt:
+          'Isolate agent tool execution in least-privilege sandboxes with explicit human approval gates for shell or network actions.',
+        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S3.snapshot_sha256,
+      },
+    ],
+  },
+] as const;
+
 const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
   {
     ...makePassedSeedDefaults(),
@@ -284,6 +407,172 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
     ],
     evidence_admissibility: makePassedAdmissibility(2, 2),
     search_tags: ['sliver', 'c2', 'post-exploitation', 'sandbox'],
+    research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
+    synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
+    evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 8),
+  },
+  {
+    ...makePassedSeedDefaults(),
+    id: 'sandbox-oktos-agentic-c2',
+    tool_name: 'Oktos Agentic C2 Framework',
+    threat_type: 'post_exploitation_framework',
+    created_at: '2026-09-14T15:50:00.000Z',
+    processing_time_ms: 46300,
+    evaluated_at: '2026-09-14T15:52:00.000Z',
+    analyst_disposition: 'unreviewed',
+    eligible_for_handoff: false,
+    current_disposition: null,
+    disposition_history: [],
+    content_preview:
+      'Autonomous LLM-driven command-and-control framework using encrypted API-provider relay beacons and prompt-injected operator tool chains.',
+    markdown_content: [
+      '# Oktos Agentic C2 Framework',
+      '',
+      '## Executive Summary',
+      '',
+      'Oktos is an autonomous agentic command-and-control framework that delegates host discovery and follow-on tasking to an LLM reasoning loop while relaying telemetry through encrypted HTTPS calls to commercial model-provider APIs. [S1](#source-S1) [S2](#source-S2)',
+      '',
+      '## Observed Adversary Activity',
+      '',
+      '- Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs. [S1](#source-S1) [S2](#source-S2)',
+      '- Prompt-injected operator tool chains bridge local shell utilities and structured function-calling loops without relying on static operator scripts. [S1](#source-S1) [S3](#source-S3)',
+      '',
+      '## Forensic Artifacts',
+      '',
+      '- Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution. [S3](#source-S3)',
+      '',
+      '## Detection Guidance',
+      '',
+      '- EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints. [S2](#source-S2)',
+      '',
+      '```sigma',
+      'title: Non-Browser Process Spawning Shell After LLM API Egress',
+      'status: experimental',
+      'logsource:',
+      '  category: process_creation',
+      '  product: linux',
+      'detection:',
+      '  selection_parent:',
+      '    ParentImage|startswith:',
+      '      - "/tmp/"',
+      '      - "/var/tmp/"',
+      '  selection_shell:',
+      '    Image|endswith:',
+      '      - "/sh"',
+      '      - "/bash"',
+      '      - "/zsh"',
+      '  condition: selection_parent and selection_shell',
+      '```',
+      '',
+      '## Mitigation Priorities',
+      '',
+      '- Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes. [S2](#source-S2) [S3](#source-S3)',
+    ].join('\n'),
+    web_sources: OKTOS_SOURCE_LIST.map((src) => ({
+      source_id: src.source_id,
+      title: src.title,
+      url: src.url,
+      domain: src.domain,
+      access_date: src.access_date,
+      relevance_score: src.relevance_score,
+      content_type: src.content_type,
+      key_findings: src.key_findings,
+      evidence_purpose: 'operational' as const,
+      evidence_disposition: 'admitted' as const,
+      evidence_snapshot_status: 'captured' as const,
+      evidence_snapshot_sha256: src.snapshot_sha256,
+      evidence_snapshot_captured_at: src.snapshot_captured_at,
+      evidence_snapshot_final_url: src.url,
+    })),
+    claim_attributions: OKTOS_CLAIMS.map((entry) => ({
+      claim_class: entry.claim_class,
+      claim: entry.claim,
+      evidence_role: 'direct_evidence' as const,
+      source_ids: [...entry.source_ids],
+      supporting_evidence: entry.supporting_evidence.map((item) => ({ ...item })),
+    })),
+    evidence_admissibility: {
+      ...makePassedAdmissibility(OKTOS_SOURCE_LIST.length, OKTOS_CLAIMS.length),
+      source_observations: OKTOS_SOURCE_LIST.map((src) => ({
+        source_id: src.source_id,
+        title: src.title,
+        url: src.url,
+        domain: src.domain,
+        purpose: 'operational' as const,
+        disposition: 'admitted' as const,
+        reason: 'Attested public-unicast HTTPS security reference captured in snapshot ledger.',
+        rule_id: 'source.operational-admitted',
+        snapshot_status: 'captured' as const,
+        snapshot_sha256: src.snapshot_sha256,
+        snapshot_captured_at: src.snapshot_captured_at,
+        snapshot_final_url: src.url,
+      })),
+    },
+    threat_data: {
+      coreMetadata: {
+        name: 'Oktos Agentic C2 Framework',
+        category: 'Agentic C2 Framework',
+        firstSeen: '2026',
+      },
+      commandAndControl: {
+        protocols: ['HTTPS/TLS API-provider relay beacons'],
+        beaconPattern: 'Jittered JSON POST intervals proxied through commercial inference gateways.',
+        commonCommands: [],
+      },
+      threatIntelligence: {
+        riskAssessment: {
+          riskFactors: [OKTOS_CLAIMS[0].claim],
+        },
+      },
+      forensicArtifacts: {
+        logArtifacts: [OKTOS_CLAIMS[1].claim],
+      },
+      detectionAndMitigation: {
+        behavioralIndicators: [OKTOS_CLAIMS[2].claim],
+      },
+      mitigationAndResponse: {
+        preventiveMeasures: [OKTOS_CLAIMS[3].claim],
+      },
+      webSearchSources: {
+        primarySources: OKTOS_SOURCE_LIST.map((src) => ({
+          sourceId: src.source_id,
+          title: src.title,
+          url: src.url,
+          domain: src.domain,
+          accessDate: src.access_date,
+          relevanceScore: src.relevance_score,
+          contentType: src.content_type,
+          keyFindings: src.key_findings,
+          evidencePurpose: 'operational',
+          evidenceDisposition: 'admitted',
+          evidenceSnapshotStatus: 'captured',
+          evidenceSnapshotSha256: src.snapshot_sha256,
+          evidenceSnapshotCapturedAt: src.snapshot_captured_at,
+          evidenceSnapshotFinalUrl: src.url,
+        })),
+      },
+      claimAttribution: {
+        schemaVersion: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
+        claims: OKTOS_CLAIMS.map((entry) => ({
+          claimClass: entry.claim_class,
+          claimField: entry.claim_field,
+          claimIndex: entry.claim_index,
+          evidenceRole: 'direct_evidence',
+          claim: entry.claim,
+          sourceIds: [...entry.source_ids],
+          supportingEvidence: entry.supporting_evidence.map((item) => ({
+            sourceId: item.source_id,
+            excerpt: item.excerpt,
+            snapshotSha256: item.snapshot_sha256,
+          })),
+        })),
+      },
+      evidenceAdmissibility: {
+        schemaVersion: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
+        status: 'passed',
+      },
+    },
+    search_tags: ['oktos', 'agentic-c2', 'ai-security', 'post-exploitation', 'sandbox'],
     research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
     synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
     evaluation_route: makeStandardRoute('google/gemma-4-31b-it:free', 'google-ai-studio', 8),
