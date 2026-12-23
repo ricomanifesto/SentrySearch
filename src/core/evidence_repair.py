@@ -85,6 +85,26 @@ def suggested_fields(passage: str) -> tuple[str, ...]:
     return (indicator,) if indicator else passage_field_cues(passage)
 
 
+def _mitigation_choices(
+    matches: list[tuple[str, dict[str, str]]],
+) -> list[dict[str, str]]:
+    """Offer one directive per field before filling spare slots with alternatives."""
+    first = {}
+    alternatives = []
+    seen = set()
+    for text, choice in matches:
+        key = " ".join(text.casefold().split()).rstrip(".!")
+        if key in seen:
+            continue
+        seen.add(key)
+        field = choice["claimField"]
+        if field in first:
+            alternatives.append(choice)
+        else:
+            first[field] = choice
+    return [*first.values(), *alternatives]
+
+
 def _guided_targets(source_catalog: str, targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rank only choices in the exact catalog validated for this request."""
     candidates = []
@@ -103,8 +123,9 @@ def _guided_targets(source_catalog: str, targets: list[dict[str, Any]]) -> list[
             for text, choice in candidates
             if choice["claimField"] in target["allowedFields"]
         ]
-        # At equal overlap (including a missing class), prefer an explicit
-        # observation before brevity can crowd it out with labels or literals.
+        mitigation = target.get("claimClass") == "mitigation_action"
+        # At equal overlap use the catalog's three-word floor for preferred
+        # directives. Keep terse options available if fuller advice is scarce.
         matches.sort(
             key=lambda pair: (
                 -len(tokens.intersection(re.findall(r"\w{4,}", pair[0].casefold()))),
@@ -112,10 +133,14 @@ def _guided_targets(source_catalog: str, targets: list[dict[str, Any]]) -> list[
                     pair[1]["claimField"] == "behavioralIndicators"
                     and is_reported_behavior(pair[0])
                 ),
+                mitigation and len(pair[0].split()) < 3,
+                mitigation
+                and pair[1]["claimField"] not in {"preventiveMeasures", "responseActions"},
                 len(pair[0]),
             )
         )
-        guided.append({**target, "suggestions": [choice for _, choice in matches[:3]]})
+        choices = _mitigation_choices(matches) if mitigation else [choice for _, choice in matches]
+        guided.append({**target, "suggestions": choices[:3]})
     return guided
 
 
