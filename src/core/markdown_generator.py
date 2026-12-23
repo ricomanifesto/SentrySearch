@@ -359,6 +359,11 @@ def claim_citations(data: Mapping[str, Any]) -> dict[tuple[str, int], str]:
     return citations
 
 
+def _markdown_lines(markdown: str) -> list[str]:
+    """Preserve line endings and match the parser's CR, LF and CRLF boundaries."""
+    return re.split(r"(?<=\n)|(?<=\r)(?!\n)", markdown)
+
+
 def without_evaluation_markdown(markdown: str) -> str:
     """Hide generated scores while retaining narrative and following source sections."""
     if "**Quality " not in markdown and "## Quality Assessment Report" not in markdown:
@@ -366,7 +371,7 @@ def without_evaluation_markdown(markdown: str) -> str:
 
     # Block positions let us slice the original text without rewriting citations
     # or treating headings in quotes and fenced examples as report sections.
-    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", markdown)
+    lines = _markdown_lines(markdown)
     blocks = MarkdownIt("commonmark").disable("inline").parse(markdown)
     header = True
     appendix_start = None
@@ -403,6 +408,94 @@ def without_evaluation_markdown(markdown: str) -> str:
     return "".join(lines)
 
 
+_PROFILE_DETAILS = (
+    "## Profile Metadata",
+    "## Evidence Coverage and Gaps",
+    "## Web Search Sources & Research Methodology",
+)
+_PRIORITY_FINDINGS = {
+    "## Technical Details",
+    "## Command and Control",
+    "## Threat Intelligence",
+    "## Forensic Artifacts",
+    "## Detection and Mitigation",
+    "## Mitigation and Response",
+}
+_GUIDANCE = (
+    "## Integration Guidance",
+    "## Tool Lineage",
+    "## Contextual Analysis",
+    "## Operational Guidance",
+)
+_REFERENCES = "## References and Intelligence Sharing"
+_APPENDICES = ("## Quality Assessment Report", "## Comprehensive Web Search Sources Analysis")
+
+
+def _profile_sections(markdown: str, lines: list[str]) -> dict[str, int]:
+    """Locate unique top-level sections, ignoring headings in quoted and fenced examples."""
+    starts: dict[str, int] = {}
+    for block in MarkdownIt("commonmark").disable("inline").parse(markdown):
+        if block.level or not block.map or block.type != "heading_open":
+            continue
+        start = block.map[0]
+        if block.tag == "h1" and start != 0:
+            return {}
+        if block.tag == "h2":
+            heading = lines[start].rstrip()
+            if heading in starts:
+                return {}
+            starts[heading] = start
+    return starts
+
+
+def findings_first_markdown(markdown: str) -> str:
+    """Move intact sections of a saved metadata-first profile for display only."""
+    if not markdown.startswith("# Threat Intelligence Profile: "):
+        return markdown
+    metadata = markdown.find("## Profile Metadata")
+    if metadata < 0 or markdown.find("## Tool Overview") < metadata:
+        return markdown
+
+    lines = _markdown_lines(markdown)
+    starts = _profile_sections(markdown, lines)
+    if "## Profile Metadata" not in starts or "## Tool Overview" not in starts:
+        return markdown
+
+    # Require the original generated order, allowing sparse sections and each
+    # methodology's ordering of findings. Preserve custom documents verbatim.
+    details = [name for name in _PROFILE_DETAILS if name in starts]
+    findings = ["## Tool Overview", *(name for name in starts if name in _PRIORITY_FINDINGS)]
+    references = [_REFERENCES] if _REFERENCES in starts else []
+    guidance = [name for name in _GUIDANCE if name in starts]
+    appendices = [name for name in _APPENDICES if name in starts]
+    if list(starts) != details + findings + references + guidance + appendices:
+        return markdown
+
+    ends = [*list(starts.values())[1:], len(lines)]
+    sections = {name: lines[start:end] for (name, start), end in zip(starts.items(), ends)}
+    header = lines[: starts["## Profile Metadata"]]
+    newline = lines[1] if lines[1] in {"\n", "\r", "\r\n"} else "\n"
+    if (
+        len(header) > 3
+        and header[2].startswith("**Operational Evidence Safety**: ")
+        and header[3].startswith("**Evidence Contract**: Schema ")
+    ):
+        sections["## Profile Metadata"].extend([header.pop(3), newline])
+
+    order = findings + guidance + details + references + appendices
+    parts = ["".join(header)]
+    for name in order:
+        if not parts[-1].endswith(("\r", "\n")):
+            parts.append(newline)
+        parts.append("".join(sections[name]))
+
+    # A trailing open code fence or HTML block could swallow moved evidence.
+    projected = "".join(parts)
+    if list(_profile_sections(projected, _markdown_lines(projected))) != order:
+        return markdown
+    return projected
+
+
 def generate_markdown(data):  # noqa: C901 - existing report sections
     """Generate markdown report from threat intelligence data"""
 
@@ -428,9 +521,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             evidence = reader_evidence_admissibility(evidence)
             evidence_status = str(evidence.get("status") or "unassessed").replace("_", " ")
             md.append(f"**Operational Evidence Safety**: {evidence_status.title()}")
-            md.append(
-                f"**Evidence Contract**: Schema {evidence.get('schemaVersion', 'unrecorded')}"
-            )
             md.append("")
 
         if "_quality_assessment" in data:
@@ -445,130 +535,8 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         md.append("---")
         md.append("")
 
-        # Metadata table
-        md.append("## Profile Metadata")
-        md.append("")
-        md.append("| Field | Value |")
-        md.append("|-------|-------|")
-        md.append(f"| **Tool Name** | {core.get('name', 'Unknown')} |")
-        md.append(f"| **Version** | {core.get('version', 'Unknown')} |")
-        md.append(f"| **Category** | {core.get('category', 'Unknown')} |")
-        md.append(f"| **Profile ID** | {core.get('profileId', 'Unknown')} |")
-        md.append(f"| **Profile Author** | {core.get('profileAuthor', 'Unknown')} |")
-        md.append(f"| **Created Date** | {core.get('createdDate', 'Unknown')} |")
-        md.append(f"| **Last Updated** | {core.get('lastUpdated', 'Unknown')} |")
-        md.append(f"| **Profile Version** | {core.get('profileVersion', 'Unknown')} |")
-        md.append("")
-
         plan = data.get("researchPlan")
         research_method = METHODS.get(plan.get("methodology")) if isinstance(plan, dict) else None
-        if research_method and isinstance(plan, dict):
-            md.append(f"**{research_method.title}** · {plan.get('depth', 'unspecified')} depth")
-            md.append("")
-            md.extend(f"- {question}" for question in research_method.questions)
-            md.append("")
-            md.append(
-                f"{plan.get('attempts')} of {plan.get('captureLimit')} capture attempts, "
-                f"including {plan.get('followUpAttempts')} follow-ups. "
-                f"{plan.get('operationalSources')} operational sources across "
-                f"{plan.get('distinctHosts')} hosts, {plan.get('citedSources')} cited."
-            )
-            md.append("")
-            if plan.get("remainingGaps"):
-                md.append("**Source coverage gaps**")
-                md.extend(f"- {gap}" for gap in plan["remainingGaps"])
-                md.append("")
-
-        evidence_gaps = summarize_evidence_gaps(data)
-        if evidence_gaps:
-            md.append("## Evidence Coverage and Gaps")
-            md.append("")
-            for gap in evidence_gaps:
-                md.append(f"- {gap}")
-            md.append("")
-
-        # [All existing section generation code remains the same...]
-        # Web Search Sources
-        logger.debug("Starting web search sources section...")
-        web_sources = data.get("webSearchSources", {})
-        if isinstance(web_sources, dict):
-            md.append("## Web Search Sources & Research Methodology")
-            md.append("")
-
-            # Search Strategy
-            strategy = web_sources.get("searchStrategy", "")
-            if strategy:
-                md.append(f"**Search Strategy**: {strategy}")
-                md.append("")
-
-            # Search Queries Used
-            queries = web_sources.get("searchQueriesUsed", [])
-            if queries and isinstance(queries, list):
-                md.append("### Search Queries Used")
-                md.append("")
-                for query in queries:
-                    md.append(f"- `{query}`")
-                md.append("")
-
-            # Primary Sources
-            primary_sources = web_sources.get("primarySources", [])
-            if primary_sources and isinstance(primary_sources, list):
-                md.append("### Primary Sources")
-                md.append("")
-                for source in primary_sources:
-                    if isinstance(source, dict):
-                        title = source.get("title", "Unknown Source")
-                        url = source.get("url", "")
-                        domain = source.get("domain", "Unknown Domain")
-                        relevance = source.get("relevanceScore", "Unknown")
-                        content_type = source.get("contentType", "Unknown")
-                        findings = _source_text(source.get("keyFindings", "No findings listed"))
-                        access_date = source.get("accessDate", "Unknown")
-
-                        md.append(f"**{title}**")
-                        if url:
-                            md.append(f"- **URL**: [{url}]({url})")
-                        md.append(f"- **Domain**: {domain}")
-                        md.append(f"- **Content Type**: {content_type}")
-                        md.append(f"- **Relevance**: {relevance}")
-                        md.append(f"- **Access Date**: {access_date}")
-                        md.append(f"- **Key Findings**: {findings}")
-                        md.append("")
-
-            if isinstance(evidence, Mapping):
-                source_observations = evidence.get("sourceObservations")
-                excluded = [
-                    source
-                    for source in source_observations or []
-                    if isinstance(source, Mapping) and source.get("purpose") != "operational"
-                ]
-                if excluded:
-                    md.append("### Sources Not Used as Operational Evidence")
-                    md.append("")
-                    for source in excluded:
-                        title = source.get("title") or source.get("domain") or "Unknown source"
-                        url = source.get("url") or ""
-                        purpose = str(source.get("purpose") or "unknown").replace("_", " ")
-                        md.append(f"**{title}**")
-                        if url:
-                            md.append(f"- **URL**: [{url}]({url})")
-                        md.append(f"- **Disposition**: {purpose.title()}")
-                        md.append(f"- **Reason**: {source.get('reason') or 'Not recorded'}")
-                        md.append("")
-
-            # Data Quality Assessment
-            freshness = web_sources.get("dataFreshness", "")
-            reliability = web_sources.get("sourceReliability", "")
-            if freshness or reliability:
-                md.append("### Data Quality Assessment")
-                md.append("")
-                if freshness:
-                    md.append(f"**Data Freshness**: {freshness}")
-                if reliability:
-                    md.append(f"**Source Reliability**: {reliability}")
-                md.append("")
-
-        # [Continue with all other existing sections...]
 
         # Tool Overview
         logger.debug("Starting tool overview section...")
@@ -910,39 +878,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             order = dict.fromkeys((*research_method.priority, *sections))
             md[narrative_start:] = [line for name in order for line in blocks.get(name, [])]
 
-        # References and Intelligence Sharing
-        references = data.get("referencesAndIntelligenceSharing", {})
-        if isinstance(references, dict):
-            md.append("## References and Intelligence Sharing")
-            md.append("")
-
-            sources = references.get("sources", [])
-            if sources and isinstance(sources, list):
-                md.append("### Sources")
-                md.append("")
-                for source in sources:
-                    if isinstance(source, dict):
-                        title = source.get("title", "Unknown Source")
-                        url = source.get("url", "")
-                        date = source.get("date", "")
-                        relevance = source.get("relevanceScore", "")
-
-                        if url:
-                            md.append(f"- [{title}]({url}) - {date} (Relevance: {relevance})")
-                        else:
-                            md.append(f"- {title} - {date} (Relevance: {relevance})")
-                md.append("")
-
-            mitre = references.get("mitreAttackMapping", "")
-            if mitre:
-                md.append(f"**MITRE ATT&CK Mapping**: {mitre}")
-                md.append("")
-
-            cves = references.get("cveReferences", "")
-            if cves:
-                md.append(f"**CVE References**: {cves}")
-                md.append("")
-
         # Integration
         integration = data.get("integration", {})
         if isinstance(integration, dict):
@@ -1032,6 +967,166 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {criterion}")
                 md.append("")
 
+        # Metadata table
+        md.append("## Profile Metadata")
+        md.append("")
+        md.append("| Field | Value |")
+        md.append("|-------|-------|")
+        md.append(f"| **Tool Name** | {core.get('name', 'Unknown')} |")
+        md.append(f"| **Version** | {core.get('version', 'Unknown')} |")
+        md.append(f"| **Category** | {core.get('category', 'Unknown')} |")
+        md.append(f"| **Profile ID** | {core.get('profileId', 'Unknown')} |")
+        md.append(f"| **Profile Author** | {core.get('profileAuthor', 'Unknown')} |")
+        md.append(f"| **Created Date** | {core.get('createdDate', 'Unknown')} |")
+        md.append(f"| **Last Updated** | {core.get('lastUpdated', 'Unknown')} |")
+        md.append(f"| **Profile Version** | {core.get('profileVersion', 'Unknown')} |")
+        md.append("")
+
+        if isinstance(evidence, Mapping):
+            md.append(
+                f"**Evidence Contract**: Schema {evidence.get('schemaVersion', 'unrecorded')}"
+            )
+            md.append("")
+
+        if research_method and isinstance(plan, dict):
+            md.append(f"**{research_method.title}** · {plan.get('depth', 'unspecified')} depth")
+            md.append("")
+            md.extend(f"- {question}" for question in research_method.questions)
+            md.append("")
+            md.append(
+                f"{plan.get('attempts')} of {plan.get('captureLimit')} capture attempts, "
+                f"including {plan.get('followUpAttempts')} follow-ups. "
+                f"{plan.get('operationalSources')} operational sources across "
+                f"{plan.get('distinctHosts')} hosts, {plan.get('citedSources')} cited."
+            )
+            md.append("")
+            if plan.get("remainingGaps"):
+                md.append("**Source coverage gaps**")
+                md.extend(f"- {gap}" for gap in plan["remainingGaps"])
+                md.append("")
+
+        evidence_gaps = summarize_evidence_gaps(data)
+        if evidence_gaps:
+            md.append("## Evidence Coverage and Gaps")
+            md.append("")
+            for gap in evidence_gaps:
+                md.append(f"- {gap}")
+            md.append("")
+
+        # Web Search Sources
+        logger.debug("Starting web search sources section...")
+        web_sources = data.get("webSearchSources", {})
+        if isinstance(web_sources, dict):
+            md.append("## Web Search Sources & Research Methodology")
+            md.append("")
+
+            # Search Strategy
+            strategy = web_sources.get("searchStrategy", "")
+            if strategy:
+                md.append(f"**Search Strategy**: {strategy}")
+                md.append("")
+
+            # Search Queries Used
+            queries = web_sources.get("searchQueriesUsed", [])
+            if queries and isinstance(queries, list):
+                md.append("### Search Queries Used")
+                md.append("")
+                for query in queries:
+                    md.append(f"- `{query}`")
+                md.append("")
+
+            # Primary Sources
+            primary_sources = web_sources.get("primarySources", [])
+            if primary_sources and isinstance(primary_sources, list):
+                md.append("### Primary Sources")
+                md.append("")
+                for source in primary_sources:
+                    if isinstance(source, dict):
+                        title = source.get("title", "Unknown Source")
+                        url = source.get("url", "")
+                        domain = source.get("domain", "Unknown Domain")
+                        relevance = source.get("relevanceScore", "Unknown")
+                        content_type = source.get("contentType", "Unknown")
+                        findings = _source_text(source.get("keyFindings", "No findings listed"))
+                        access_date = source.get("accessDate", "Unknown")
+
+                        md.append(f"**{title}**")
+                        if url:
+                            md.append(f"- **URL**: [{url}]({url})")
+                        md.append(f"- **Domain**: {domain}")
+                        md.append(f"- **Content Type**: {content_type}")
+                        md.append(f"- **Relevance**: {relevance}")
+                        md.append(f"- **Access Date**: {access_date}")
+                        md.append(f"- **Key Findings**: {findings}")
+                        md.append("")
+
+            if isinstance(evidence, Mapping):
+                source_observations = evidence.get("sourceObservations")
+                excluded = [
+                    source
+                    for source in source_observations or []
+                    if isinstance(source, Mapping) and source.get("purpose") != "operational"
+                ]
+                if excluded:
+                    md.append("### Sources Not Used as Operational Evidence")
+                    md.append("")
+                    for source in excluded:
+                        title = source.get("title") or source.get("domain") or "Unknown source"
+                        url = source.get("url") or ""
+                        purpose = str(source.get("purpose") or "unknown").replace("_", " ")
+                        md.append(f"**{title}**")
+                        if url:
+                            md.append(f"- **URL**: [{url}]({url})")
+                        md.append(f"- **Disposition**: {purpose.title()}")
+                        md.append(f"- **Reason**: {source.get('reason') or 'Not recorded'}")
+                        md.append("")
+
+            # Data Quality Assessment
+            freshness = web_sources.get("dataFreshness", "")
+            reliability = web_sources.get("sourceReliability", "")
+            if freshness or reliability:
+                md.append("### Data Quality Assessment")
+                md.append("")
+                if freshness:
+                    md.append(f"**Data Freshness**: {freshness}")
+                if reliability:
+                    md.append(f"**Source Reliability**: {reliability}")
+                md.append("")
+
+        # References and Intelligence Sharing
+        references = data.get("referencesAndIntelligenceSharing", {})
+        if isinstance(references, dict):
+            md.append("## References and Intelligence Sharing")
+            md.append("")
+
+            mitre = references.get("mitreAttackMapping", "")
+            if mitre:
+                md.append(f"**MITRE ATT&CK Mapping**: {mitre}")
+                md.append("")
+
+            cves = references.get("cveReferences", "")
+            if cves:
+                md.append(f"**CVE References**: {cves}")
+                md.append("")
+
+            sources = references.get("sources", [])
+            if sources and isinstance(sources, list):
+                md.append("### Sources")
+                md.append("")
+                for source in sources:
+                    if isinstance(source, dict):
+                        title = source.get("title", "Unknown Source")
+                        url = source.get("url", "")
+                        date = source.get("date", "")
+                        relevance = source.get("relevanceScore", "")
+
+                        if url:
+                            md.append(f"- [{title}]({url}) - {date} (Relevance: {relevance})")
+                        else:
+                            md.append(f"- {title} - {date} (Relevance: {relevance})")
+                md.append("")
+
+        if isinstance(operations, dict):
             resources = operations.get("communityResources", [])
             if resources and isinstance(resources, list):
                 md.append("### Community Resources")

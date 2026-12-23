@@ -37,7 +37,12 @@ async function open(path: string, signedOut = false) {
     ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' })
     : route.abort());
   await page.goto('http://workspace.test' + path);
-  await page.evaluate((value) => { window.signedOut = value; }, signedOut);
+  await page.evaluate((value) => {
+    window.signedOut = value;
+    // The offline bundle loads global CSS without Next's generated font variables.
+    document.documentElement.style.setProperty('--font-inter', 'system-ui');
+    document.documentElement.style.setProperty('--font-newsreader', 'Georgia');
+  }, signedOut);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
   return page;
@@ -250,4 +255,80 @@ test('accepted saved briefing checks fresh eligibility before creating slides', 
   await page.getByRole('alert').filter({hasText:'could not be verified'}).waitFor();
   assert.deepEqual(downloads, []);
   await page.close();
+});
+
+test('readers reach findings in the first screen before supporting sections on phone and desktop', async (t) => {
+  for (const path of ['/reports/blocked', '/sample']) {
+    const sample = path === '/sample';
+    const page = await open(path, sample);
+    const narrative = page.locator('[data-contract="Report.RenderedNarrative.v1"]');
+    const heading = narrative.getByRole('heading').first();
+    assert.equal(await heading.innerText(), sample ? 'Executive Summary' : 'Tool Overview');
+    const description = narrative.locator('p').filter({
+      hasText: sample ? /^Cobalt Strike is a commercial/ : /^Description: An audit entry records each export\./,
+    });
+    const offscreen: number[] = [];
+    const support = sample
+      ? ['dl', '#sample-inspection-heading', '#source-evidence-heading']
+      : ['#briefing', '#review-controls', '#source-evidence-heading'];
+    for (const [width, height] of [[320, 740], [390, 844], [1280, 740]]) {
+      await page.setViewportSize({ width, height });
+      const nav = await page.locator('#root > nav').boundingBox();
+      const overview = await heading.boundingBox();
+      const content = await description.boundingBox();
+      assert.ok(nav && overview && content);
+      assert.ok(nav.height > 0 && nav.height <= overview.y && overview.y + overview.height <= content.y);
+      const lineHeight = await description.evaluate(el => parseFloat(getComputedStyle(el).lineHeight));
+      if (content.y + Math.min(content.height, 2 * lineHeight) > height) offscreen.push(width);
+      if (!sample) {
+        for (const warning of [/Operational Evidence Safety: Blocked/, /Quality Gate: FAIL/]) {
+          const box = await narrative.locator('p').filter({ hasText: warning }).boundingBox();
+          assert.ok(box && box.y >= nav.height && box.y + box.height <= overview.y);
+        }
+      }
+      const sourceHeading = await page.locator('#source-evidence-heading').boundingBox();
+      assert.ok(sourceHeading);
+      t.diagnostic(`${path} at ${width}×${height}: nav height=${nav.height}, heading y=${overview.y}, description y=${content.y}, sources y=${sourceHeading.y}`);
+      for (const selector of support) {
+        assert.ok(await narrative.evaluate((el, target) => {
+          const next = document.querySelector(target)!;
+          return (el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+            el.getBoundingClientRect().bottom <= next.getBoundingClientRect().top;
+        }, selector), selector);
+      }
+    }
+    assert.deepEqual(offscreen, [], path + ' must show the start of the description on the first screen');
+    if (!sample) {
+      const status = page.locator('[data-contract="Report.ReviewStatus.v1"]');
+      assert.match(await status.innerText(), /Needs analyst review/);
+      assert.match(await status.innerText(), /handoff disabled/i);
+      assert.ok(await page.getByRole('button', { name: 'Download markdown' }).isDisabled());
+      const details = page.locator('details').filter({ hasText: 'Evidence blockers' });
+      const last = details.getByText('Review evidence item 30.', { exact: true });
+      assert.equal(await last.count(), 1);
+      assert.ok(await last.isHidden());
+      await details.locator('summary').press('Enter');
+      assert.ok(await last.isVisible());
+      const outline = page.locator('summary').filter({ hasText: 'Report outline' });
+      assert.match(await outline.innerText(), /review, export and sources/);
+      await outline.press('Enter');
+      const jumps = page.getByRole('navigation', { name: 'Report sections' });
+      assert.ok(await jumps.getByRole('link', { name: 'Review and export' }).isVisible());
+      assert.ok(await jumps.getByRole('link', { name: 'Inspect evaluation' }).isVisible());
+      await page.getByRole('link', { name: 'Findings', exact: true }).press('Enter');
+      await page.waitForURL('**#report-section-findings');
+      await jumps.getByRole('link', { name: 'Review sources' }).press('Enter');
+      await page.waitForURL('**#source-evidence');
+      await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
+      await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await page.getByRole('navigation', { name: 'Narrative outline' })
+        .evaluate(el => el.contains(document.activeElement)));
+    }
+    await narrative.locator('a[href="#source-S1"]').first().press('Enter');
+    await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+    await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
+    await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
+    await page.close();
+  }
 });

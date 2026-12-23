@@ -79,34 +79,15 @@ export default function SampleReport() {
   return (
     <div data-surface="sample-report" className="overflow-x-hidden bg-[var(--surface-0)]">
       <div className="border-b border-[var(--border)] bg-[var(--surface-2)]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-2.5 lg:px-8">
+        <div className="mx-auto flex max-w-5xl px-5 py-2.5 lg:px-8">
           <p className="text-sm leading-6 text-zinc-600">
             <span className="font-medium text-zinc-950">Abridged sample record.</span> Read the
             report and check its sources, no account needed.
           </p>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <Link
-              href="/sandbox"
-              className="rounded-sm py-1 text-sm font-medium text-zinc-800 underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-zinc-950 hover:decoration-[var(--accent-warm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
-            >
-              Try interactive sandbox
-            </Link>
-            <div>
-              <Link
-                href={`/generate?target=${encodeURIComponent(SAMPLE_REPORT.tool_name)}`}
-                prefetch={false}
-                className={`tactile-press group inline-flex items-center gap-1.5 py-1 text-sm font-medium ${sectionLinkClass}`}
-              >
-                Research {SAMPLE_REPORT.tool_name}
-                <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-              </Link>
-              <p className="text-sm text-zinc-600">You can edit the target before generating.</p>
-            </div>
-          </div>
         </div>
       </div>
 
-      <article className="mx-auto max-w-6xl px-6 py-10 lg:px-8">
+      <article className="mx-auto max-w-5xl px-5 py-6 lg:px-8">
         <Link
           href="/"
           className="inline-flex items-center gap-1.5 rounded-sm text-sm text-zinc-500 transition-colors hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
@@ -115,17 +96,12 @@ export default function SampleReport() {
           Back to home
         </Link>
 
-        <header className="mt-6 max-w-3xl">
+        <header className="mt-4 max-w-3xl">
           <p className="text-sm font-medium text-[var(--accent-warm)]">Threat intelligence report</p>
-          <div className="mt-2.5 flex flex-wrap items-center gap-3">
-            <h1 className="font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
-              {SAMPLE_REPORT.tool_name}
-            </h1>
-            <span className={`shrink-0 whitespace-nowrap rounded-sm px-2 py-0.5 text-sm font-medium ${sampleGate.classes}`}>
-              {sampleGate.badge}
-            </span>
-          </div>
-          <p className="mt-3 max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
+          <h1 className="mt-2.5 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+            {SAMPLE_REPORT.tool_name}
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-5 text-zinc-600 sm:text-base sm:leading-6">
             The vendor describes what Beacon can do. CISA documented{' '}
             <a href={`#${reportHeadingId('Capabilities and Observed Use')}`} className={sectionLinkClass}>
               how attackers used Beacon
@@ -140,13 +116,27 @@ export default function SampleReport() {
             </a>
             .
           </p>
-          <p className="mt-2.5 max-w-2xl text-sm leading-6 text-zinc-500">
-            This sample omits the full research methodology, raw extraction record, and
-            evaluator appendix. The sources were captured in August 2026 and haven’t gone
-            through the checks SentrySearch applies to new reports.
+          <p className="mt-2 text-sm leading-5 text-amber-800">
+            Historical sample. Current evidence checks were not applied.
           </p>
         </header>
 
+        <section id="intelligence-narrative" tabIndex={-1} className="max-w-3xl scroll-mt-6">
+          <h2 className="sr-only">Intelligence narrative</h2>
+          <ReportNarrative markdown={SAMPLE_REPORT.markdown_content ?? ''} />
+        </section>
+
+        <div className="mt-8 flex flex-wrap items-center gap-3">
+          <h2 className="text-base font-semibold text-zinc-950">About this sample</h2>
+          <span className={`shrink-0 whitespace-nowrap rounded-sm px-2 py-0.5 text-sm font-medium ${sampleGate.classes}`}>
+            {sampleGate.badge}
+          </span>
+        </div>
+        <p className="mt-2.5 max-w-2xl text-sm leading-6 text-zinc-500">
+          This sample omits the full research methodology, raw extraction record, and
+          evaluator appendix. The sources were captured in August 2026 and haven’t gone
+          through the checks SentrySearch applies to new reports.
+        </p>
         <dl className="mt-6 grid grid-cols-2 gap-x-5 gap-y-3.5 border-y border-[var(--border)] py-3.5 sm:grid-cols-4">
           {sampleSignals.map((signal) => (
             <div key={signal.label} className="min-w-0">
@@ -187,24 +177,38 @@ export default function SampleReport() {
           </details>
         </section>
 
-        <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
-          <section className="order-last min-w-0 lg:order-first">
-            <p className="text-sm font-medium uppercase tracking-wider text-zinc-500">Intelligence narrative</p>
-            <ReportNarrative markdown={SAMPLE_REPORT.markdown_content ?? ''} />
-          </section>
-          <aside className="order-first min-w-0 border-b border-[var(--border)] pb-8 lg:order-last lg:border-b-0 lg:border-l lg:pb-0 lg:pl-7">
-            <SourceEvidence
-              sources={SAMPLE_REPORT.web_sources}
-              dateLabel="Captured"
-              heading="Sources"
-              attributionStatus={SAMPLE_REPORT.claim_attribution_status}
-              attributionVersion={SAMPLE_REPORT.claim_attribution_version}
-              evidenceAdmissibility={SAMPLE_REPORT.evidence_admissibility}
-            />
-          </aside>
-        </div>
+        <aside id="source-evidence" className="mt-8 min-w-0 scroll-mt-6">
+          <SourceEvidence
+            sources={SAMPLE_REPORT.web_sources}
+            dateLabel="Captured"
+            heading="Sources"
+            attributionStatus={SAMPLE_REPORT.claim_attribution_status}
+            attributionVersion={SAMPLE_REPORT.claim_attribution_version}
+            evidenceAdmissibility={SAMPLE_REPORT.evidence_admissibility}
+          />
+          <a href="#intelligence-narrative" className={`mt-4 inline-block text-sm ${sectionLinkClass}`}>Back to narrative</a>
+        </aside>
 
         <div className="mt-14 space-y-8 border-t border-[var(--border)] pt-10 pb-4">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <Link
+              href="/sandbox"
+              className="rounded-sm py-1 text-sm font-medium text-zinc-800 underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-zinc-950 hover:decoration-[var(--accent-warm)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+            >
+              Try interactive sandbox
+            </Link>
+            <div>
+              <Link
+                href={`/generate?target=${encodeURIComponent(SAMPLE_REPORT.tool_name)}`}
+                prefetch={false}
+                className={`tactile-press group inline-flex items-center gap-1.5 py-1 text-sm font-medium ${sectionLinkClass}`}
+              >
+                Research {SAMPLE_REPORT.tool_name}
+                <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              </Link>
+              <p className="text-sm text-zinc-600">You can edit the target before generating.</p>
+            </div>
+          </div>
           <WorkspaceHandoff href="/generate" />
 
           <aside

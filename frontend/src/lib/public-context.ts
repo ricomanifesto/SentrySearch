@@ -121,11 +121,14 @@ export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT):
       ? `- quality_score: ${report.quality_score.toFixed(2)} / 5.00`
       : '- quality_score: not recorded';
 
-  const metadataLines = [
+  const opening = [
     titleHeading,
     '',
     '> Public sample disclosure: This document is an abridged public sample fixture of SentrySearch output. It omits the full research methodology, raw extraction record, and evaluator appendix, and its live snapshot-verified admissibility is intentionally unassessed.',
     '',
+  ];
+
+  const metadataLines = [
     '## Sample Record Metadata',
     '',
     `- canonical_html_url: ${SITE_ORIGIN}/sample`,
@@ -176,8 +179,9 @@ export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT):
       : [];
 
   return [
+    ...opening,
+    ...(narrativeBody ? [narrativeBody, ''] : []),
     ...metadataLines,
-    ...(narrativeBody ? ['', narrativeBody] : []),
     '',
     ...sourceLines,
     ...(attributionLines.length > 0 ? ['', ...attributionLines] : []),

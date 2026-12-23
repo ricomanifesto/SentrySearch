@@ -13,6 +13,7 @@ import ReportDetailPage from '../src/app/reports/[id]/page';
 import { briefingFixture } from './briefing-fixture';
 import ReportsPage from '../src/app/reports/page';
 import ExportPage from '../src/app/export/page';
+import { Navigation } from '../src/components/layout/navigation';
 import { ReportNarrative } from '../src/components/report/report-narrative';
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -28,6 +29,30 @@ api.createReport = async () => {
 
 api.getReport = async (id) => {
   const report = briefingFixture();
+  if (id === 'blocked') {
+    report.id = id;
+    report.markdown_content = [
+      '# Threat Intelligence Profile: Archive audit',
+      '**Operational Evidence Safety**: Blocked',
+      '**Quality Gate**: FAIL (26/47 checks passed, 9 blocking, 12 advisory)',
+      '---',
+      '## Tool Overview',
+      '**Description**: An audit entry records each export. [S1](#source-S1)',
+      '**Primary Purpose**: Verify archive retention.',
+      '## Findings',
+      'Check retention.',
+      '## Quality Assessment Report',
+      'Two blocking checks failed.',
+    ].join('\n\n');
+    const checks = { checks_passed: 26, checks_total: 47, blocking_failures: 9, advisory_failures: 12 };
+    Object.assign(report, checks);
+    report.evaluation_verdict = 'fail';
+    report.quality_assessment = { ...checks, evaluation_schema_version: 2, verdict: 'fail' };
+    report.review_status = 'needs_attention';
+    report.evidence_admissibility_status = 'blocked';
+    report.evidence_admissibility!.status = 'blocked';
+    report.evidence_admissibility!.blocking_findings = Array.from({ length: 30 }, (_, i) => `Review evidence item ${i + 1}.`);
+  }
   if (id === 'approved') {
     report.id = id;
     report.review_status = 'reviewable';
@@ -79,6 +104,7 @@ function Workspace() {
         <SearchParamsContext.Provider value={params}>
           <AuthContext.Provider value={auth}>
             <QueryClientProvider client={client}>
+              <Navigation />
               {location.pathname.startsWith('/reports/') && (
                 <PathParamsContext.Provider value={{ id: location.pathname.split('/')[2] }}>
                   <ReportDetailPage />

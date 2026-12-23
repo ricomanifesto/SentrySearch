@@ -82,9 +82,14 @@ const expectations = [
     pattern: /evaluation_verdict: 'pass'[\s\S]*evaluation_schema_version: 2[\s\S]*checks_passed: 28[\s\S]*checks_total: 28[\s\S]*quality_score: null/,
   },
   {
-    name: 'puts source evidence first on narrow screens',
+    name: 'leads with the sample narrative before metadata and sources',
     source: sample,
-    pattern: /<section className="order-last[\s\S]*<aside className="order-first/,
+    pattern: /<ReportNarrative[\s\S]*sampleSignals\.map[\s\S]*<SourceEvidence/,
+  },
+  {
+    name: 'keeps sample reading order on small screens',
+    source: sample,
+    absentPattern: /\border-(?:first|last)\b/,
   },
   {
     name: 'does not hardcode a competing threat-family label',

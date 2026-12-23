@@ -17,7 +17,7 @@ from src.core.evidence_admissibility import (
     contains_virtual_event_promotion,
     reader_evidence_admissibility,
 )
-from src.core.markdown_generator import without_evaluation_markdown
+from src.core.markdown_generator import findings_first_markdown, without_evaluation_markdown
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_VERSION,
     ArtifactPolicyState,
@@ -362,7 +362,7 @@ def build_report_detail(
         markdown = without_evaluation_markdown(markdown)
     return ReportDetail(
         **fields,
-        markdown_content=markdown,
+        markdown_content=findings_first_markdown(markdown) if markdown else markdown,
         threat_data=public_content.get("threat_data"),
         web_sources=sources,
         search_tags=report.get("search_tags", []),

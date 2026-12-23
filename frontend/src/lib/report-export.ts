@@ -93,8 +93,12 @@ function asMarkdown(records: ExportRecord[], generatedAt: string): string {
       .filter(([key]) => !['tool_name', 'markdown_content'].includes(key))
       .map(([key, value]) => `- **${key.replaceAll('_', ' ')}:** ${typeof value === 'object' && value !== null ? JSON.stringify(value) : value ?? ''}`)
       .join('\n');
-    const content = typeof record.markdown_content === 'string' ? `\n\n${record.markdown_content}` : '';
-    return `## ${record.tool_name}\n\n${metadata}${content}`;
+    const content = typeof record.markdown_content === 'string' ? record.markdown_content : '';
+    const title = content.split(/\r?\n/, 1)[0];
+    const body = title === `# ${record.tool_name}` || title === `# Threat Intelligence Profile: ${record.tool_name}`
+      ? content.slice(title.length).replace(/^(?:\r?\n)+/, '')
+      : content;
+    return [`## ${record.tool_name}`, body, metadata].filter(Boolean).join('\n\n');
   });
   return [`# SentrySearch report export`, `Generated: ${generatedAt}`, ...sections].join('\n\n');
 }

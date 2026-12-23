@@ -9,6 +9,7 @@ type ReviewStatusBannerProps = {
   retryDisabled?: boolean;
   retryError?: boolean;
   onRetry?: () => void;
+  handoffEligible?: boolean;
   attention?: ReviewAttentionSummary | null;
   analystDisposition?: AnalystDisposition;
   acceptanceEligible?: boolean;
@@ -25,6 +26,7 @@ export function ReviewStatusBanner({
   retryError = false,
   onRetry,
   attention,
+  handoffEligible,
   analystDisposition = 'unreviewed',
   acceptanceEligible = false,
 }: ReviewStatusBannerProps) {
@@ -42,17 +44,20 @@ export function ReviewStatusBanner({
   return (
     <section
       data-contract="Report.ReviewStatus.v1"
-      className={`mt-8 border-l-4 py-1 pl-5 pr-4 ${banner.tone}`}
+      className={`mt-4 border-l-4 py-2 pl-3 pr-4 ${banner.tone}`}
       role={active ? 'status' : undefined}
       aria-live={active ? 'polite' : undefined}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-sm font-medium text-zinc-900">Operational readiness</p>
-          <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-sm font-medium ${banner.labelClasses}`}>
+          <p className="sr-only">Operational readiness</p>
+          <span className={`inline-flex rounded-md px-2 py-1 text-sm font-medium ${banner.labelClasses}`}>
             {banner.label}
           </span>
-          <p className="mt-2 text-sm leading-6 text-zinc-700">
+          {handoffEligible === false ? (
+            <span className="ml-2 text-sm font-medium text-zinc-900">Handoff disabled</span>
+          ) : null}
+          <p className="mt-1 text-sm leading-5 text-zinc-700">
             {banner.description}
           </p>
         </div>
@@ -75,56 +80,80 @@ export function ReviewStatusBanner({
       {banner.showAttentionDetails && attention ? (
         <div className="mt-4 border-t border-[var(--border-warning)] pt-4">
           <p className="text-sm font-medium text-[var(--text-warning)]">{attention.headline}</p>
-          {attention.evidenceFindings.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Evidence blockers</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.evidenceFindings.map((finding) => <li key={finding}>{finding}</li>)}
-              </ul>
-            </div>
-          ) : null}
-          {attention.failedChecks.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Failed evaluation checks</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.failedChecks.map((check) => <li key={check}>{check}</li>)}
-              </ul>
-            </div>
-          ) : null}
-          {attention.remediationGuidance && attention.remediationGuidance.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Gate remediation guidance</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.remediationGuidance.map((step) => <li key={step}>{step}</li>)}
-              </ul>
-            </div>
-          ) : null}
-          {attention.conflicts.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Conflicts to resolve</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.conflicts.map((conflict) => <li key={conflict}>{conflict}</li>)}
-              </ul>
-            </div>
-          ) : null}
-          {attention.recommendations.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Recommended next checks</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.recommendations.map((recommendation) => <li key={recommendation}>{recommendation}</li>)}
-              </ul>
-            </div>
-          ) : null}
-          {attention.unverifiedRecommendations.length > 0 ? (
-            <div className="mt-3">
-              <p className="text-sm font-medium text-zinc-900">Unverified evaluator suggestions</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
-                {attention.unverifiedRecommendations.map((recommendation) => <li key={recommendation}>{recommendation}</li>)}
-              </ul>
-            </div>
-          ) : null}
+          <ReviewAttentionLists attention={attention} />
         </div>
       ) : null}
     </section>
+  );
+}
+
+export function ReviewAttentionDetails({ attention }: { attention: ReviewAttentionSummary }) {
+  const { headline, ...groups } = attention;
+  const className = 'mt-4 border-l-4 border-[var(--border-warning)] bg-[var(--bg-warning)] p-4 text-sm text-zinc-950';
+  if (!Object.values(groups).some(items => items?.length)) {
+    return <p className={className}>{headline}</p>;
+  }
+  return (
+    <details className={className}>
+      <summary className="cursor-pointer font-medium focus-visible:ring-2 focus-visible:ring-blue-500">
+        Review details · {headline}
+      </summary>
+      <ReviewAttentionLists attention={attention} />
+    </details>
+  );
+}
+
+function ReviewAttentionLists({ attention }: { attention: ReviewAttentionSummary }) {
+  return (
+    <>
+      {attention.evidenceFindings.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Evidence blockers</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.evidenceFindings.map((finding) => <li key={finding}>{finding}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {attention.failedChecks.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Failed evaluation checks</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.failedChecks.map((check) => <li key={check}>{check}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {attention.remediationGuidance && attention.remediationGuidance.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Gate remediation guidance</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.remediationGuidance.map((step) => <li key={step}>{step}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {attention.conflicts.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Conflicts to resolve</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.conflicts.map((conflict) => <li key={conflict}>{conflict}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {attention.recommendations.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Recommended next checks</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.recommendations.map((recommendation) => <li key={recommendation}>{recommendation}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {attention.unverifiedRecommendations.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-zinc-900">Unverified evaluator suggestions</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-6 text-zinc-700">
+            {attention.unverifiedRecommendations.map((recommendation) => <li key={recommendation}>{recommendation}</li>)}
+          </ul>
+        </div>
+      ) : null}
+    </>
   );
 }

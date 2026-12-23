@@ -14,9 +14,11 @@ function stripPromotedSection(markdown: string, heading: string): string {
 }
 
 function removeDuplicatedEvidenceLists(markdown: string): string {
-  return ['Primary Sources', 'Sources', 'Community Resources'].reduce(
+  // Older reports put unique reference fields directly after the source bullets.
+  const withoutSources = markdown.replace(/^### Sources[ \t]*\r?\n(?:[ \t]*\r?\n)*(?:^- [^\n]*(?:\n|$))+/gm, '');
+  return ['Primary Sources', 'Community Resources'].reduce(
     (content, heading) => stripPromotedSection(content, heading),
-    markdown,
+    withoutSources,
   );
 }
 

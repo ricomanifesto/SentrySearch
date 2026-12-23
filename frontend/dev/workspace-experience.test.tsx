@@ -453,6 +453,14 @@ test('promoted conflicts and source ledgers are not duplicated in the report bod
     '',
     'Freshness was reviewed.',
     '',
+    '### Sources',
+    '',
+    '- [Report](https://example.com/duplicate)',
+    '',
+    '**MITRE ATT&CK Mapping**: T1001',
+    '',
+    '**CVE References**: CVE-2025-12345',
+    '',
     '## Findings',
     '',
     'Operational evidence.',
@@ -470,6 +478,9 @@ test('promoted conflicts and source ledgers are not duplicated in the report bod
 
   assert.doesNotMatch(parts.narrative, /example\.com\/evidence/);
   assert.match(parts.narrative, /Freshness was reviewed/);
+  assert.doesNotMatch(parts.narrative, /example\.com\/duplicate/);
+  assert.match(parts.narrative, /MITRE ATT&CK Mapping\*\*: T1001/);
+  assert.match(parts.narrative, /CVE References\*\*: CVE-2025-12345/);
   assert.doesNotMatch(parts.appendices, /Timeline conflicts/);
   assert.match(parts.appendices, /Section Scores/);
 });

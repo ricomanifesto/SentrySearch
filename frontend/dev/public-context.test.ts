@@ -96,7 +96,8 @@ test('buildSampleReportMarkdown emits portable citations and truthful abridged f
     ),
   );
 
-  assert.ok(markdown.includes('## Sources'));
+  assert.match(markdown, /Public sample disclosure[\s\S]*## Executive Summary[\s\S]*## Mitigation Priorities[\s\S]*## Profile Metadata[\s\S]*## Sample Record Metadata[\s\S]*## Sources/);
+  assert.equal(markdown.match(/^# Cobalt Strike$/gm)?.length, 1);
   assert.ok(!markdown.includes('sentrysearch.vercel.app'));
   assert.ok(!markdown.includes('\u2014'));
 });

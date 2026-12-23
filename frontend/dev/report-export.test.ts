@@ -53,6 +53,34 @@ test('CSV literal protection preserves ordinary text and CSV escaping', () => {
   assert.equal(buildReportExport([], config), 'id,tool_name\n');
 });
 
+test('Markdown keeps each report and portable citations before its own metadata and source list', () => {
+  const reports = ['A', 'B'].map(id => makeEligibleReport(id, {
+    markdown_content: `# Threat Intelligence Profile: Tool ${id}\n\n## Tool Overview\n\nFinding ${id} [S1](#source-S1)`,
+  }));
+  const markdown = buildReportExport(reports, {
+    ...config, format: 'markdown', include_content: true, include_metadata: true, include_sources: true,
+  });
+  for (const id of ['A', 'B']) {
+    const title = markdown.indexOf(`## Tool ${id}\n`);
+    const claim = markdown.indexOf(`Finding ${id} [S1](<https://`);
+    const metadata = markdown.indexOf(`- **id:** ${id}\n`);
+    const sources = markdown.indexOf('- **web sources:**', title);
+    assert.ok(title >= 0 && title < claim && claim < metadata && metadata < sources);
+    assert.equal(markdown.match(new RegExp(`^#+ .*Tool ${id}$`, 'gm'))?.length, 1);
+  }
+  assert.ok(markdown.indexOf('- **web sources:**') < markdown.indexOf('## Tool B'));
+  assert.match(buildReportExport(reports, { ...config, format: 'markdown' }), /## Tool A\n\n- \*\*id:\*\* A/);
+});
+
+test('Markdown keeps indentation after the report title and retains distinct headings', () => {
+  const markdown = buildReportExport([
+    makeEligibleReport('A', { markdown_content: '# Tool A\n\n    timestamp' }),
+    makeEligibleReport('B', { markdown_content: '# Research notes\n\nObservations' }),
+  ], { ...config, format: 'markdown', include_content: true });
+  assert.match(markdown, /## Tool A\n\n    timestamp/);
+  assert.match(markdown, /## Tool B\n\n# Research notes/);
+});
+
 test('JSON exports preserve report text verbatim', () => {
   const result = JSON.parse(buildReportExport([{ ...SAMPLE_REPORT, tool_name: '+Example' }], { ...config, format: 'json' }));
   assert.deepEqual(result.reports, [{ id: SAMPLE_REPORT.id, tool_name: '+Example' }]);

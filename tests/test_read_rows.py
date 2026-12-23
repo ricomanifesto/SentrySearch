@@ -227,3 +227,144 @@ def test_markdown_renderer_never_cites_an_inconsistent_or_legacy_ledger():
         markdown = generate_markdown(profile)
         assert "#source-" not in markdown
         assert "General practice" not in markdown
+
+
+@pytest.mark.parametrize(
+    "methodology,first_finding",
+    [
+        ("threat_profile", "Technical Details"),
+        ("dfir", "Forensic Artifacts"),
+        ("actor_dossier", "Threat Intelligence"),
+        ("detection_coverage", "Detection and Mitigation"),
+        ("technology_risk", "Mitigation and Response"),
+    ],
+)
+def test_generated_report_starts_with_overview_then_priority_findings(methodology, first_finding):
+    from src.core.markdown_generator import generate_markdown
+    from src.core.source_ledger import assert_markdown_source_ledger_consistent
+
+    profile = build_threat_profile_data()
+    profile["researchPlan"] = {"methodology": methodology, "depth": "brief"}
+    profile["evidenceAdmissibility"] = ASSESSMENT
+    profile["_quality_assessment"] = {"evaluation_schema_version": 2, "verdict": "fail"}
+    markdown = generate_markdown(profile)
+    header, *sections = markdown.split("\n## ")
+    assert "**Operational Evidence Safety**" in header
+    assert "**Quality Gate**: FAIL" in header
+    assert [section.splitlines()[0] for section in sections[:2]] == ["Tool Overview", first_finding]
+    findings, supporting = markdown.split("## Profile Metadata")
+    assert "Confirm indicators in local telemetry" in findings
+    assert "- Remote access [S1](#source-S1)" in findings
+    assert "https://" not in findings
+    for marker in (
+        "**Evidence Contract**",
+        "brief depth",
+        "### Primary Sources",
+        "**Data Freshness**",
+        "## References and Intelligence Sharing",
+        "### Community Resources",
+        "## Quality Assessment Report",
+    ):
+        assert marker in supporting
+    assert supporting.index("**CVE References**") < supporting.index("### Sources\n")
+    assert_markdown_source_ledger_consistent(
+        markdown, profile["webSearchSources"]["primarySources"]
+    )
+
+
+@pytest.mark.parametrize("status", ["completed", "pending", "failed"])
+def test_saved_profile_displays_findings_first_without_rewriting_evidence(monkeypatch, status):
+    import asyncio
+
+    from src.auth.supabase_auth import AuthenticatedUser
+
+    title = "# Threat Intelligence Profile: Sample\n\n**Operational Evidence Safety**: Blocked\n"
+    contract = "**Evidence Contract**: Schema 1\n"
+    score = "**Quality Score**: 4.0/5.0 (Good)\n\n"
+    metadata = "## Profile Metadata\n\n| Field | Value |\n|-------|-------|\n| Name | Sample |\n\n"
+    research = (
+        "## Evidence Coverage and Gaps\n\n- Limited coverage\n\n"
+        "## Web Search Sources & Research Methodology\n\n**Data Freshness**: Recent\n\n"
+    )
+    findings = (
+        "## Tool Overview\n\n**Description**: Summary [S1](#source-S1)\n\n"
+        "## Forensic Artifacts\n\n~~~text\n## Tool Overview\n~~~\n\n"
+        "> ## Profile Metadata\n\n    ## Technical Details\n\n"
+    )
+    references = "## References and Intelligence Sharing\n\n### Sources\n\n- Original link\n\n"
+    operations = "## Operational Guidance\n\n### Validation Criteria\n\n- Check evidence\n\n"
+    quality = "## Quality Assessment Report\n\n### Summary\n\n- Prior evaluation\n\n"
+    appendix = "## Comprehensive Web Search Sources Analysis\n\nRetained evidence."
+    original = (
+        f"{title}{contract}\n{score}---\n\n{metadata}{research}{findings}"
+        f"{references}{operations}{quality}{appendix}"
+    ).replace("\n", "\r\n")
+    row = {
+        "id": "saved",
+        "tool_name": "Sample",
+        "user_id": "owner",
+        "created_at": "2026-08-15T12:00:00+00:00",
+        "markdown_content": original,
+        "evaluation_status": status,
+        "quality_score": 4.0,
+        "quality_assessment": {"overall_score": 4.0},
+    }
+    monkeypatch.setattr(api_main.report_service, "get_report", lambda *args, **kwargs: row)
+    monkeypatch.setattr(api_main.report_service, "get_reports_batch", lambda *args, **kwargs: [row])
+    user = AuthenticatedUser(user_id="owner", email="owner@example.com", metadata={})
+    single = asyncio.run(api_main.get_report("saved", True, user))
+    batch = api_main.ReportBatchRequest(report_ids=["saved"], include_content=True)
+    [bulk] = asyncio.run(api_main.get_reports_batch(batch, user)).reports
+    if status != "completed":
+        quality = score = ""
+    expected = (
+        f"{title}\n{score}---\n\n{findings}{operations}{metadata}"
+        f"{contract}\n{research}{references}{quality}{appendix}"
+    ).replace("\n", "\r\n")
+    assert single.markdown_content == bulk.markdown_content == expected
+    assert row["markdown_content"] == original
+    assert asyncio.run(api_main.get_report("saved", False, user)).markdown_content is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "~~~\n## Tool Overview\n~~~",
+        "> ## Tool Overview",
+        "    ## Tool Overview",
+        "- ## Tool Overview",
+        "## Tool Overview\n\n## Analyst notes",
+        "## Tool Overview\n\n## Tool Overview",
+        "## Tool Overview\n\n# Other profile",
+        "## Tool Overview\n\n```text\nunfinished example",
+        "## References and Intelligence Sharing\n\n## Tool Overview",
+        "## Tool Overview\n\n## Quality Assessment Report\n\n## References and Intelligence Sharing",
+    ],
+)
+def test_ambiguous_saved_sections_are_left_in_place(body):
+    from src.api.report_projection import build_report_detail, get_report_sources
+
+    markdown = "# Threat Intelligence Profile: Example\n\n---\n\n## Profile Metadata\n\n" + body
+    row = {
+        "id": "saved",
+        "tool_name": "Example",
+        "created_at": "2026-08-15T12:00:00+00:00",
+        "markdown_content": markdown,
+    }
+    detail = build_report_detail(
+        row, source_parser=get_report_sources, public_content={}, include_content=True
+    )
+    assert detail.markdown_content == markdown
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_sparse_saved_profile_keeps_last_finding_separate_from_metadata(ending):
+    from src.core.markdown_generator import findings_first_markdown
+
+    header = "# Threat Intelligence Profile: Sample\n\n---\n\n"
+    metadata = "## Profile Metadata\n\nOriginal metadata.\n\n"
+    overview = "## Tool Overview\n\nNo other findings."
+    projected = findings_first_markdown(header + metadata + overview + ending)
+    assert projected.startswith(header + overview + (ending or "\n"))
+    assert projected.endswith(metadata)
+    assert findings_first_markdown(projected) == projected
