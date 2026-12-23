@@ -53,6 +53,8 @@ Saved `threat_data.researchPlan` records the selected method, questions, capture
 
 For incident searches, a distinct name followed by a term such as “compromise” can also match the full entity name in a sentence. The report flags these approximate cues. A matching final HTTPS domain and a relevant statement in admitted text prompt synthesis to consider the original account first. This ranking cannot establish ownership. Coverage gaps identify possible first-party statements left uncited by the retained claims.
 
+For some observations, the generator suggests two passages to compare when the event and scope match across different hosts. It recognizes a few active and passive phrasings and skips obvious copies. Different hosts cannot establish independence. Each citation still needs evidence for the whole claim.
+
 New source findings quote up to two distinct cited passages per source, capped at 600 characters in total. The generator checks material details such as numbers, capitalized names, dates and selected qualifiers against the cited text. These lexical checks can miss changes in meaning and reject valid paraphrases. The original excerpts remain available for review.
 
 The generator can use OpenRouter's hosted web search. Its output must contain the required threat-profile fields defined with Pydantic before it is saved. Each new report records research, report-authoring, and evaluation routes separately: the model requested by the app, the route selected for the request, and the model reported by the provider. Retained reports from before that split keep an explicitly labeled aggregate generation route. The report page shows when a fallback route was used.

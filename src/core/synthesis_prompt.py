@@ -3,13 +3,90 @@
 import json
 import re
 from datetime import datetime
+from typing import NamedTuple
 
+from src.core.profile_tables import SourceRow
+from src.core.reporting_signals import _same_registered_site
 from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
-from src.core.source_ledger import HIGH_RISK_CLAIM_CLASSES, preferred_passage_positions
+from src.core.source_ledger import (
+    HIGH_RISK_CLAIM_CLASSES,
+    _ranked_passage_positions,
+    material_details_supported,
+)
+from src.core.source_urls import parse_http_url
 from src.core.threat_profile_schema import MAX_REPAIR_TARGETS
 
 # Leave room for one correction per missing class even if every initial item fails.
 _INITIAL_CLAIM_GOAL = MAX_REPAIR_TARGETS - len(HIGH_RISK_CLAIM_CLASSES)
+
+
+_COPY = re.compile(r"\b(reposted|republished|mirror|roundup|syndicated|reprint)\b", re.I)
+_VERB = r"(?:observed|recorded|detected)"
+_ACTIVE = re.compile(rf"(?:Analysts|Responders|Investigators) {_VERB} (.+)")
+_PASSIVE = re.compile(rf"(.+?) (?:was|were) {_VERB}\b(.*)")
+
+
+class _Candidate(NamedTuple):
+    sid: str
+    pid: str
+    hosts: frozenset[str]
+    digest: str
+    text: str
+
+
+def _report_hosts(source: SourceRow) -> frozenset[str]:
+    """Require both ends of a capture before comparing it with another source."""
+    endpoints = (source.url, source.snapshot_final_url)
+    if not source.captured_snapshot or any(
+        _COPY.search(str(value)) for value in (source.title, *endpoints, source.snapshot_text)
+    ):
+        return frozenset()
+    hosts = set()
+    for endpoint in endpoints:
+        try:
+            url = parse_http_url(endpoint)
+        except ValueError:
+            return frozenset()
+        host = (url.hostname or "").rstrip(".") if url else ""
+        if not host:
+            return frozenset()
+        hosts.add(host)
+    return frozenset(hosts)
+
+
+def _comparison(options: list[_Candidate]) -> str:
+    """Compare complete observations. Never transfer a named observer to another report."""
+    groups: dict[tuple[str, str], list[tuple[_Candidate, bool]]] = {}
+    for current in options:
+        text = " ".join(current.text.split()).rstrip(".!")
+        passive = _PASSIVE.fullmatch(text)
+        if passive:
+            key = passive[1], passive[2]
+        elif active := _ACTIVE.fullmatch(text):
+            event = active[1]
+            key = event[0].upper() + event[1:], ""
+        else:
+            continue
+        group = groups.setdefault(key, [])
+        for previous, was_passive in group:
+            if (
+                not (passive or was_passive)
+                or previous.sid == current.sid
+                or any(
+                    _same_registered_site(left, right)
+                    for left in previous.hosts
+                    for right in current.hosts
+                )
+                or previous.digest == current.digest
+                or " ".join(previous.text.split()).rstrip(".!") == text
+            ):
+                continue
+            # Lead with the statement both sources can support without attribution.
+            first, second = (previous, current) if was_passive else (current, previous)
+            if material_details_supported(first.text, [second.text]):
+                return f"{first.sid}/{first.pid}, {second.sid}/{second.pid} (compare together)"
+        group.append((current, bool(passive)))
+    return ""
 
 
 def _selection_hints(source_catalog: str) -> str:
@@ -19,6 +96,7 @@ def _selection_hints(source_catalog: str) -> str:
     except ValueError:
         return ""
     candidates: dict[str, dict[str, str]] = {}
+    comparisons: dict[str, list[_Candidate]] = {}
     for record in records if isinstance(records, list) else []:
         if not isinstance(record, dict) or record.get("evidencePurpose") != "operational":
             continue
@@ -35,12 +113,21 @@ def _selection_hints(source_catalog: str) -> str:
             for pid, text in choices.items()
             if re.fullmatch(r"[a-f0-9]{16}", pid) and isinstance(text, str)
         ]
-        for field, position in preferred_passage_positions([choices[pid] for pid in ids]).items():
-            candidates.setdefault(field, {})[sid] = ids[position]
-    return "\n".join(
-        f"{field}: " + ", ".join(f"{sid}/{pid}" for sid, pid in list(options.items())[:2])
-        for field, options in candidates.items()
-    )
+        source = SourceRow.from_record(record)
+        hosts = _report_hosts(source)
+        for field, positions in _ranked_passage_positions([choices[pid] for pid in ids]).items():
+            candidates.setdefault(field, {})[sid] = ids[positions[0]]
+            if hosts and field not in {"architecture", "capabilities"}:
+                comparisons.setdefault(field, []).extend(
+                    _Candidate(sid, ids[i], hosts, source.snapshot_sha256, choices[ids[i]])
+                    for i in positions
+                )
+    hints = []
+    for field, options in candidates.items():
+        pair = _comparison(comparisons.get(field, []))
+        fallback = ", ".join(f"{sid}/{pid}" for sid, pid in list(options.items())[:2])
+        hints.append(f"{field}: {pair or fallback}")
+    return "\n".join(hints)
 
 
 def synthesis_prompt(
@@ -270,6 +357,7 @@ Use behavioralIndicators for observed patterns, detectionMethods for how to chec
 Choose distinct, independently supported details. Prefer concrete telemetry, detection criteria and response steps to generic advice. Keep one claim per item. Do not combine partial facts into a stronger claim or repeat the same finding to fill fields. Preserve supported technical relationships and capabilities as plain text and avoid filler.
 
 Possible field matches (sourceId/passageId) are search hints only. Verify the target and meaning in the catalog and consider other passages too.
+For hints marked (compare together), check whether both passages describe the same event. Start with the first passage and preserve its scope. Different hosts do not prove independence. Only if both accounts independently support the entire claim, include both IDs and their respective passages on that one item. If only one source supports the claim, cite that source alone. Unmarked suggestions are alternatives.
 {_selection_hints(source_catalog)}
 
 For each selected direct_evidence item, append this embedded evidence shape to
