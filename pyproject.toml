@@ -24,11 +24,16 @@ dev = [
     "black>=25.1.0",
     "coverage>=7.18",
     "mypy>=2.4",
-    "pillow>=8.0.0",
     "pytest>=8.0.0",
     "ruff>=0.12.0",
     "ty>=0.0.1a0",
+    "types-pillow>=10.2.0.20240822",
     "vulture>=2.16",
+]
+
+social-preview = [
+    # Temporary upstream fix until the 13.1.0 release.
+    "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz",
 ]
 
 [tool.uv]

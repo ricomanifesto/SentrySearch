@@ -182,6 +182,16 @@ for validation only.
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
 
+### Regenerate the social preview
+
+Only the optional `social-preview` group builds Pillow from source. Install a C
+compiler, Python headers, JPEG, zlib and FreeType development libraries, and a
+font such as DejaVu Sans. To replace `frontend/public/social-preview.png`, run
+
+```bash
+uv run --locked --group social-preview python dev/generate_social_preview.py
+```
+
 ## Agentic Evaluations
 
 Offline, container-specified agentic evaluation tasks live under `evals/tasks/`
