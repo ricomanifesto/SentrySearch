@@ -6,14 +6,23 @@ import { reportSurfaceSuccess } from './surface-reporter.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sandboxPagePath = resolve(here, '../src/app/sandbox/page.tsx');
+const sandboxLayoutPath = resolve(here, '../src/app/sandbox/layout.tsx');
 const sandboxStorePath = resolve(here, '../src/lib/local-sandbox-store.ts');
 const navigationPath = resolve(here, '../src/components/layout/navigation.tsx');
+const sitemapPath = resolve(here, '../src/app/sitemap.ts');
+const robotsPath = resolve(here, '../src/app/robots.ts');
+const publicContextPath = resolve(here, '../src/lib/public-context.ts');
 
-const [sandboxPage, sandboxStore, navigation] = await Promise.all([
-  readFile(sandboxPagePath, 'utf8'),
-  readFile(sandboxStorePath, 'utf8'),
-  readFile(navigationPath, 'utf8'),
-]);
+const [sandboxPage, sandboxLayout, sandboxStore, navigation, sitemap, robots, publicContext] =
+  await Promise.all([
+    readFile(sandboxPagePath, 'utf8'),
+    readFile(sandboxLayoutPath, 'utf8'),
+    readFile(sandboxStorePath, 'utf8'),
+    readFile(navigationPath, 'utf8'),
+    readFile(sitemapPath, 'utf8'),
+    readFile(robotsPath, 'utf8'),
+    readFile(publicContextPath, 'utf8'),
+  ]);
 
 const expectations = [
   {
@@ -115,6 +124,31 @@ const expectations = [
     name: 'does not render raw error.message strings in the sandbox UI',
     source: sandboxPage,
     absentPattern: /error\?\.message|error\.message/,
+  },
+  {
+    name: 'exports server layout metadata with distinct title and self-canonical /sandbox URL',
+    source: sandboxLayout,
+    pattern: /https:\/\/sentrysearch\.ricomanifesto\.com\/sandbox[\s\S]*Threat Review & Handoff Sandbox \| SentrySearch[\s\S]*export const metadata:\s*Metadata[\s\S]*alternates:\s*\{[\s\S]*canonical:/,
+  },
+  {
+    name: 'emits /sandbox JSON-LD structured data naming author, publisher, and repository',
+    source: sandboxLayout,
+    pattern: /['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*Michael Rico[\s\S]*Rico Manifesto[\s\S]*https:\/\/github\.com\/ricomanifesto\/SentrySearch[\s\S]*type="application\/ld\+json"/,
+  },
+  {
+    name: 'lists /sandbox in sitemap.ts',
+    source: sitemap,
+    pattern: /url:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sandbox['"]/,
+  },
+  {
+    name: 'allows /sandbox in robots.ts',
+    source: robots,
+    pattern: /allow:\s*\[['"]\/['"],\s*['"]\/sample['"],\s*['"]\/sandbox['"]\]/,
+  },
+  {
+    name: 'documents /sandbox in buildLlmsTxt() public surfaces and workspace isolation',
+    source: publicContext,
+    pattern: /Interactive Review & Handoff Sandbox\]\(\$\{SITE_ORIGIN\}\/sandbox\)[\s\S]*Only `\/`, `\/sample`, `\/sample\.md`, `\/sandbox`, `\/llms\.txt`, `\/robots\.txt`, and `\/sitemap\.xml` are exposed without authentication\./,
   },
 ];
 

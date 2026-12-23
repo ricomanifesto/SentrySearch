@@ -8,6 +8,7 @@ import { reportSurfaceSuccess } from './surface-reporter.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const layoutPath = resolve(here, '../src/app/layout.tsx');
 const samplePagePath = resolve(here, '../src/app/sample/page.tsx');
+const sandboxLayoutPath = resolve(here, '../src/app/sandbox/layout.tsx');
 const robotsPath = resolve(here, '../src/app/robots.ts');
 const sitemapPath = resolve(here, '../src/app/sitemap.ts');
 const socialPreviewPath = resolve(here, '../public/social-preview.png');
@@ -20,6 +21,7 @@ const lockupDarkPath = resolve(here, '../../docs/assets/logo-lockup-dark.png');
 const [
   layout,
   samplePage,
+  sandboxLayout,
   robots,
   sitemap,
   socialPreviewBuffer,
@@ -32,6 +34,7 @@ const [
 ] = await Promise.all([
   readFile(layoutPath, 'utf8'),
   readFile(samplePagePath, 'utf8'),
+  readFile(sandboxLayoutPath, 'utf8'),
   readFile(robotsPath, 'utf8'),
   readFile(sitemapPath, 'utf8'),
   readFile(socialPreviewPath),
@@ -269,7 +272,7 @@ const expectations = [
   },
   {
     name: 'removes the incorrect unhyphenated hostname',
-    source: `${layout}\n${samplePage}\n${robots}\n${sitemap}`,
+    source: `${layout}\n${samplePage}\n${sandboxLayout}\n${robots}\n${sitemap}`,
     absentPattern: /https:\/\/sentrysearch\.vercel\.app/,
   },
   {
@@ -293,6 +296,31 @@ const expectations = [
     pattern: /twitter:\s*\{[\s\S]*card:\s*['"]summary_large_image['"][\s\S]*title:\s*SAMPLE_METADATA_TITLE[\s\S]*description:\s*SAMPLE_METADATA_DESCRIPTION[\s\S]*images:\s*\[\s*['"]\/social-preview\.png['"]\s*\][\s\S]*\}/,
   },
   {
+    name: 'publishes route-local /sandbox title and description distinct from the homepage',
+    source: sandboxLayout,
+    pattern: /const SANDBOX_CANONICAL_URL =\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sandbox['"];[\s\S]*const SANDBOX_METADATA_TITLE =\s*['"]Threat Review & Handoff Sandbox \| SentrySearch['"];[\s\S]*const SANDBOX_METADATA_DESCRIPTION =\s*['"][^'"]*IndexedDB[^'"]*comparison[^'"]*analyst dispositions[^'"]*fail-closed[^'"]*['"];[\s\S]*export const metadata:\s*Metadata\s*=\s*\{[\s\S]*title:\s*SANDBOX_METADATA_TITLE,[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION,/,
+  },
+  {
+    name: 'sets an absolute self-canonical URL on /sandbox',
+    source: sandboxLayout,
+    pattern: /alternates:\s*\{[\s\S]*canonical:\s*SANDBOX_CANONICAL_URL[\s\S]*\}/,
+  },
+  {
+    name: 'sets matching Open Graph metadata on /sandbox while preserving social preview assets',
+    source: sandboxLayout,
+    pattern: /openGraph:\s*\{[\s\S]*type:\s*['"]website['"][\s\S]*locale:\s*['"]en_US['"][\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*title:\s*SANDBOX_METADATA_TITLE[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*siteName:\s*['"]SentrySearch['"][\s\S]*images:\s*\[[\s\S]*url:\s*['"]\/social-preview\.png['"][\s\S]*width:\s*1280[\s\S]*height:\s*640[\s\S]*alt:\s*['"]SentrySearch['"][\s\S]*\][\s\S]*\}/,
+  },
+  {
+    name: 'aligns Twitter card title and description on /sandbox while preserving card asset',
+    source: sandboxLayout,
+    pattern: /twitter:\s*\{[\s\S]*card:\s*['"]summary_large_image['"][\s\S]*title:\s*SANDBOX_METADATA_TITLE[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*images:\s*\[\s*['"]\/social-preview\.png['"]\s*\][\s\S]*\}/,
+  },
+  {
+    name: 'publishes SoftwareApplication structured data with authorship and repository on /sandbox',
+    source: sandboxLayout,
+    pattern: /['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*author:\s*\{[\s\S]*name:\s*['"]Michael Rico['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"][\s\S]*\}[\s\S]*publisher:\s*\{[\s\S]*name:\s*['"]Rico Manifesto['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"][\s\S]*\}[\s\S]*codeRepository:\s*['"]https:\/\/github\.com\/ricomanifesto\/SentrySearch['"][\s\S]*type="application\/ld\+json"/,
+  },
+  {
     name: 'publishes WebApplication structured data',
     source: layout,
     pattern: /['"]@type['"]:\s*['"]WebApplication['"]/,
@@ -313,9 +341,9 @@ const expectations = [
     pattern: /sitemap:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sitemap\.xml['"]/,
   },
   {
-    name: 'allows the public sample route',
+    name: 'allows the public sample and sandbox routes',
     source: robots,
-    pattern: /allow:\s*\[['"]\/['"],\s*['"]\/sample['"]\]/,
+    pattern: /allow:\s*\[['"]\/['"],\s*['"]\/sample['"],\s*['"]\/sandbox['"]\]/,
   },
   {
     name: 'keeps authenticated application routes out of crawler access',
@@ -331,6 +359,11 @@ const expectations = [
     name: 'includes the public sample in the sitemap',
     source: sitemap,
     pattern: /url:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sample['"]/,
+  },
+  {
+    name: 'includes the public sandbox in the sitemap',
+    source: sitemap,
+    pattern: /url:\s*['"]https:\/\/sentrysearch\.ricomanifesto\.com\/sandbox['"]/,
   },
   {
     name: 'ships a valid 1280x640 8-bit non-interlaced RGB/RGBA social preview PNG within size bounds',

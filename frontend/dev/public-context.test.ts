@@ -25,6 +25,7 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
     'https://sentrysearch.ricomanifesto.com/',
     'https://sentrysearch.ricomanifesto.com/sample',
     'https://sentrysearch.ricomanifesto.com/sample.md',
+    'https://sentrysearch.ricomanifesto.com/sandbox',
     'https://sentrysearch.ricomanifesto.com/sitemap.xml',
     'https://ricomanifesto.com/',
     'https://newsletter.ricomanifesto.com/',
@@ -72,6 +73,18 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
   assert.match(text, /evidence admissibility/i);
   assert.match(text, /claim[- ]attribution/i);
   assert.match(text, /binary criterion/i);
+  assert.ok(
+    text.includes(
+      '- [Interactive Review & Handoff Sandbox](https://sentrysearch.ricomanifesto.com/sandbox): Browser-local threat profile review queue, multi-report tabular evidence comparison, vintage-bound analyst dispositions, and fail-closed export checks (IndexedDB, no account or network requests required).',
+    ),
+    'Expected llms.txt to document the public /sandbox route under Public Surfaces',
+  );
+  assert.ok(
+    text.includes(
+      '- Only `/`, `/sample`, `/sample.md`, `/sandbox`, `/llms.txt`, `/robots.txt`, and `/sitemap.xml` are exposed without authentication.',
+    ),
+    'Expected llms.txt Workspace Isolation to include /sandbox',
+  );
   assert.ok(!text.includes('sentrysearch.vercel.app'));
   assert.ok(!text.includes('\u2014'));
 });

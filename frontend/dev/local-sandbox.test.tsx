@@ -25,6 +25,9 @@ import { getRecordedConflictCount } from '../src/lib/review-attention';
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import { Navigation, isPublicEntryRoute } from '../src/components/layout/navigation';
 import LocalSandboxPage from '../src/app/sandbox/page';
+import SandboxLayout, { metadata as sandboxMetadata } from '../src/app/sandbox/layout';
+import robots from '../src/app/robots';
+import sitemap from '../src/app/sitemap';
 
 const noopAuthAction = async () => ({ error: null });
 
@@ -640,4 +643,71 @@ test('LocalSandboxPage server-renders public sandbox landmarks, shared report co
   assert.match(html, /data-contract="Report\.SourceEvidence\.v1"/);
   assert.match(html, /data-contract="Sandbox\.LocalExport\.v1"/);
   assert.doesNotMatch(html, /Checking account access|Redirecting to sign in/);
+});
+
+test('SandboxLayout exports self-canonical metadata, valid JSON-LD, and aligns with sitemap and robots', () => {
+  const canonicalUrl = 'https://sentrysearch.ricomanifesto.com/sandbox';
+  const expectedTitle = 'Threat Review & Handoff Sandbox | SentrySearch';
+
+  assert.equal(sandboxMetadata.title, expectedTitle);
+  assert.equal(typeof sandboxMetadata.description, 'string');
+  assert.match(sandboxMetadata.description ?? '', /IndexedDB/i);
+  assert.match(sandboxMetadata.description ?? '', /comparison/i);
+  assert.match(sandboxMetadata.description ?? '', /analyst dispositions/i);
+  assert.match(sandboxMetadata.description ?? '', /fail-closed/i);
+  assert.equal(sandboxMetadata.alternates?.canonical, canonicalUrl);
+
+  const og = sandboxMetadata.openGraph as Record<string, unknown> | undefined;
+  assert.equal(og?.type, 'website');
+  assert.equal(og?.locale, 'en_US');
+  assert.equal(og?.url, canonicalUrl);
+  assert.equal(og?.title, expectedTitle);
+  assert.equal(og?.description, sandboxMetadata.description);
+  assert.equal(og?.siteName, 'SentrySearch');
+
+  const twitter = sandboxMetadata.twitter as Record<string, unknown> | undefined;
+  assert.equal(twitter?.card, 'summary_large_image');
+  assert.equal(twitter?.title, expectedTitle);
+  assert.equal(twitter?.description, sandboxMetadata.description);
+
+  const layoutHtml = renderToStaticMarkup(
+    <SandboxLayout>
+      <div data-testid="sandbox-child">Sandbox content</div>
+    </SandboxLayout>,
+  );
+  assert.match(layoutHtml, /data-testid="sandbox-child"/);
+
+  const ldJsonMatches = [
+    ...layoutHtml.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),
+  ];
+  assert.equal(ldJsonMatches.length, 1, 'Expected exactly one JSON-LD script in SandboxLayout');
+  const parsedLd = JSON.parse(ldJsonMatches[0][1]) as Record<string, unknown>;
+  assert.equal(parsedLd['@context'], 'https://schema.org');
+  assert.equal(parsedLd['@type'], 'SoftwareApplication');
+  assert.equal(parsedLd.url, canonicalUrl);
+  assert.equal(parsedLd.codeRepository, 'https://github.com/ricomanifesto/SentrySearch');
+  assert.deepEqual(parsedLd.author, {
+    '@type': 'Person',
+    name: 'Michael Rico',
+    url: 'https://ricomanifesto.com/',
+  });
+  assert.deepEqual(parsedLd.publisher, {
+    '@type': 'Organization',
+    name: 'Rico Manifesto',
+    url: 'https://ricomanifesto.com/',
+  });
+
+  const sitemapEntries = sitemap();
+  assert.deepEqual(
+    sitemapEntries.find((entry) => entry.url === canonicalUrl),
+    {
+      url: canonicalUrl,
+      changeFrequency: 'monthly',
+      priority: 0.8,
+    },
+  );
+
+  const robotsConfig = robots();
+  const rules = Array.isArray(robotsConfig.rules) ? robotsConfig.rules[0] : robotsConfig.rules;
+  assert.deepEqual(rules.allow, ['/', '/sample', '/sandbox']);
 });
