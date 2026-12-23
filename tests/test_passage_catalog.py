@@ -673,6 +673,7 @@ def test_qualified_heading_survives_descendants_and_intervening_lists(
         "Sample output",
         "Simulated results",
         "Hypothetical scenario",
+        "In a drill",
         "Sample output:",
         "Simulated results.",
         "Hypothetical scenario:",
@@ -777,6 +778,36 @@ def test_introductory_and_nested_qualifications_survive_a_subheading(
     assert "Remote access." in choices
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "In a drill",
+        "Training",
+        "Fictional account",
+        "Tabletop exercises",
+        "Rehearsal",
+        "Simulations",
+        "Demonstration",
+    ],
+)
+def test_illustrative_html_sections_cannot_supply_detached_observations(heading):
+    opening = "Unusual login activity was recorded on two devices."
+    nested = "Unusual activity was detected."
+    finding = "Analysts reported unexpected logins."
+    text = visible_source_text(
+        f"<h2>{heading}</h2><p>{opening}</p>"
+        f"<h3>Events</h3><p>{nested}</p>"
+        f"<h2>Findings</h2><p>{finding}</p>"
+    )
+    choices = ledger.passage_catalog([_source(text)])["S1"].values()
+    assert [choice for choice in choices if ledger.is_reported_behavior(choice)] == [finding]
+    [context] = [choice for choice in choices if opening in choice]
+    assert context.startswith(heading) and nested in context
+    for excerpt in (opening, nested):
+        assert ledger.source_passage(text, excerpt) is None
+        assert not ledger.material_details_supported(excerpt, [context])
+
+
 def test_ordinary_prose_before_a_subheading_remains_independent(monkeypatch):
     html = (
         "<html><body><h2>Software findings</h2>"
@@ -813,7 +844,13 @@ def test_cited_instruction_keeps_recommendation_context(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "title", ["Threat detection and mitigation report", "Review of findings", "Query results"]
+    "title",
+    [
+        "Threat detection and mitigation report",
+        "Review of findings",
+        "Query results",
+        "Drill-down findings",
+    ],
 )
 def test_unqualified_heading_allows_independent_nested_sections(monkeypatch, title):
     html = (
@@ -1283,7 +1320,133 @@ def test_literal_selection_does_not_override_a_second_source_or_typed_checks(
     )
 
 
-def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence():
+@pytest.mark.parametrize(
+    "action", ["Isolate hosts.", "Enable MFA.", "Review logs.", "Restore backups."]
+)
+def test_catalog_preserves_a_short_action_at_capacity_without_adding_a_prompt_hint(action):
+    content = [f"Appendix entry {n}." for n in range(65)]
+    content[1] = "Unexpected service creation."
+    content[3] = "No Unexpected service creation."
+    content[5] = "Suspicious login activity was detected on two machines."
+    content[7] = "Unexpected network activity was detected in the lobby."
+    content[26] = action
+    choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert len(choices) == 24
+    assert {content[7], action} <= set(choices.values())
+    [field] = ledger.passage_field_cues(action)
+    assert field not in ledger.preferred_passage_positions(list(choices.values()))
+
+
+@pytest.mark.parametrize("extra", ["short_action", "ambiguous_behavior"])
+@pytest.mark.parametrize(
+    "detection", ["fixed.org.", "sample.exe.", "Unusual activity was recorded on two devices."]
+)
+def test_catalog_preserves_sampled_detection_at_capacity(extra, detection):
+    content = [f"Appendix entry {n}." for n in range(65)]
+    if extra == "short_action":
+        content[1] = "Isolate hosts."
+    else:
+        content[1] = "Unexpected service creation."
+        content[3] = "No Unexpected service creation."
+        content[5] = "Unusual login activity may indicate trouble."
+    content[26] = detection
+    choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert len(choices) == 24
+    assert {content[0], detection, content[-1]} <= set(choices.values())
+
+
+def test_last_sample_attempt_is_not_preempted_by_a_fallback():
+    content = ["Repeated text."] * 257
+    content[1] = "Unexpected service creation."
+    content[3] = "No Unexpected service creation."
+    content[5] = "Unusual login activity was reported."
+    content[250] = "fixed.org."  # The 129th position with one preferred field.
+    choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert list(choices.values()) == [content[250]]
+
+
+def test_sampled_label_does_not_hide_a_reported_behavior_at_capacity():
+    content = [f"Appendix entry {n}." for n in range(65)]
+    content[5] = "Unusual activity was reported."
+    content[26] = "Unusual login activity."
+    choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert len(choices) == 24
+    assert {content[5], content[26]} <= set(choices.values())
+
+
+@pytest.mark.parametrize("defect", ["over_budget", "only_tokens"])
+def test_unusable_fallback_leaves_the_sample_intact(defect):
+    content = [f"Appendix entry {n}." for n in range(65)]
+    if defect == "only_tokens":
+        content = [f"record{n}." for n in range(65)]
+    content[1] = "Unexpected service creation."
+    content[3] = "No Unexpected service creation."
+    before = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert len(before) == 24
+    if defect == "over_budget":
+        content[5] = "Unexpected activity was reported in " + "\U00010400" * 350 + "."
+    else:
+        content[5] = "Unexpected network activity was reported."
+    after = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert list(after.values()) == list(before.values())
+
+
+def test_qualified_alternatives_leave_room_for_other_fields_and_sampling():
+    heading = "Monitor the following."
+    method = "Monitor the activity for zone 1."
+    content = ["Opening notes.", "Contents.", heading, "Unusual login activity."]
+    content.extend(["Check the logs."] * 2)
+    for i in range(138):
+        content.extend([heading, f"Unusual logins were observed in {i}."])
+    content.extend([method, method.replace("zone 1", "zone 2"), "Closing notes."])
+    content.insert(len(content) // 2, "Appendix notes.")
+    choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
+    assert {method, "Appendix notes."} <= set(choices.values())
+    assert "behavioralIndicators" not in ledger.preferred_passage_positions(list(choices.values()))
+
+
+@pytest.mark.parametrize(
+    "passage, reported",
+    [
+        ("Unusual login activity.", False),
+        ("Unusual login activity may indicate trouble.", False),
+        ("Analysts observed unusual login activity that may indicate trouble.", False),
+        ("Analysts observed unusual login activity may indicate trouble.", False),
+        ("Simulated examples\u2028Unusual login activity was recorded.", False),
+        ("An investigator might have triggered unusual activity.", False),
+        ("An investigator could have caused unusual activity.", False),
+        ("An investigator may have produced unusual activity.", False),
+        ("Unusual activity was recorded only in simulations.", False),
+        ("A series of simulations triggered unusual activity.", False),
+        ("A fictional user triggered unusual activity.", False),
+        ("Unusual activity was recorded only in a drill.", False),
+        ("Unusual activity was observed in training.", False),
+        ("A rehearsal password reset caused unusual login activity.", False),
+        ("A hypothetical investigator produced unusual activity.", False),
+        ("Unusual activity was recorded on 2 practice devices.", False),
+        ("Unusual activity was recorded on 2 devices during a drill.", False),
+        ("Unusual activity was recorded on 2 devices with possible clock skew in training.", False),
+        ("Unusual activity was recorded on three hosts with staged collection delays.", False),
+        ("An investigator triggered unusual activity.", True),
+        ("A password reset triggered unusual login activity.", True),
+        ("Audit logs recorded unusual login activity.", True),
+        ("Unexpected account changes were observed.", True),
+        ("Unexpected account changes were observed in zone 1.", True),
+        ("Suspicious login activity was detected on two machines.", True),
+        ("Unusual activity was reported across 12 hosts.", True),
+        ("Unusual activity was recorded on three hosts with collection delays.", True),
+        ("Unusual activity was reported with suspected timestamp drift.", True),
+        ("Unusual activity was detected on device 23 with known packet loss.", True),
+        ("Unusual login activity was recorded on 2 devices with possible clock skew.", True),
+        ("Analysts observed unusual login activity.", True),
+    ],
+)
+def test_reported_behavior_distinguishes_observations_from_labels_and_hypotheses(passage, reported):
+    assert ledger.is_reported_behavior(passage) is reported
+
+
+@pytest.mark.parametrize("defect", [None, "repeated", "conflicting", "heading", "over_budget"])
+def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence(defect):
     from src.core.evidence_grounding import enforce_grounded_report_content
     from src.core.synthesis_prompt import synthesis_prompt
     from src.core.threat_profile_generator import _materialize_and_validate_evidence
@@ -1304,11 +1467,34 @@ def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence():
     # The old endpoint and midpoint sampling strategy skipped these odd positions.
     for position, value in zip(range(91, 105, 2), details.values(), strict=True):
         content[position] = value
+    observed = last
+    if defect:
+        # Put both usable observations outside the bisection sample. The
+        # first-ranked hint cannot be offered as a unique, complete choice.
+        last = content[-1] = "Closing notes."
+        observed = "Unexpected account changes were observed in zone 1."
+        content[105] = observed
+        content[107] = observed.replace("zone 1", "zone 2")
+        unusable = "Unexpected service creation."
+        if defect == "over_budget":
+            # JSON escaping exceeds the budget even though this fits the excerpt limit.
+            unusable = "Unexpected service creation was reported in " + "\U00010400" * 350 + "."
+        elif defect == "repeated":
+            content[87] = unusable
+        elif defect == "heading":
+            content[84] = "Monitor the following."
+        else:
+            content[87] = "No " + unusable
+        content[85] = unusable
+        assert ledger.preferred_passage_positions(content)["behavioralIndicators"] == 85
     source = _source(" ".join(content))
     source.update(
         url="https://research.vendor-security.com/report", title="Malware detection report"
     )
     choices = ledger.passage_catalog([source])["S1"]
+    if defect:
+        assert unusable not in choices.values()
+        assert observed in choices.values()
     assert {first, last, *details.values()} <= set(choices.values())
     assert len(set(choices.values())) == len(choices) <= 24
     assert len(json.dumps([{"passages": choices}], indent=2)) <= 4096
@@ -1316,6 +1502,7 @@ def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence():
         "Rivermill", research_text="", source_catalog=_catalog([source]), withheld_source_count=0
     )
     ids = {text: pid for pid, text in choices.items()}
+    assert f"behavioralIndicators: S1/{ids[observed]}" in prompt
     for field, text in details.items():
         assert f"{field}: S1/{ids[text]}" in prompt
     assert "independently supported" in prompt
@@ -1328,7 +1515,7 @@ def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence():
     profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
     profile["coreMetadata"]["name"] = "Rivermill"
     profile["technicalDetails"].update(technical)
-    direct = {"riskFactors": first, "behavioralIndicators": last}
+    direct = {"riskFactors": first, "behavioralIndicators": observed}
     direct.update({field: text for field, text in details.items() if field not in technical})
     for _, field, path in CLAIM_FIELDS:
         [values] = resolve_lists(profile, path)

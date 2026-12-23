@@ -80,6 +80,7 @@ _MARKDOWN_LINK = re.compile(r"\]\((https?://[^)\s]+)\)")
 _SUPPORT_TOKEN = re.compile(r"[a-z0-9][a-z0-9._/-]{2,}")
 _MAX_PASSAGE_CHOICES = 24
 _MAX_PASSAGE_JSON_CHARS = 4096
+_MAX_FIELD_CANDIDATES = 4
 _SUPPORT_STOPWORDS = frozenset(
     {
         "and",
@@ -411,6 +412,13 @@ _NON_OBSERVATIONAL = re.compile(
     r"disput(?:ed|es?)|contested|contradict(?:ed|ory)|refuted)\b|\?",
     re.IGNORECASE,
 )
+# A training section can contain realistic observations. Keep its scope
+# without treating a mention of training in ordinary prose as a section.
+_ILLUSTRATIVE_HEADING = re.compile(
+    r"\b(?:drills?(?![- ]down\b)|training|fictional|exercises?|rehearsals?|simulations?|"
+    r"demonstrations?)\b",
+    re.IGNORECASE,
+)
 _ADVISORY = re.compile(
     r"\b(?:should|recommend(?:s|ed|ations?)?|suggest(?:s|ed|ions?)?|advis(?:e|es|ed)|"
     r"best practices?|guidance|instructions?|advice)\b",
@@ -431,6 +439,7 @@ def has_heading_qualifier(title: str) -> bool:
     return bool(
         _scope_tokens(title.casefold()) & (_NEGATION | _UNCERTAINTY | _SCOPE)
         or _NON_OBSERVATIONAL.search(title)
+        or _ILLUSTRATIVE_HEADING.search(title)
         or _ADVISORY.search(title)
         or _INSTRUCTION.match(title)
     )
@@ -447,6 +456,7 @@ def _drops_heading_context(claim: str, passage: str) -> bool:
     # Advice may support an instruction, but it cannot establish a past result.
     return bool(
         _NON_OBSERVATIONAL.search(title)
+        or _ILLUSTRATIVE_HEADING.search(title)
         or (
             (
                 _ADVISORY.search(title)
@@ -675,14 +685,40 @@ _ACTION_CUES = {
         r"(?:backups?|systems?|hosts?|devices?|data|services?)"
     ),
 }
-_OBSERVATION_LEAD = re.compile(
-    r"^(?:(?:analysts|investigators|responders|we|(?:audit |event )?logs?) "
-    r"(?:observed|recorded|detected|reported|identified|found|showed)|"
-    r"(?:a|an|the) (?:[\w-]+ ){1,4}(?:triggered|caused|produced)) "
+_REPORTING_LEAD = (
+    r"(?:analysts|investigators|responders|we|(?:audit |event )?logs?) "
+    r"(?:observed|recorded|detected|reported|identified|found|showed)"
 )
+_OBSERVATION_LEAD = re.compile(
+    rf"^(?:{_REPORTING_LEAD}|" r"(?:a|an|the) (?:[\w-]+ ){1,4}(?:triggered|caused|produced)) "
+)
+_BEHAVIOR_LABEL = rf"{_ANOMALY} {_SIGNAL}"
+_PASSIVE_REPORT = r"(?:was|were) (?:detected|observed|recorded|reported)"
 _BEHAVIOR = re.compile(
-    rf"{_ANOMALY} {_SIGNAL}(?: (?:was|were) (?:detected|observed|recorded|reported)"
+    rf"{_BEHAVIOR_LABEL}(?: {_PASSIVE_REPORT}"
     r"(?: [\w -]+)?| (?:may |might |could )?indicate [\w -]+)?"
+)
+# Only these complete statements earn priority over other field suggestions.
+# Free-form subjects and trailing clauses may describe an exercise or a condition.
+_CAUSAL_LEAD = (
+    r"(?:a|an|the) (?:investigator|analyst|responder|administrator|user|password reset|"
+    r"account change|service restart) (?:triggered|caused|produced)"
+)
+_REPORT_SCOPE = (
+    r"(?:on|across|from|in) "
+    r"(?:[1-9]\d{0,8}|one|two|three|four|five|six|seven|eight|nine|ten) "
+    r"(?:devices?|hosts?|machines?|accounts?|servers?|systems?|sessions?)|"
+    r"(?:in zone|on host|on device|on server) \d{1,9}|in (?:audit|event|system) logs"
+)
+_TELEMETRY_QUALIFIER = (
+    r"(?:possible |suspected |known |confirmed )?"
+    r"(?:(?:clock|timestamp) (?:skew|drift)|(?:collection|reporting|ingestion) delays?|"
+    r"packet loss|data gaps?)"
+)
+_REPORTED_BEHAVIOR = re.compile(
+    rf"(?:(?:{_REPORTING_LEAD}|{_CAUSAL_LEAD}) {_BEHAVIOR_LABEL}|"
+    rf"{_BEHAVIOR_LABEL} {_PASSIVE_REPORT}(?: (?:only )?(?:{_REPORT_SCOPE}))?"
+    rf"(?: with {_TELEMETRY_QUALIFIER})?)"
 )
 _ARTIFACT_CUES = {
     "logArtifacts": re.compile(r"\b(?:logs?|telemetry|audit events?|event id)\b"),
@@ -725,18 +761,62 @@ def passage_field_cues(passage: str) -> tuple[str, ...]:
     return tuple(field for field, cue in _TECHNICAL_CUES.items() if cue.match(text))
 
 
-def preferred_passage_positions(passages: list[str]) -> dict[str, int]:
-    """Pick one short candidate per field, favoring distinct prose over numbered boilerplate."""
+def is_reported_behavior(passage: str) -> bool:
+    """Distinguish an explicit observation from a label or possible implication."""
+    if "behavioralIndicators" not in passage_field_cues(passage):
+        return False
+    text = _detail_text(passage).casefold().rstrip(".!")
+    return _REPORTED_BEHAVIOR.fullmatch(text) is not None
+
+
+def _ranked_passage_positions(passages: list[str]) -> dict[str, list[int]]:
+    """Favor distinct prose over numbered boilerplate, then shorter passages."""
     templates = [re.sub(r"\d+", "#", text.casefold()) for text in passages]
     counts = Counter(templates)
-    preferred: dict[str, int] = {}
+    ranked: dict[str, list[int]] = {}
+    seen: set[str] = set()
+
     for i in sorted(range(len(passages)), key=lambda i: (counts[templates[i]], len(passages[i]))):
         text = passages[i]
-        if len(text) > MAX_PERSISTED_SUPPORT_EXCERPT or len(text.split()) < 3:
+        if text in seen or len(text) > MAX_PERSISTED_SUPPORT_EXCERPT or len(text.split()) < 3:
             continue
+        seen.add(text)
         for field in passage_field_cues(text):
-            preferred.setdefault(field, i)
-    return preferred
+            indices = ranked.setdefault(field, [])
+            if len(indices) < _MAX_FIELD_CANDIDATES:
+                indices.append(i)
+    return ranked
+
+
+def preferred_passage_positions(passages: list[str]) -> dict[str, int]:
+    """Pick one short candidate per field from the supplied choices."""
+    return {field: indices[0] for field, indices in _ranked_passage_positions(passages).items()}
+
+
+def _catalog_proposal(
+    passages: dict[str, str], key: str, passage: str, replaceable: set[str]
+) -> dict[str, str] | None:
+    """Try at most one substitution, leaving the sample intact on failure."""
+    proposed = {**passages, key: passage}
+
+    def fits() -> bool:
+        return (
+            len(proposed) <= _MAX_PASSAGE_CHOICES
+            and len(json.dumps([{"passages": proposed}], indent=2)) <= _MAX_PASSAGE_JSON_CHARS
+        )
+
+    if fits():
+        return proposed
+    # The largest available slot gives the alternative the best chance to fit.
+    victim = max(
+        (pid for pid in reversed(passages) if pid in replaceable),
+        key=lambda pid: len(json.dumps(passages[pid])),
+        default=None,
+    )
+    if victim is None:
+        return None
+    del proposed[victim]
+    return proposed if fits() else None
 
 
 def _selectable_passages(source: SourceRow) -> dict[str, str]:
@@ -766,17 +846,38 @@ def _selectable_passages(source: SourceRow) -> dict[str, str]:
     # Keep both ends, then sample a range of fields before bisecting the
     # gaps. Only the normal resolver can admit any of these candidates.
     sentences = [text[boundaries[i] : boundaries[i + 1]].strip() for i in range(count)]
-    positions = [0, count - 1, *preferred_passage_positions(sentences).values()]
+    ranked = _ranked_passage_positions(sentences)
+    positions = [0, count - 1, *(indices[0] for indices in ranked.values())]
     for parts in (2, 4, 8, 16, 32, 64, 128):
         positions.extend(round(i * (count - 1) / parts) for i in range(1, parts, 2))
         if parts >= count - 1:
             break
+    # Finish the original sample first. Only spend leftover attempts on
+    # alternatives, alternating fields to avoid exhausting the source budget.
+    sample = [(position, None) for position in dict.fromkeys(positions)]
+    retries = [
+        (indices[rank], field)
+        for rank in range(1, _MAX_FIELD_CANDIDATES)
+        for field, indices in ranked.items()
+        if rank < len(indices)
+    ]
     passages: dict[str, str] = {}
-    for position in list(dict.fromkeys(positions))[:129]:
-        if len(passages) >= _MAX_PASSAGE_CHOICES:
+    replaceable: set[str] = set()
+    represented: set[str] = set()
+    reported = False
+    attempts = 0
+    for position, field in sample + retries:
+        if attempts >= 129:
             break
-        end = boundaries[position + 1]
+        if field is None and len(passages) >= _MAX_PASSAGE_CHOICES:
+            continue
         sentence = sentences[position]
+        if field in represented:
+            # A label is still useful, but need not hide an observation.
+            if field != "behavioralIndicators" or reported or not is_reported_behavior(sentence):
+                continue
+        attempts += 1
+        end = boundaries[position + 1]
         if (
             not _claim_anchor_tokens(sentence)
             or _LIST_MARKER.fullmatch(sentence)
@@ -784,15 +885,25 @@ def _selectable_passages(source: SourceRow) -> dict[str, str]:
         ):
             continue
         left = _list_heading_start(text, boundaries, position)
+        if field is not None and left != position:
+            # The cue was for the sentence alone. Its full context remains
+            # eligible for ordinary sampling, never as a detached observation.
+            continue
         passage = text[boundaries[left] : end].strip()
         if len(passage) > MAX_PERSISTED_SUPPORT_EXCERPT or text.count(passage) != 1:
             continue
         key = sha256((identity + passage).encode()).hexdigest()[:16]
-        proposed = {**passages, key: passage}
-        if len(json.dumps([{"passages": proposed}], indent=2)) > _MAX_PASSAGE_JSON_CHARS:
-            continue
-        if source_passage(text, passage) == passage:
+        proposed = _catalog_proposal(passages, key, passage, replaceable if field else set())
+        if proposed and source_passage(text, passage) == passage:
             passages = proposed
+            fields = passage_field_cues(passage)
+            represented.update(fields)
+            if "behavioralIndicators" in fields and is_reported_behavior(passage):
+                reported = True
+            # Protect endpoints, field cues (even short actions), and all
+            # standalone tokens without guessing which tokens are indicators.
+            if position not in (0, count - 1) and not fields and len(passage.split()) > 1:
+                replaceable.add(key)
     return passages
 
 
