@@ -11,11 +11,11 @@ from datetime import datetime
 import logging
 from threading import Lock
 from typing import Dict, Any, Iterable, Optional
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 import uuid
 
 from src.core.generation_run import GenerationRun
-from src.core.openrouter_client import DEFAULT_MODEL
+from src.core.openrouter_client import DEFAULT_MODEL, EXA_SEARCH_USD_PER_1K
 from src.domain.model_calls import ModelCall, usage_totals
 from src.domain.model_routes import ModelRoutePurpose
 
@@ -67,18 +67,18 @@ class PerformanceTracker:
 
     # Current OpenRouter list pricing per 1M tokens and per 1K Exa tool calls.
     LONG_CONTEXT_THRESHOLD = 272_000
+    FREE_MODEL_PRICING = {
+        "input": 0.0,
+        "output": 0.0,
+        "cache_write": 0.0,
+        "cache_read": 0.0,
+        "long_input": 0.0,
+        "long_output": 0.0,
+        "long_cache_write": 0.0,
+        "long_cache_read": 0.0,
+        "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
+    }
     PRICING = {
-        "google/gemma-4-26b-a4b-it:free": {
-            "input": 0.0,
-            "output": 0.0,
-            "cache_write": 0.0,
-            "cache_read": 0.0,
-            "long_input": 0.0,
-            "long_output": 0.0,
-            "long_cache_write": 0.0,
-            "long_cache_read": 0.0,
-            "web_search_per_1k_calls": 7.0,
-        },
         "google/gemini-2.5-flash": {
             "input": 0.30,
             "output": 2.50,
@@ -88,7 +88,18 @@ class PerformanceTracker:
             "long_output": 2.50,
             "long_cache_write": 0.383333,
             "long_cache_read": 0.03,
-            "web_search_per_1k_calls": 7.0,
+            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
+        },
+        "google/gemini-helium": {
+            "input": 1.50,
+            "output": 7.50,
+            "cache_write": 1.50,
+            "cache_read": 0.075,
+            "long_input": 1.50,
+            "long_output": 7.50,
+            "long_cache_write": 1.50,
+            "long_cache_read": 0.075,
+            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
         "google/gemini-3.5-flash-lite": {
             "input": 0.30,
@@ -99,7 +110,7 @@ class PerformanceTracker:
             "long_output": 2.50,
             "long_cache_write": 0.383333,
             "long_cache_read": 0.03,
-            "web_search_per_1k_calls": 7.0,
+            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
         "meta-llama/llama-3.3-70b-instruct": {
             "input": 0.10,
@@ -110,7 +121,7 @@ class PerformanceTracker:
             "long_output": 0.32,
             "long_cache_write": 0.10,
             "long_cache_read": 0.10,
-            "web_search_per_1k_calls": 7.0,
+            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
     }
 
@@ -503,14 +514,19 @@ class PerformanceTracker:
         }
 
 
-def apply_costs(metrics: APIMetrics) -> APIMetrics:
+def apply_costs(metrics: APIMetrics, *, long_context: bool | None = None) -> APIMetrics:
     """Price one metrics record from its token usage; returns the same record."""
 
-    pricing = PerformanceTracker.PRICING.get(
-        metrics.model,
-        PerformanceTracker.PRICING[DEFAULT_MODEL],
+    # Free model tokens do not exempt hosted search from its own fees.
+    pricing = (
+        PerformanceTracker.FREE_MODEL_PRICING
+        if metrics.model.endswith(":free")
+        else PerformanceTracker.PRICING.get(
+            metrics.model, PerformanceTracker.PRICING[DEFAULT_MODEL]
+        )
     )
-    long_context = metrics.input_tokens > PerformanceTracker.LONG_CONTEXT_THRESHOLD
+    if long_context is None:
+        long_context = metrics.input_tokens > PerformanceTracker.LONG_CONTEXT_THRESHOLD
     input_rate = pricing["long_input"] if long_context else pricing["input"]
     output_rate = pricing["long_output"] if long_context else pricing["output"]
     cache_write_rate = pricing["long_cache_write"] if long_context else pricing["cache_write"]
@@ -540,6 +556,27 @@ def apply_costs(metrics: APIMetrics) -> APIMetrics:
 GENERATION_PURPOSES = (ModelRoutePurpose.RESEARCH, ModelRoutePurpose.SYNTHESIS)
 
 
+def _price_generation(metrics: APIMetrics, calls: list[ModelCall]) -> None:
+    """Resolve rates per successful call, aggregating only like-priced usage."""
+
+    groups: dict[tuple[str, bool], list[ModelCall]] = {}
+    for call in calls:
+        model = call.actual_model or call.selected_model
+        long_context = call.input_tokens > PerformanceTracker.LONG_CONTEXT_THRESHOLD
+        groups.setdefault((model, long_context), []).append(call)
+    for (model, long_context), group in groups.items():
+        priced = apply_costs(
+            replace(metrics, model=model, **usage_totals(group)),
+            long_context=long_context,
+        )
+        metrics.input_cost += priced.input_cost
+        metrics.output_cost += priced.output_cost
+        metrics.cache_read_cost += priced.cache_read_cost
+        metrics.cache_write_cost += priced.cache_write_cost
+        metrics.web_search_cost += priced.web_search_cost
+        metrics.total_cost += priced.total_cost
+
+
 def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetrics:
     """The JSONL metrics record for one generation, computed after it ends.
 
@@ -565,7 +602,11 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         prompt_size_chars=run.prompt_size_chars,
     )
     if run.api_ended_clock is not None:
-        totals = usage_totals(calls, GENERATION_PURPOSES)
+        generation = [
+            call for call in calls if call.succeeded and call.purpose in GENERATION_PURPOSES
+        ]
+        totals = usage_totals(generation)
+        _price_generation(metrics, generation)
         metrics.end_time = run.api_ended_clock
         metrics.latency_ms = int((run.api_ended_clock - start_time) * 1000)
         time_to_first_token = run.api_ended_clock - (run.api_started_clock or start_time)
@@ -592,4 +633,4 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
     if metrics.end_time == 0.0:
         metrics.end_time = run.completed_clock or time.time()
         metrics.latency_ms = int((metrics.end_time - start_time) * 1000)
-    return apply_costs(metrics)
+    return metrics

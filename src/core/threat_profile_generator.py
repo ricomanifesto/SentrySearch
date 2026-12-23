@@ -17,6 +17,7 @@ from src.core.openrouter_client import (
     MAX_COMPLETION_TOKENS,
     create_model_client,
     evaluation_request_options,
+    evidence_correction_options,
     research_request_options,
     resolve_model_name,
     resolve_synthesis_model_name,
@@ -1021,9 +1022,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 # correction attempt below.
                 retry_policy=SYNTHESIS_RETRY_POLICY,
                 **synthesis_request_options(),
-                # The full profile is returned as a single JSON object. Gemini 3.5
-                # Flash-Lite supports a bounded 65,536-token output, which leaves room
-                # for reasoning plus evidence-dense JSON without unbounded retries.
+                # The full JSON profile and reasoning share one bounded output budget.
                 max_tokens=MAX_COMPLETION_TOKENS,
                 temperature=0.3,
                 # Gemini rejects very large or deeply nested response schemas.
@@ -1159,19 +1158,10 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                         else "Removing inadmissible operational evidence..."
                     ),
                 )
-                correction_options = synthesis_request_options()
-                if correction_options["model"] == "google/gemini-3.5-flash-lite":
-                    # Keep extraction on the lowest supported reasoning setting.
-                    # Flash-Lite rejects a zero thinking budget and ignores
-                    # deprecated sampling parameters.
-                    correction_options["reasoning"] = {"effort": "minimal"}
-                else:
-                    correction_options["temperature"] = 0
-                    correction_options["reasoning"] = {"max_tokens": 0}
                 _require_passage_choices(research_sources, source_catalog, source_observations)
                 correction_response = self._request_model(
                     retry_policy=SYNTHESIS_RETRY_POLICY,
-                    **correction_options,
+                    **evidence_correction_options(),
                     max_tokens=8_192,
                     # Let the domain parser repair JSON syntax before applying
                     # the same strict Pydantic and evidence checks. Gemini can

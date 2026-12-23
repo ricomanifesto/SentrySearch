@@ -293,3 +293,44 @@ def test_each_run_owns_its_call_log_on_a_shared_client():
     assert first.model_call.ended_at >= first.model_call.started_at
     provenance = client.route_provenance("research", requested_model="google/gemma-4-26b-a4b-it")
     assert provenance.request_count == 1
+
+
+def test_metrics_price_each_generation_route_and_keep_hosted_search_fees():
+    run = GenerationRun(tool_name="Example Threat", model="google/gemini-3.5-flash-lite")
+    run.start_metrics()
+    run.api_ended_clock = run.metrics_started_clock + 1
+    calls = [
+        _call(
+            ModelRoutePurpose.RESEARCH,
+            actual_model=run.model,
+            input_tokens=1000,
+            output_tokens=100,
+            web_search_calls=1,
+        ),
+        _call(
+            ModelRoutePurpose.SYNTHESIS,
+            actual_model="google/gemini-helium",
+            input_tokens=1200,
+            cached_tokens=200,
+            output_tokens=100,
+        ),
+        _call(
+            ModelRoutePurpose.RESEARCH,
+            actual_model="z-ai/glm-5.3:free",
+            input_tokens=5000,
+            output_tokens=300,
+            web_search_calls=2,
+        ),
+        _call(ModelRoutePurpose.SYNTHESIS, FAILED, input_tokens=5000),
+        _call(ModelRoutePurpose.EVALUATION, input_tokens=5000),
+    ]
+
+    metrics = project_metrics(run, iter(calls))
+
+    assert metrics.input_tokens == 7200
+    assert metrics.output_tokens == 500
+    assert metrics.input_cost == pytest.approx(0.0018)
+    assert metrics.output_cost == pytest.approx(0.001)
+    assert metrics.cache_read_cost == pytest.approx(0.000015)
+    assert metrics.web_search_cost == pytest.approx(0.021)
+    assert metrics.total_cost == pytest.approx(0.023815)

@@ -660,7 +660,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
                     web_search_sources=[],
                     tool_events=[],
                     response_id="synthesis-response",
-                    model="google/gemini-3.5-flash-lite",
+                    model="google/gemini-helium",
                     provider="TestProvider",
                     usage=SimpleNamespace(
                         input_tokens=30,
@@ -711,7 +711,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "attempts": [],
     }
     assert result["_synthesis_route"] == {
-        "requested_models": ["google/gemini-3.5-flash-lite"],
+        "requested_models": ["google/gemini-helium"],
         "requested_providers": ["google-ai-studio"],
         "selected_models": [],
         "actual_models": [],
@@ -756,7 +756,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "only": ["google-ai-studio"],
         "allow_fallbacks": False,
     }
-    assert synthesis_request["model"] == "google/gemini-3.5-flash-lite"
+    assert synthesis_request["model"] == "google/gemini-helium"
     assert "fallback_models" not in synthesis_request
     assert synthesis_request["route_purpose"] == "synthesis"
     assert synthesis_request["max_tokens"] == 65536
@@ -952,7 +952,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-3.5-flash-lite",
+            model="google/gemini-helium",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -1014,8 +1014,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert requests[1]["provider"] == requests[0]["provider"]
     assert "fallback_models" not in requests[0]
     assert "fallback_models" not in requests[1]
-    assert requests[0]["model"] == "google/gemini-3.5-flash-lite"
-    assert requests[1]["model"] == "google/gemini-3.5-flash-lite"
+    assert requests[0]["model"] == "google/gemini-helium"
+    assert requests[1]["model"] == "google/gemini-helium"
     assert requests[0]["session_id"] == requests[1]["session_id"]
     assert requests[0]["session_id"].startswith("sentrysearch-synthesis-")
     assert requests[0]["strict_response_schema"] is False
@@ -1058,11 +1058,17 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
 
 
 @pytest.mark.parametrize(
-    "synthesis_model",
-    [None, "google/gemini-3.5-flash-lite", "google/gemini-2.5-flash", "example/author"],
+    ("synthesis_model", "recover"),
+    [
+        (None, False),
+        (None, True),
+        ("google/gemini-3.5-flash-lite", False),
+        ("google/gemini-2.5-flash", False),
+        ("example/author", False),
+    ],
 )
 def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
-    monkeypatch, threat_profile_data, synthesis_model
+    monkeypatch, threat_profile_data, synthesis_model, recover
 ):
     if synthesis_model is None:
         monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
@@ -1085,15 +1091,18 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
+        if recover and len(requests) == 2:
+            return httpx.Response(503, json={"error": {"code": 503}})
         return httpx.Response(
             200,
             json={
+                "model": requests[-1]["model"],
                 "choices": [
                     {
                         "finish_reason": "stop",
                         "message": {"content": json.dumps(next(payloads))},
                     }
-                ]
+                ],
             },
         )
 
@@ -1112,9 +1121,14 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
 
     assert result["evidenceAdmissibility"]["status"] == "passed"
     assert result["threatIntelligence"]["riskAssessment"]["riskFactors"] == ["Remote access"]
-    assert len(requests) == 2
+    assert len(requests) == (3 if recover else 2)
+    if recover:
+        assert requests[2]["model"] == "z-ai/glm-5.3:free"
+        assert requests[2]["reasoning"] == {"effort": "low"}
+        assert requests[2]["max_tokens"] == 8192
+        assert requests[2]["messages"] == requests[1]["messages"]
     correction_request = requests[1]
-    assert correction_request["model"] == (synthesis_model or "google/gemini-3.5-flash-lite")
+    assert correction_request["model"] == (synthesis_model or "google/gemini-helium")
     assert correction_request["provider"] == requests[0]["provider"]
     assert requests[0]["temperature"] == 0.3
     assert requests[0]["max_tokens"] == 65536
@@ -1202,7 +1216,7 @@ def test_generation_discards_legacy_claim_when_embedded_class_coverage_remains(
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-3.5-flash-lite",
+            model="google/gemini-helium",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -1427,13 +1441,19 @@ def test_generation_stops_when_all_captured_passages_repeat(monkeypatch):
     request.assert_not_called()
 
 
+@pytest.mark.parametrize("use_defaults", [True, False])
 def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
-    monkeypatch, threat_profile_data
+    monkeypatch, threat_profile_data, use_defaults
 ):
-    primary = "google/gemini-3.5-flash-lite"
-    researcher, author = "example/research:free", "example/author:free"
-    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", researcher)
-    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", author)
+    research_model = "google/gemini-3.5-flash-lite"
+    synthesis_model = "google/gemini-helium"
+    primaries = (research_model, synthesis_model)
+    if use_defaults:
+        researcher = author = "z-ai/glm-5.3:free"
+    else:
+        researcher, author = "example/research:free", "example/author:free"
+        monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", researcher)
+        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", author)
     url = "https://research.vendor-security.com/report"
     profile = generated_embedded_profile(threat_profile_data)
     profile["webSearchSources"]["primarySources"][0].update(
@@ -1448,7 +1468,7 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
         body = json.loads(request.content)
         requests.append(body)
         research = "tools" in body
-        if interrupted and body["model"] == primary:
+        if interrupted and body["model"] in primaries:
             status = 429 if research else 503
             return httpx.Response(status, json={"error": {"code": status}})
         message = {"content": json.dumps(profile)}
@@ -1461,9 +1481,20 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
             200,
             json={
                 "model": body["model"],
-                "provider": "TestProvider",
-                "choices": [{"finish_reason": "stop", "message": message}],
-                "usage": {"total_tokens": 10},
+                "provider": "Google AI Studio" if body["model"] in primaries else "TestProvider",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "native_finish_reason": "STOP",
+                        "message": {"role": "assistant", "refusal": None, **message},
+                    }
+                ],
+                "usage": {
+                    "total_tokens": 10,
+                    "cost": 0.007 if research else (0.001 if body["model"] in primaries else 0),
+                    "cost_details": {"server_tool_cost": 0.007 if research else 0},
+                    "server_tool_use_details": {"web_search_requests": 1 if research else 0},
+                },
             },
         )
 
@@ -1475,23 +1506,28 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
         assert report["evidenceAdmissibility"]["status"] == "passed"
         assert len(requests) == 8
         assert sum(call.total_tokens for call in client.call_log) == 40
-        for route, selected, count in [
-            (report["_research_route"], researcher, 3),
-            (report["_synthesis_route"], author, 1),
+        for route, primary, selected, count in [
+            (report["_research_route"], research_model, researcher, 3),
+            (report["_synthesis_route"], synthesis_model, author, 1),
         ]:
             assert route["requested_models"] == [primary]
             assert route["selected_models"] == route["actual_models"] == [selected]
             assert route["used_fallback"] and route["request_count"] == count
             assert len(route["attempts"]) == count * 2
-        for alternate in (item for item in requests if item["model"] != primary):
+        for alternate in (item for item in requests if item["model"] not in primaries):
             original = next(
                 item
                 for item in requests
-                if item["model"] == primary and item["messages"] == alternate["messages"]
+                if item["model"] in primaries and item["messages"] == alternate["messages"]
             )
             assert original["provider"]["only"] == ["google-ai-studio"]
+            expected = dict(original)
+            if "tools" in original:
+                [tool] = original["tools"]
+                assert "max_uses" not in tool["parameters"]
+                expected["tools"] = [{**tool, "parameters": {**tool["parameters"], "max_uses": 3}}]
             assert alternate == {
-                **original,
+                **expected,
                 "model": researcher if "tools" in original else author,
                 "provider": {
                     "allow_fallbacks": False,
@@ -1503,7 +1539,7 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
         interrupted = False
         requests.clear()
         next_report = generator.get_threat_intelligence("Example Threat")
-        assert [item["model"] for item in requests] == [primary] * 4
+        assert [item["model"] for item in requests] == [research_model] * 3 + [synthesis_model]
         assert not next_report["_research_route"]["used_fallback"]
         assert not next_report["_synthesis_route"]["used_fallback"]
 

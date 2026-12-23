@@ -110,9 +110,12 @@ def test_authoring_models_can_be_overridden_independently(monkeypatch):
 def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
     monkeypatch.delenv("SENTRYSEARCH_MODEL", raising=False)
     monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
+    monkeypatch.delenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", raising=False)
+    monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", raising=False)
 
     assert research_request_options() == {
         "model": "google/gemini-3.5-flash-lite",
+        "free_fallback_model": "z-ai/glm-5.3:free",
         "route_purpose": "research",
         "reasoning": {"effort": "high"},
         "max_tokens": 16384,
@@ -122,7 +125,8 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
         },
     }
     assert synthesis_request_options() == {
-        "model": "google/gemini-3.5-flash-lite",
+        "model": "google/gemini-helium",
+        "free_fallback_model": "z-ai/glm-5.3:free",
         "route_purpose": "synthesis",
         "reasoning": {"effort": "high"},
         "provider": {
@@ -432,7 +436,7 @@ def test_model_client_sends_strict_schema_and_parses_chat_completion():
 def test_model_client_uses_json_mode_and_preserves_prompt_cache_breakpoint():
     requests = []
     client = model_client(
-        [(200, chat_response('{"value":"structured"}', model="google/gemini-3.5-flash-lite"), {})],
+        [(200, chat_response('{"value":"structured"}', model="google/gemini-helium"), {})],
         requests,
     )
 
@@ -1225,12 +1229,20 @@ def test_unconfirmed_spending_limit_returns_unknown_without_provider_details(
 
 
 @pytest.mark.parametrize("purpose", ["research", "synthesis"])
-def test_free_alternate_is_opt_in_and_scoped_to_default_authoring_route(monkeypatch, purpose):
+def test_free_alternate_is_independently_configurable_for_each_authoring_route(
+    monkeypatch, purpose
+):
     options = {"research": research_request_options, "synthesis": synthesis_request_options}
     before = {name: build() for name, build in options.items()}
     evaluator = evaluation_request_options()
     custom = options[purpose]("example/custom")
     variable = f"SENTRYSEARCH_{purpose.upper()}_FALLBACK_MODEL"
+    monkeypatch.setenv(variable, "   ")
+    assert options[purpose]()["free_fallback_model"] == "z-ai/glm-5.3:free"
+    monkeypatch.setenv(variable, " off ")
+    assert "free_fallback_model" not in options[purpose]()
+    for name, build in options.items():
+        assert (build() != before[name]) == (name == purpose)
     monkeypatch.setenv(variable, "example/standby:free")
     for name, build in options.items():
         assert (build() != before[name]) == (name == purpose)
@@ -1257,7 +1269,7 @@ def test_free_alternate_is_opt_in_and_scoped_to_default_authoring_route(monkeypa
         (
             200,
             {
-                **chat_response('{"value":"partial"}', model="google/gemini-3.5-flash-lite"),
+                **chat_response('{"value":"partial"}', model="google/gemini-helium"),
                 "refusal": "policy",
             },
         ),
@@ -1269,14 +1281,12 @@ def test_free_alternate_is_opt_in_and_scoped_to_default_authoring_route(monkeypa
         (502, {"error": {"code": 502}}),
         (200, {"error": {"code": 429, "error_type": "rate_limit_exceeded"}}),
         (200, chat_response("invalid route", model="other/model")),
-        (200, chat_response("", model="google/gemini-3.5-flash-lite")),
+        (200, chat_response("", model="google/gemini-helium")),
         (
             200,
-            chat_response(
-                "incomplete", model="google/gemini-3.5-flash-lite", finish_reason="length"
-            ),
+            chat_response("incomplete", model="google/gemini-helium", finish_reason="length"),
         ),
-        (200, chat_response("invalid JSON", model="google/gemini-3.5-flash-lite")),
+        (200, chat_response("invalid JSON", model="google/gemini-helium")),
     ],
 )
 def test_authoring_never_replays_ambiguous_or_conflicting_responses(monkeypatch, status, body):
@@ -1457,3 +1467,152 @@ def test_authoring_accepts_consistent_text_parts_and_native_stop(monkeypatch):
             **synthesis_request_options(), messages=[], response_format=StructuredResult
         )
         assert result.parsed == StructuredResult(value="complete")
+
+
+def test_explicit_flash_lite_author_keeps_provider_limits_and_recovery(monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", "google/gemini-3.5-flash-lite")
+    options = synthesis_request_options(max_tokens=4000)
+    assert options["provider"] == {"only": ["google-ai-studio"], "allow_fallbacks": False}
+    assert options["reasoning"] == {"effort": "high"}
+    assert options["max_tokens"] == 16384
+    assert options["free_fallback_model"] == "z-ai/glm-5.3:free"
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_FALLBACK_MODEL", "off")
+    assert "free_fallback_model" not in synthesis_request_options()
+
+
+def test_off_restores_primary_only_truncation_retry(monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "off")
+    monkeypatch.setattr("src.core.openrouter_client.time.sleep", lambda _: None)
+    primary = "google/gemini-3.5-flash-lite"
+    requests = []
+    outcomes = [
+        (200, chat_response("partial", model=primary, finish_reason="length"), {}),
+        (200, chat_response("complete", model=primary), {}),
+    ]
+    with model_client(outcomes, requests) as client:
+        client.messages.create(**research_request_options(), messages=[])
+    sent = [json.loads(request.content) for request in requests]
+    assert [item["model"] for item in sent] == [primary, primary]
+    assert [item["max_tokens"] for item in sent] == [16384, 32768]
+
+
+def test_blank_authoring_models_resolve_to_pinned_defaults(monkeypatch):
+    monkeypatch.setenv("SENTRYSEARCH_MODEL", " ")
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", "")
+    assert research_request_options()["model"] == "google/gemini-3.5-flash-lite"
+    assert synthesis_request_options()["model"] == "google/gemini-helium"
+
+
+def _search_charge(count=2):
+    return {
+        "cost": count * 7 / 1000,
+        "cost_details": {
+            "upstream_inference_cost": None,
+            "upstream_inference_prompt_cost": 0,
+            "upstream_inference_completions_cost": 0,
+            "server_tool_cost": count * 7 / 1000,
+        },
+        "server_tool_use_details": {
+            "web_search_requests": count,
+            "tool_calls_requested": count,
+            "tool_calls_executed": count,
+        },
+    }
+
+
+@pytest.mark.parametrize("field", ["server_tool_use_details", "server_tool_use"])
+@pytest.mark.parametrize("cap", [1, 3, 6])
+def test_free_standby_accepts_only_bounded_hosted_search_fees(field, cap):
+    requests = []
+    count = min(cap, 3)
+    body = chat_response("research", model="z-ai/glm-5.3:free")
+    usage = _search_charge(count)
+    usage[field] = usage.pop("server_tool_use_details")
+    body["usage"] = usage
+    tools = [{"type": "web_search", "parameters": {"max_uses": cap}}]
+    with model_client([(503, {"error": {"code": 503}}, {}), (200, body, {})], requests) as client:
+        result = client.messages.create(**research_request_options(), messages=[], tools=tools)
+        assert client.call_log[-1].web_search_calls == result.usage.web_search_calls == count
+        assert len(result.tool_events) == count
+    first, second = [json.loads(r.content)["tools"][0]["parameters"] for r in requests]
+    assert first["max_uses"] == cap
+    assert second == {**first, "max_uses": count}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"cost": 0.0141},
+        {"cost": True},
+        {"cost": "0.014"},
+        {"cost": 0},
+        {"cost_details": {}},
+        {"cost_details": {"server_tool_cost": 0.007}},
+        {"cost_details": {"server_tool_cost": 0.014, "upstream_inference_prompt_cost": 0.001}},
+        {"cost_details": {"server_tool_cost": 0.014, "upstream_inference_completions_cost": True}},
+        {"cost_details": {"server_tool_cost": 0.014, "upstream_inference_request_cost": 0.001}},
+        {"cost_details": {"server_tool_cost": 0.014, "upstream_inference_cost": 0.001}},
+        {"cost_details": {"server_tool_cost": 0.014, "other": 0.001}},
+        {"server_tool_use_details": None},
+        {"server_tool_use_details": {"web_search_requests": True}},
+        {"server_tool_use_details": {"web_search_requests": 2.0}},
+        {"server_tool_use_details": {"web_search_requests": 1}},
+        {"server_tool_use_details": {"web_search_requests": 2, "web_fetch_requests": 1}},
+        {"server_tool_use_details": {"web_search_requests": 2, "tool_calls_executed": 3}},
+        {"server_tool_use": {"web_search_requests": 1}},
+        _search_charge(4),
+    ],
+)
+def test_free_standby_rejects_inconsistent_search_fees(changes):
+    requests = []
+    body = chat_response("research", model="z-ai/glm-5.3:free")
+    body["usage"] = {**_search_charge(), **changes}
+    outcomes = [(429, {"error": {"code": 429}}, {}), (200, body, {})]
+    with model_client(outcomes, requests) as client, pytest.raises(ModelRequestRejectedError):
+        client.messages.create(
+            **research_request_options(), messages=[], tools=[{"type": "web_search"}]
+        )
+    assert len(requests) == len(client.call_log) == 2
+    assert not any(call.succeeded for call in client.call_log)
+
+
+@pytest.mark.parametrize(
+    ("tools", "attempts"),
+    [
+        ([], 2),
+        ([{"type": "web_search", "parameters": {"max_uses": 1}}], 2),
+        ([{"type": "web_search", "parameters": {"mode": "deep"}}], 1),
+        ([{"type": "web_search", "parameters": {"engine": "native"}}], 1),
+        ([{"type": "web_search", "parameters": {"max_results": 11}}], 1),
+        ([{"type": "web_search"}, {"type": "openrouter:web_fetch"}], 1),
+    ],
+)
+def test_free_standby_never_accepts_search_fees_outside_the_actual_request(tools, attempts):
+    body = chat_response("research", model="z-ai/glm-5.3:free")
+    body["usage"] = _search_charge()
+    requests = []
+    outcomes = [(429, {"error": {"code": 429}}, {}), (200, body, {})]
+    with model_client(outcomes, requests) as client, pytest.raises(ModelRequestRejectedError):
+        client.messages.create(**research_request_options(), messages=[], tools=tools)
+    assert len(requests) == attempts
+    assert not any(call.succeeded for call in client.call_log)
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "0.0140000000000000001"])
+def test_free_standby_requires_exact_finite_search_fee(number):
+    body = chat_response("research", model="z-ai/glm-5.3:free")
+    body["usage"] = _search_charge()
+    body["usage"]["cost"] = "REPLACE_COST"
+    responses = iter([(429, {"error": {"code": 429}}), (200, body)])
+
+    def respond(request):
+        status, payload = next(responses)
+        return httpx.Response(status, content=json.dumps(payload).replace('"REPLACE_COST"', number))
+
+    with ModelClient(api_key="test-key", transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ModelRequestRejectedError):
+            client.messages.create(
+                **research_request_options(), messages=[], tools=[{"type": "web_search"}]
+            )
+        assert len(client.call_log) == 2
+        assert not any(call.succeeded for call in client.call_log)

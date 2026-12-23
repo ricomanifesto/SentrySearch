@@ -9,6 +9,7 @@ telemetry, and safe provider-error mapping without an intermediary model SDK.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import math
 import os
 import re
@@ -39,7 +40,10 @@ HIGH_REASONING_COMPLETION_TOKENS = 16_384
 DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 DEFAULT_GENERATION_PROVIDER = "google-ai-studio"
 MODEL_ENV_VAR = "SENTRYSEARCH_MODEL"
-DEFAULT_SYNTHESIS_MODEL = "google/gemini-3.5-flash-lite"
+DEFAULT_SYNTHESIS_MODEL = "google/gemini-helium"
+DEFAULT_GENERATION_FALLBACK = "z-ai/glm-5.3:free"
+# Explicit Flash Lite synthesis retains its provider and reasoning settings.
+PINNED_SYNTHESIS_MODELS = (DEFAULT_SYNTHESIS_MODEL, DEFAULT_MODEL)
 DEFAULT_SYNTHESIS_PROVIDER = "google-ai-studio"
 SYNTHESIS_MODEL_ENV_VAR = "SENTRYSEARCH_SYNTHESIS_MODEL"
 DEFAULT_EVALUATION_MODEL = "google/gemma-4-31b-it:free"
@@ -52,6 +56,8 @@ DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_SITE_URL = "https://sentry-search.vercel.app"
 OPENROUTER_APP_TITLE = "SentrySearch"
 
+EXA_SEARCH_USD_PER_1K = 7
+MAX_ALTERNATE_SEARCHES = 3
 DEFAULT_WEB_SEARCH_PARAMETERS = {
     "engine": "exa",
     "max_results": 5,
@@ -135,24 +141,24 @@ class ModelAttemptState:
 
 def resolve_model_name(model_name: str | None = None) -> str:
     """Return the configured OpenRouter model ID."""
-    return (model_name or os.getenv(MODEL_ENV_VAR, DEFAULT_MODEL)).strip()
+    return (model_name or os.getenv(MODEL_ENV_VAR, "")).strip() or DEFAULT_MODEL
 
 
 def _generation_request_options(
     purpose: ModelRoutePurpose,
     model: str,
-    default_model: str,
+    pinned_models: tuple[str, ...],
     default_provider: str,
 ) -> dict[str, Any]:
-    """Opt in independently for each default route. Custom models own their routing."""
+    """Configure independent recovery for pinned routes. Custom models own their routing."""
 
     options: dict[str, Any] = {"model": model, "route_purpose": purpose.value}
-    if model != default_model:
+    if model not in pinned_models:
         return options
     options["provider"] = {"only": [default_provider], "allow_fallbacks": False}
     variable = f"SENTRYSEARCH_{purpose.value.upper()}_FALLBACK_MODEL"
-    alternate = os.getenv(variable, "").strip()
-    if alternate:
+    alternate = os.getenv(variable, "").strip() or DEFAULT_GENERATION_FALLBACK
+    if alternate.lower() != "off":
         if alternate.lower().startswith("openrouter/") or not re.fullmatch(
             r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*:free", alternate
         ):
@@ -200,7 +206,88 @@ def _validate_completion_entry(entry: dict[str, Any]) -> None:
         raise ModelOutputError("Unexpected pending OpenRouter tool call")
 
 
-def _validate_authoring_response(body: dict[str, Any], selected_model: str, alternate: str) -> None:
+def _bounded_alternate_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only the standard Exa search has a known per-query price on a free route."""
+
+    if len(tools) != 1 or tools[0].get("type") != "openrouter:web_search":
+        raise ModelRequestRejectedError("Unsupported alternate tools")
+    params = tools[0]["parameters"]
+    if params["engine"] != "exa" or params.get("mode", "auto") not in ("instant", "fast", "auto"):
+        raise ModelRequestRejectedError("Unsupported alternate search engine or mode")
+    for field in ("max_results", "max_total_results"):
+        if (
+            type(params[field]) is not int
+            or not 0 < params[field] <= DEFAULT_WEB_SEARCH_PARAMETERS[field]
+        ):
+            raise ModelRequestRejectedError("Unsupported alternate search bounds")
+    limit = params.get("max_uses", MAX_ALTERNATE_SEARCHES)
+    if type(limit) is not int or limit < 1:
+        raise ModelRequestRejectedError("Invalid alternate search limit")
+    bounded = {**params, "max_uses": min(limit, MAX_ALTERNATE_SEARCHES)}
+    return [{**tools[0], "parameters": bounded}]
+
+
+def _server_tool_use(usage: dict[str, Any]) -> Any:
+    return usage.get("server_tool_use_details", usage.get("server_tool_use", {}))
+
+
+def _valid_alternate_cost(usage: Any, request: dict[str, Any]) -> bool:
+    """Verify the bill against the actual outgoing tool budget before accepting output."""
+
+    if not isinstance(usage, dict) or (
+        "server_tool_use_details" in usage and "server_tool_use" in usage
+    ):
+        return False
+    tools = _server_tool_use(usage)
+    if not isinstance(tools, dict) or tools.keys() - {
+        "web_search_requests",
+        "tool_calls_requested",
+        "tool_calls_executed",
+    }:
+        return False
+    searches = tools.get("web_search_requests", 0)
+    limit = request["tools"][0]["parameters"]["max_uses"] if request.get("tools") else 0
+    if type(searches) is not int or not 0 <= searches <= limit:
+        return False
+    # The model can request more than the cap. Only completed searches are billable.
+    executed = tools.get("tool_calls_executed", searches)
+    requested = tools.get("tool_calls_requested", searches)
+    if (
+        type(executed) is not int
+        or executed != searches
+        or type(requested) is not int
+        or requested < searches
+    ):
+        return False
+
+    details = usage.get("cost_details", {})
+    if not isinstance(details, dict):
+        return False
+    for key, value in details.items():
+        if key == "server_tool_cost" or (key == "upstream_inference_cost" and value is None):
+            continue
+        if (
+            key
+            not in (
+                "upstream_inference_cost",
+                "upstream_inference_prompt_cost",
+                "upstream_inference_completions_cost",
+                "upstream_inference_request_cost",
+            )
+            or type(value) not in (int, Decimal)
+            or value != 0
+        ):
+            return False
+    expected = Decimal(searches * EXA_SEARCH_USD_PER_1K) / 1000
+    return all(
+        type(amount) in (int, Decimal) and amount == expected
+        for amount in (usage.get("cost", 0), details.get("server_tool_cost", 0))
+    )
+
+
+def _validate_authoring_response(
+    body: dict[str, Any], request: dict[str, Any], alternate: str
+) -> None:
     _validate_completion_entry(body)
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
@@ -227,13 +314,10 @@ def _validate_authoring_response(body: dict[str, Any], selected_model: str, alte
             raise ModelOutputError("Incomplete OpenRouter completion")
     if len(choices) != 1:
         raise ModelOutputError("Ambiguous OpenRouter completion")
-    if body.get("model") != selected_model:
+    if body.get("model") != request["model"]:
         raise ModelRequestRejectedError("Unexpected OpenRouter response model")
-    if selected_model == alternate:
-        usage = body.get("usage", {})
-        cost = usage.get("cost", 0) if isinstance(usage, dict) else None
-        if isinstance(cost, bool) or cost != 0:
-            raise ModelRequestRejectedError("Unexpected OpenRouter alternate cost")
+    if request["model"] == alternate and not _valid_alternate_cost(body.get("usage", {}), request):
+        raise ModelRequestRejectedError("Unexpected OpenRouter alternate cost")
 
 
 def _explicit_rejection(error: ModelClientError, selected_model: str) -> bool:
@@ -294,7 +378,7 @@ def research_request_options(model_name: str | None = None) -> dict[str, Any]:
     options = _generation_request_options(
         ModelRoutePurpose.RESEARCH,
         resolve_model_name(model_name),
-        DEFAULT_MODEL,
+        (DEFAULT_MODEL,),
         DEFAULT_GENERATION_PROVIDER,
     )
     if options["model"] == DEFAULT_MODEL:
@@ -309,7 +393,7 @@ def research_request_options(model_name: str | None = None) -> dict[str, Any]:
 def resolve_synthesis_model_name(model_name: str | None = None) -> str:
     """Return the independently configurable structured-authoring model ID."""
 
-    return (model_name or os.getenv(SYNTHESIS_MODEL_ENV_VAR, DEFAULT_SYNTHESIS_MODEL)).strip()
+    return (model_name or os.getenv(SYNTHESIS_MODEL_ENV_VAR, "")).strip() or DEFAULT_SYNTHESIS_MODEL
 
 
 def synthesis_request_options(
@@ -321,15 +405,27 @@ def synthesis_request_options(
     options = _generation_request_options(
         ModelRoutePurpose.SYNTHESIS,
         resolved_model,
-        DEFAULT_SYNTHESIS_MODEL,
+        PINNED_SYNTHESIS_MODELS,
         DEFAULT_SYNTHESIS_PROVIDER,
     )
-    if resolved_model == DEFAULT_SYNTHESIS_MODEL:
+    if resolved_model in PINNED_SYNTHESIS_MODELS:
         options["reasoning"] = {"effort": "high"}
         if max_tokens is not None:
             max_tokens = max(max_tokens, HIGH_REASONING_COMPLETION_TOKENS)
     if max_tokens is not None:
         options["max_tokens"] = max_tokens
+    return options
+
+
+def evidence_correction_options() -> dict[str, Any]:
+    """Use the lowest supported reasoning setting for bounded extraction."""
+
+    options = synthesis_request_options()
+    if options["model"] in PINNED_SYNTHESIS_MODELS:
+        options["reasoning"] = {"effort": "minimal"}
+    else:
+        options["temperature"] = 0
+        options["reasoning"] = {"max_tokens": 0}
     return options
 
 
@@ -576,11 +672,15 @@ class ModelClient:
                 body: dict[str, Any] = {}
                 try:
                     response = self._post(attempt_request, reject_duplicates=bool(free_fallback))
-                    body = self._response_body(response, reject_duplicates=bool(free_fallback))
+                    body = self._response_body(
+                        response,
+                        reject_duplicates=bool(free_fallback),
+                        exact_cost=selected_model == free_fallback,
+                    )
                     self._raise_payload_error(body, response)
 
                     if free_fallback:
-                        _validate_authoring_response(body, selected_model, free_fallback)
+                        _validate_authoring_response(body, attempt_request, free_fallback)
                     choice = self._first_choice(body)
                     finish_reason = str(choice.get("finish_reason") or "")
                     if finish_reason in {"cancelled", "error"}:
@@ -735,6 +835,12 @@ class ModelClient:
             fallback_provider.pop("only", None)
             fallback_provider.pop("allow_fallbacks", None)
             if free_fallback:
+                if request.get("tools"):
+                    candidate_request["tools"] = _bounded_alternate_tools(request["tools"])
+                if selected_model == DEFAULT_GENERATION_FALLBACK and request.get("reasoning") == {
+                    "effort": "minimal"
+                }:
+                    candidate_request["reasoning"] = {"effort": "low"}
                 fallback_provider["allow_fallbacks"] = False
                 fallback_provider["max_price"] = {
                     "prompt": 0,
@@ -826,10 +932,15 @@ class ModelClient:
         raise ModelRequestRejectedError(f"OpenRouter request failed: HTTP {response.status_code}")
 
     @staticmethod
-    def _response_body(response: httpx.Response, *, reject_duplicates: bool) -> dict[str, Any]:
+    def _response_body(
+        response: httpx.Response, *, reject_duplicates: bool, exact_cost: bool = False
+    ) -> dict[str, Any]:
         try:
-            body = response.json(object_pairs_hook=_unique_fields if reject_duplicates else None)
-        except (ValueError, RecursionError) as error:
+            body = response.json(
+                object_pairs_hook=_unique_fields if reject_duplicates else None,
+                parse_float=Decimal if exact_cost else float,
+            )
+        except (ValueError, RecursionError, InvalidOperation) as error:
             raise ModelOutputError("OpenRouter returned invalid JSON") from error
         if not isinstance(body, dict):
             raise ModelOutputError("OpenRouter returned an invalid response envelope")
@@ -998,7 +1109,7 @@ class ModelClient:
 
         raw_usage = body.get("usage")
         usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-        raw_server_tool_use = usage.get("server_tool_use")
+        raw_server_tool_use = _server_tool_use(usage)
         server_tool_use: dict[str, Any] = (
             raw_server_tool_use if isinstance(raw_server_tool_use, dict) else {}
         )
