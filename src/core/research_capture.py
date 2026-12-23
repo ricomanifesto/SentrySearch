@@ -6,7 +6,7 @@ from datetime import date
 from itertools import islice
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from src.core.evidence_admissibility import contains_virtual_event_promotion
 from src.core.evidence_grounding import build_affirmative_evidence_index
@@ -115,7 +115,20 @@ def statement_candidates(sources: list[Source], target: str) -> list[str]:
     return candidates
 
 
-def _question_signals(sources: list[Source], target: str, method: Method) -> tuple[list[int], bool]:
+# A question can match a generic artifact without covering either defensive field.
+_DEFENSIVE_CUES = (
+    "detection detections detect detected alerts alert monitoring sigma yara siem queries",
+    "response containment contained mitigation mitigations remediation recovery patch patches revoked reset",
+)
+
+
+# Cue words and exact-target hosts, keyed by question then defensive field.
+SignalSupport = dict[int, tuple[set[str], set[str]]]
+
+
+def _question_signals(
+    sources: list[Source], target: str, method: Method
+) -> tuple[list[int], bool, SignalSupport]:
     """Count distinct snapshots with topical cues near the target, never infer answers."""
     name = re.compile(r"(?<!\w)" + re.escape(target.strip()) + r"(?!\w)", re.IGNORECASE)
     entity = _incident_entity(target)
@@ -125,8 +138,11 @@ def _question_signals(sources: list[Source], target: str, method: Method) -> tup
         else None
     )
     target_tokens = frozenset(target.casefold().split())
-    signals = [set(words.split()) - target_tokens for words in method.signals]
-    counts = [0] * len(signals)
+    signals: SignalSupport = {
+        i: (set(words.split()) - target_tokens, set())
+        for i, words in enumerate((*method.signals, *_DEFENSIVE_CUES))
+    }
+    counts = [0] * len(method.signals)
     used_entity = False
     for source in sources:
         text = source["contentSnapshot"]["text"]
@@ -145,11 +161,14 @@ def _question_signals(sources: list[Source], target: str, method: Method) -> tup
                 evidence_text=passage, target_tokens=target_tokens
             )
             tokens.update(index.tokens)
-        for i, cues in enumerate(signals):
+        for i, (cues, direct_hosts) in signals.items():
             if cues.intersection(tokens):
-                counts[i] += 1
-                used_entity |= pattern is subject
-    return counts, used_entity
+                if pattern is name:
+                    direct_hosts.add(_host(source))
+                if i < len(counts):
+                    counts[i] += 1
+                    used_entity |= pattern is subject
+    return counts, used_entity, signals
 
 
 def _currency(source: Source) -> int:
@@ -176,7 +195,11 @@ def _priority(source: Source, target: str) -> tuple[bool, int, int]:
 
 
 def _select(
-    candidates: list[Source], count: int, target: str, admitted: list[Source]
+    candidates: list[Source],
+    count: int,
+    target: str,
+    admitted: list[Source],
+    targeted: dict[str, int] | None = None,
 ) -> list[Source]:
     """Balance the three searches, then favor targeted, independent, original reporting."""
     focuses = Counter(i for item in admitted for i in item.get("focusIndexes", []))
@@ -187,7 +210,18 @@ def _select(
     def rank(item: Source) -> tuple:
         relevant, authority, currency = priorities[item["sourceId"]]
         scarcity = min((focuses[i] for i in item.get("focusIndexes", [])), default=0)
-        return -scarcity, relevant, authority >= 0, -hosts[_host(item)], authority, currency
+        priority = targeted.get(item["sourceId"], 0) if targeted else 0
+        return (
+            priority > 0,
+            priority > 0 and not hosts[_host(item)],
+            priority,
+            -scarcity,
+            relevant,
+            authority >= 0,
+            -hosts[_host(item)],
+            authority,
+            currency,
+        )
 
     for _ in range(count):
         if not candidates:
@@ -203,11 +237,11 @@ def _select(
 
 def _coverage(
     admitted: list[Source], corroborate: bool, target: str, method: Method
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], SignalSupport]:
     represented = {i for item in admitted for i in item.get("focusIndexes", [])}
     distinct = _distinct_snapshots(admitted)
     hosts = {_host(item) for item in distinct}
-    signals, used_entity = _question_signals(distinct, target, method)
+    signals, used_entity, support = _question_signals(distinct, target, method)
     gaps = [name for i, name in enumerate(FOCUSES) if i not in represented]
     gaps.extend(
         f"No matching topical cue found for this question. {question}"
@@ -231,12 +265,40 @@ def _coverage(
         "coveredFocuses": [name for i, name in enumerate(FOCUSES) if i in represented],
         "questionSignals": signals,
         "remainingGaps": gaps,
-    }
+    }, support
 
 
 def _focus_hosts(admitted: list[Source], index: int) -> set[str]:
     matches = [item for item in admitted if index in item.get("focusIndexes", [])]
     return {_host(item) for item in _distinct_snapshots(matches)}
+
+
+def _gap_priority(item: Source, target: str, weak: SignalSupport) -> int:
+    """Use search metadata to choose what to inspect, never to establish coverage."""
+    if not weak or _priority(item, target)[1] < 0:
+        return 0
+    description = f"{item.get('title', '')} {unquote(urlsplit(item['url']).path)}".casefold()
+    description = re.sub(r"[-_/]+", " ", description)
+    entity = _incident_entity(target)
+    subject = (entity or target).strip().casefold().replace("-", " ")
+    if not re.search(r"(?<!\w)" + re.escape(subject) + r"(?!\w)", description):
+        return 0
+    words = set(re.findall(r"\w+", description))
+    if entity and not words.intersection(
+        {"breach", "incident", "attack", "cyberattack", "compromise", "compromised", "unauthorized"}
+    ):
+        return 0
+    # An explicit cue for a missing field outranks a general hit from the same search.
+    host = _host(item)
+    priority = 0
+    for i, (cues, direct_hosts) in weak.items():
+        if host in direct_hosts:
+            continue
+        if words.intersection(cues):
+            return 2
+        if i in item.get("focusIndexes", []):
+            priority = 1
+    return priority
 
 
 def capture_evidence(
@@ -264,26 +326,34 @@ def capture_evidence(
         return catalog, admitted
 
     catalog, admitted = inspect(initial)
-    coverage = _coverage(admitted, corroborate, target, method)
+    coverage, support = _coverage(admitted, corroborate, target, method)
     followup: list[Source] = []
-    if coverage["remainingGaps"] and untried:
+    if untried:
         hosts = {_host(item) for item in _distinct_snapshots(admitted)}
         by_focus = {i: _focus_hosts(admitted, i) for i in range(len(FOCUSES))}
         minimum = 2 if corroborate else 1
-        useful = [
-            item
-            for item in untried
-            if any(
+        tried = {attestation_match_key(_destination(item)) for item in captured.values()}
+        useful = []
+        targeted = {}
+        weak = {i: entry for i, entry in support.items() if len(entry[1]) < minimum}
+        for item in untried:
+            if attestation_match_key(item["url"]) in tried:
+                continue
+            host = _host(item)
+            focus_gap = any(
                 not coverage["questionSignals"][i]
-                or (len(by_focus[i]) < minimum and _host(item) not in by_focus[i])
+                or (len(by_focus[i]) < minimum and host not in by_focus[i])
                 for i in item.get("focusIndexes", [])
             )
-            or (len(hosts) < 2 and _host(item) not in hosts)
-        ]
-        followup = _select(useful, limit - len(initial), target, admitted)
+            priority = _gap_priority(item, target, weak)
+            if not (priority or focus_gap or (len(hosts) < 2 and host not in hosts)):
+                continue
+            targeted[item["sourceId"]] = priority
+            useful.append(item)
+        followup = _select(useful, limit - len(initial), target, admitted, targeted)
         if followup:
             catalog, admitted = inspect(followup)
-            coverage = _coverage(admitted, corroborate, target, method)
+            coverage, _ = _coverage(admitted, corroborate, target, method)
     return catalog, {
         **coverage,
         "captureLimit": limit,

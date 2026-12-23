@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.core.evidence_admissibility import classify_research_sources
+from src.core.research_plan import DEFAULT_RESEARCH, METHODS
 from src.core.source_ledger import attach_source_ids
 from src.core.threat_profile_generator import ThreatProfileGenerator
 
@@ -34,7 +35,14 @@ def operational(item, passage=None):
     }
 
 
-def run_capture(items, fetch=operational, limit=12, corroborate=True, target="Atlas"):
+def run_capture(
+    items,
+    fetch=operational,
+    limit=12,
+    corroborate=True,
+    target="Atlas",
+    method=DEFAULT_RESEARCH.method,
+):
     from src.core.research_capture import capture_evidence
 
     batches = []
@@ -50,6 +58,7 @@ def run_capture(items, fetch=operational, limit=12, corroborate=True, target="At
         classify=classify_research_sources,
         limit=limit,
         corroborate=corroborate,
+        method=method,
     )
     return batches, catalog, coverage
 
@@ -345,3 +354,134 @@ def test_incident_statements_keep_explicit_target_and_customer_updates(text):
     assert statement_candidates(classify_research_sources([source]), "Alderstone compromise") == [
         "S1"
     ]
+
+
+def _incident_hits():
+    return [{**item, "title": "Alderstone compromise incident report"} for item in _shared_hits()]
+
+
+def _investigate(items, fetch, corroborate=True):
+    return run_capture(
+        items,
+        fetch,
+        target="Alderstone compromise",
+        corroborate=corroborate,
+        method=METHODS["dfir"],
+    )
+
+
+def test_thin_incident_signals_spend_only_the_reserved_attempts_on_relevant_new_hosts():
+    def fetch(item):
+        sid = item["sourceId"]
+        if sid == "S8":
+            return item
+        if sid == "S1":
+            return operational(
+                item, "Alderstone malware forensic timeline includes logs of the incident."
+            )
+        return operational(item, f"Alderstone reported malware attack impact at site {sid}.")
+
+    items = _incident_hits() + [
+        candidate(8, 1, "archive.org", "Alderstone compromise mirror"),
+        candidate(9, 1, "updates.org", "Elmwood breach detection and response"),
+        candidate(10, 0, "lab0.org", "Alderstone compromise timeline"),
+        candidate(11, 0, "audit.org", "Alderstone compromise timeline"),
+        candidate(12, 1, "defense.org", "Alderstone breach detection"),
+        candidate(13, 1, "response.org", "Alderstone incident containment"),
+        candidate(14, 1, "forensics.org", "Alderstone compromise logs"),
+        candidate(15, 1, "generic.org", "Alderstone compromise summary"),
+    ]
+    initial, _, before = _investigate(items[:8], fetch)
+    assert before["questionSignals"] == [1, 1, 7]
+    assert before["distinctHosts"] == 7
+    batches, catalog, after = _investigate(items, fetch)
+    assert batches[0] == initial[0]
+    assert set(batches[1]) == {"S12", "S13", "S14", "S15"}
+    assert len(batches) == 2
+    assert after["attempts"] == 12 and after["followUpAttempts"] == 4
+    assert after["questionSignals"] == [1, 1, 11]
+    assert any("entity name alone" in gap for gap in after["remainingGaps"])
+    assert catalog[7]["evidencePurpose"] != "operational"
+
+
+@pytest.mark.parametrize("corroborate", [False, True])
+def test_defensive_gap_uses_specific_title_across_searches_and_stops_when_covered(corroborate):
+    items = _incident_hits() + [
+        candidate(8, 2, "news.org", "Alderstone compromise impact"),
+        candidate(9, 0, "ir.org", "Alderstone compromise containment"),
+        candidate(10, 1, "different.org", "NotAlderstone compromise containment"),
+        candidate(11, 1, "lab.org", "Alderstone compromise containment reprint"),
+    ]
+
+    def fetch(item):
+        return operational(
+            item,
+            f"Alderstone compromise timeline records malware detection logs and impact {item['sourceId']}. "
+            "Alderstone did not confirm containment.",
+        )
+
+    batches, _, coverage = _investigate(items, fetch, corroborate)
+    assert batches[1] == ["S10"]
+    assert coverage["questionSignals"] == [9, 9, 9]
+
+    def complete(item):
+        return operational(
+            item,
+            f"Alderstone compromise timeline records malware detection logs, containment and impact {item['sourceId']}.",
+        )
+
+    batches, _, coverage = _investigate(items, complete, corroborate)
+    assert len(batches) == 1
+    assert coverage["remainingGaps"] == []
+
+
+@pytest.mark.parametrize("duplicate", ["text", "redirect", "host", "independent"])
+def test_deep_corroborates_each_question_with_distinct_direct_matches(duplicate):
+    items = _incident_hits() + [
+        candidate(8, 0, "independent.org", "Alderstone compromise timeline"),
+        candidate(9, 1, "other.org", "Alderstone compromise logs"),
+    ]
+
+    def fetch(item):
+        sid = item["sourceId"]
+        detail = "timeline" if sid in {"S1", "S2"} else "report"
+        label = "S1" if duplicate == "text" and sid == "S2" else sid
+        result = operational(
+            item,
+            f"Alderstone compromise {detail} includes malware detection logs, containment and impact {label}.",
+        )
+        if sid == "S2" and duplicate in {"redirect", "host"}:
+            result["contentSnapshot"]["finalUrl"] = (
+                items[0]["url"] if duplicate == "redirect" else "https://lab0.org/other"
+            )
+        return result
+
+    batches, _, coverage = _investigate(items, fetch)
+    if duplicate == "independent":
+        assert coverage["followUpAttempts"] == 0
+    else:
+        assert batches[1] == ["S9"]
+        assert coverage["questionSignals"][0] == (2 if duplicate == "host" else 1)
+    assert len(_investigate(items, fetch, corroborate=False)[0]) == 1
+
+
+def test_entity_only_followup_requires_a_useful_untried_destination():
+    items = _incident_hits() + [
+        candidate(8, 1, "news.org", "Elmwood incident detection"),
+        candidate(9, 1, "reports.org", "Alderstone financial results"),
+        candidate(10, 1, "other.org", "Alderstone breach response"),
+        candidate(11, 1, "mirror.org", "Alderstone breach response reposted"),
+    ]
+
+    def fetch(item):
+        result = operational(
+            item,
+            f"Alderstone reported malware forensic timeline, logs and impact {item['sourceId']}.",
+        )
+        if item["sourceId"] == "S1":
+            result["contentSnapshot"]["finalUrl"] = items[10]["url"] + "/?utm_source=news"
+        return result
+
+    batches, _, coverage = _investigate(items, fetch)
+    assert coverage["questionSignals"] == [8, 8, 8]
+    assert len(batches) == 1
