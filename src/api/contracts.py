@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import math
 from typing import Any, Literal
+import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from src.core.research_plan import Depth, Methodology
@@ -93,7 +94,7 @@ class ReportCreate(BaseModel):
         ...,
         min_length=1,
         max_length=255,
-        description="Target for threat intelligence analysis",
+        description="Single-line target name for threat intelligence analysis",
     )
     analysis_type: Literal["comprehensive", "quick", "custom"] = Field(
         default="comprehensive", description="Legacy analysis label"
@@ -110,6 +111,13 @@ class ReportCreate(BaseModel):
     @classmethod
     def normalize_tool_name(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("tool_name")
+    @classmethod
+    def validate_tool_name(cls, value: str) -> str:
+        if any(unicodedata.category(char) in {"Cc", "Zl", "Zp"} for char in value):
+            raise ValueError("Target names must be single-line text without control characters")
+        return value
 
 
 class ReportResponse(BaseModel):

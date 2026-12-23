@@ -639,7 +639,7 @@
             "title": "Seed Context"
           },
           "tool_name": {
-            "description": "Target for threat intelligence analysis",
+            "description": "Single-line target name for threat intelligence analysis",
             "maxLength": 255,
             "minLength": 1,
             "title": "Tool Name",

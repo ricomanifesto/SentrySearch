@@ -544,9 +544,31 @@ def test_evaluator_only_job_preserves_sources_and_persists_new_score(monkeypatch
     )
 
 
-@pytest.mark.parametrize("tool_name", ["   ", "x" * 256])
-def test_create_report_rejects_invalid_targets_before_storage(monkeypatch, tool_name):
+@pytest.mark.parametrize(
+    "path", ["/api/reports", "/api/reports/idempotency/sub_2026-12-18-abcdef123456"]
+)
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "   ",
+        "x" * 256,
+        "Example\nSuite",
+        "Example\rSuite",
+        "Example\tSuite",
+        "Example\x00Suite",
+        "Example\x7fSuite",
+        "Example\x85Suite",
+        "Example\u2028Suite",
+        "Example\u2029Suite",
+    ],
+)
+def test_create_report_rejects_invalid_targets_before_storage(monkeypatch, path, tool_name):
     storage_called = False
+
+    async def unexpected_admission(*_args, **_kwargs):
+        pytest.fail("Invalid targets must be rejected before report admission")
+
+    monkeypatch.setattr(api_main, "_admit_report_creation", unexpected_admission)
 
     def create_pending_report(*_args, **_kwargs):
         nonlocal storage_called
@@ -575,7 +597,7 @@ def test_create_report_rejects_invalid_targets_before_storage(monkeypatch, tool_
                 base_url="http://testserver",
             ) as client:
                 return await client.post(
-                    "/api/reports",
+                    path,
                     json={"tool_name": tool_name},
                 )
         finally:
@@ -584,13 +606,15 @@ def test_create_report_rejects_invalid_targets_before_storage(monkeypatch, tool_
     response = asyncio.run(request_report())
 
     assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "tool_name"]
     assert storage_called is False
 
 
-def test_report_create_normalizes_target_whitespace():
-    request = api_main.ReportCreate(tool_name="  Cobalt Strike  ")
+@pytest.mark.parametrize("target", ["Cobalt Strike", "X", "x" * 255, 'Équipe / 東京 "C++" (v2.1)'])
+def test_report_create_normalizes_target_whitespace(target):
+    request = api_main.ReportCreate(tool_name=f"  {target}  ")
 
-    assert request.tool_name == "Cobalt Strike"
+    assert request.tool_name == target
 
 
 def test_background_generation_marks_failed_without_leaking_detail(monkeypatch):
