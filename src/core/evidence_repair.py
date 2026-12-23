@@ -10,7 +10,12 @@ from uuid import uuid4
 from src.core.evidence_admissibility import EvidenceDisposition, _classify_indicator
 from src.core.generation_failures import EvidenceCoverageError, correction_limit_failure
 from src.core.profile_tables import CLAIM_FIELD_PATHS, flatten, resolve_lists
-from src.core.source_ledger import CLAIM_CLASS_SELECTORS, passage_catalog, passage_field_cues
+from src.core.source_ledger import (
+    CLAIM_CLASS_SELECTORS,
+    is_reported_behavior,
+    passage_catalog,
+    passage_field_cues,
+)
 from src.core.threat_profile_schema import (
     MAX_REPAIR_TARGETS,
     TargetedEvidenceCorrection,
@@ -74,14 +79,18 @@ def _indicator_cue(passage: str) -> str | None:
     return None
 
 
+def suggested_fields(passage: str) -> tuple[str, ...]:
+    """Suggest fields for a catalog passage without inferring literals from prose."""
+    indicator = _indicator_cue(passage)
+    return (indicator,) if indicator else passage_field_cues(passage)
+
+
 def _guided_targets(source_catalog: str, targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rank only choices in the exact catalog validated for this request."""
     candidates = []
     for source in json.loads(source_catalog):
         for pid, text in source["passages"].items():
-            indicator = _indicator_cue(text)
-            fields = (indicator,) if indicator else passage_field_cues(text)
-            for field in fields:
+            for field in suggested_fields(text):
                 candidates.append(
                     (text, {"claimField": field, "sourceId": source["sourceId"], "passageId": pid})
                 )
@@ -94,9 +103,15 @@ def _guided_targets(source_catalog: str, targets: list[dict[str, Any]]) -> list[
             for text, choice in candidates
             if choice["claimField"] in target["allowedFields"]
         ]
+        # At equal overlap (including a missing class), prefer an explicit
+        # observation before brevity can crowd it out with labels or literals.
         matches.sort(
             key=lambda pair: (
                 -len(tokens.intersection(re.findall(r"\w{4,}", pair[0].casefold()))),
+                not (
+                    pair[1]["claimField"] == "behavioralIndicators"
+                    and is_reported_behavior(pair[0])
+                ),
                 len(pair[0]),
             )
         )

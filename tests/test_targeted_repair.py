@@ -402,6 +402,149 @@ def test_prompt_suggests_only_supplied_field_matches():
     assert "suggestions" not in targets[0]
 
 
+@pytest.mark.parametrize("rejected", [False, True], ids=["missing", "rejected"])
+@pytest.mark.parametrize("change", ["none", "number", "qualifier"])
+def test_detection_first_suggestion_keeps_observation_and_its_source(rejected, change):
+    import json
+    from src.core.threat_profile_generator import ThreatProfileGenerator
+    from tests.conftest import build_threat_profile_data
+
+    observed = "Unusual login activity was recorded on 2 devices with possible clock skew."
+    distractors = [
+        "A fictional user triggered unusual activity.",
+        "Unusual activity was recorded only in a drill.",
+        "Unusual activity was observed in training.",
+    ]
+    source = _source(
+        "Remote access. demo.exe. sample.dll. example.exe. HTTPS callbacks. Process creation. "
+        "Monitor service creation. Isolate affected host."
+    )
+    source.update(
+        url="https://research.vendor-security.com/report", title="Malware detection report"
+    )
+    events = _source(
+        "Monitor unusual login activity. No unusual activity was recorded. "
+        "Unusual login activity. Unusual login activity may indicate trouble. "
+        + " ".join([*distractors, observed]),
+        "S2",
+    )
+    events.update(url="https://events.vendor-security.com/report", title="Malware detection report")
+    sources = [source, events]
+    passages = passage_catalog(sources)
+    assert {observed, *distractors} <= set(passages["S2"].values())
+    profile = generated_embedded_profile(build_threat_profile_data(source["url"]))
+    detection = profile["detectionAndMitigation"]
+    detection["iocs"]["filenames"] = []
+    detection["behavioralIndicators"] = []
+    before = deepcopy(profile)
+    materialize_embedded_claim_evidence(before, sources)
+    if rejected:
+        detection["behavioralIndicators"] = [_item("Unusual activity confirmed.")]
+    calls = []
+
+    def request(**kwargs):
+        calls.append(kwargs["response_format"])
+        if len(calls) == 1:
+            return SimpleNamespace(parsed=profile)
+        prompt = kwargs["messages"][0]["content"][0]["text"]
+        [target] = json.loads(
+            prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0]
+        )
+        assert target["claimClass"] == "detection_indicator"
+        assert target["claimIndex"] == (0 if rejected else None)
+        if rejected:
+            assert target["allowedFields"] == ["behavioralIndicators"]
+        assert len(target["suggestions"]) == 3
+        first = target["suggestions"][0]
+        sid, pid = first["sourceId"], first["passageId"]
+        value = passages[sid][pid]
+        assert value == observed
+        if change == "number":
+            value = value.replace("2 devices", "5 devices")
+        if change == "qualifier":
+            value = value.replace("possible ", "")
+        patch = {
+            "targetId": target["targetId"],
+            "claimField": first["claimField"],
+            "value": value,
+            "evidenceRole": "direct_evidence",
+            "supportingEvidence": [{"sourceId": sid, "passageId": pid}],
+        }
+        return SimpleNamespace(parsed={"patches": [patch]})
+
+    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
+    generator._request_model = request
+
+    def synthesize():
+        return generator._synthesize_validated_profile(
+            tool_name="Example Threat",
+            prompt="Base prompt",
+            source_catalog=_catalog(sources),
+            research_response=SimpleNamespace(),
+            research_sources=sources,
+            source_observations=[],
+            emit_progress=lambda *_: None,
+        )
+
+    if change != "none":
+        with pytest.raises(EvidenceCoverageError) as caught:
+            synthesize()
+        summary = caught.value.assessment["summary"]
+        assert summary["droppedReplacements"] == summary["remainingMissingClasses"] == 1
+        assert summary["otherDroppedItems"] == 0
+        assert "material detail or qualification changed" in " ".join(caught.value.findings)
+    else:
+        _, result, _ = synthesize()
+        claims = result["claimAttribution"]["claims"]
+        [repair] = [row for row in claims if row["claimClass"] == "detection_indicator"]
+        assert repair["claim"] == observed
+        assert (repair["claimField"], repair["claimIndex"]) == ("behavioralIndicators", 0)
+        assert repair["sourceIds"] == ["S2"]
+        assert repair["supportingEvidence"] == [
+            {
+                "sourceId": "S2",
+                "excerpt": observed,
+                "snapshotSha256": events["contentSnapshot"]["sha256"],
+            }
+        ]
+
+        assert [row for row in claims if row != repair] == before["claimAttribution"]["claims"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "field,rejected,expected",
+    [
+        ("filenames", "archive.exe", ["archive-preview.exe.", "demo.exe."]),
+        (
+            "behavioralIndicators",
+            "Repeated login failures on clients.",
+            ["Repeated login failures.", "Analysts observed unusual login activity."],
+        ),
+    ],
+)
+def test_rejected_detection_stays_in_field_and_prioritizes_matching_tokens(
+    field, rejected, expected
+):
+    import json
+    from src.core.evidence_repair import targeted_correction_request
+
+    source = _source(
+        "demo.exe. archive-preview.exe. Analysts observed unusual login activity. Repeated login failures."
+    )
+    target = {
+        "claimClass": "detection_indicator",
+        "allowedFields": [field],
+        "claimIndex": 1,
+        "rejectedValue": rejected,
+    }
+    prompt = targeted_correction_request("Example Threat", _catalog([source]), [target])
+    [guided] = json.loads(prompt.split("BEGIN REPAIR TARGETS")[1].split("END REPAIR TARGETS")[0])
+    choices = passage_catalog([source])["S1"]
+    assert all(item["claimField"] == field for item in guided["suggestions"])
+    assert [choices[item["passageId"]] for item in guided["suggestions"]] == expected
+
+
 def test_appended_destination_uses_actual_selected_field_and_original_length(threat_profile_data):
     from src.core.evidence_repair import apply_targeted_correction, repair_targets
 
