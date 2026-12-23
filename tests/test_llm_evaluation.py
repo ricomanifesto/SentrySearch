@@ -862,7 +862,9 @@ def test_parallel_enhancement_limits_work_to_five_weakest_sections():
     ]
 
 
-@pytest.mark.parametrize("model", [None, "google/gemini-2.5-flash", "example/author"])
+@pytest.mark.parametrize(
+    "model", [None, "google/gemini-helium", "google/gemini-2.5-flash", "example/author"]
+)
 def test_attested_evidence_enhancement_uses_structured_output_without_web_tools(monkeypatch, model):
     if model is None:
         monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
@@ -906,7 +908,8 @@ def test_attested_evidence_enhancement_uses_structured_output_without_web_tools(
     assert "tools" not in messages.request
     assert "payload.dll" in messages.request["messages"][0]["content"]
     assert "defender-focused" in messages.request["system"]
-    if model is None:
+    assert messages.request["model"] == (model or "google/gemini-3.5-flash-lite")
+    if model in (None, "google/gemini-helium"):
         assert messages.request["reasoning"] == {"effort": "high"}
         assert messages.request["max_tokens"] == 16384
     else:

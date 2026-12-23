@@ -660,7 +660,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
                     web_search_sources=[],
                     tool_events=[],
                     response_id="synthesis-response",
-                    model="google/gemini-helium",
+                    model="google/gemini-3.5-flash-lite",
                     provider="TestProvider",
                     usage=SimpleNamespace(
                         input_tokens=30,
@@ -711,7 +711,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "attempts": [],
     }
     assert result["_synthesis_route"] == {
-        "requested_models": ["google/gemini-helium"],
+        "requested_models": ["google/gemini-3.5-flash-lite"],
         "requested_providers": ["google-ai-studio"],
         "selected_models": [],
         "actual_models": [],
@@ -756,7 +756,7 @@ def test_generation_separates_web_research_from_structured_synthesis(
         "only": ["google-ai-studio"],
         "allow_fallbacks": False,
     }
-    assert synthesis_request["model"] == "google/gemini-helium"
+    assert synthesis_request["model"] == "google/gemini-3.5-flash-lite"
     assert "fallback_models" not in synthesis_request
     assert synthesis_request["route_purpose"] == "synthesis"
     assert synthesis_request["max_tokens"] == 65536
@@ -952,7 +952,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-helium",
+            model="google/gemini-3.5-flash-lite",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -1014,8 +1014,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     assert requests[1]["provider"] == requests[0]["provider"]
     assert "fallback_models" not in requests[0]
     assert "fallback_models" not in requests[1]
-    assert requests[0]["model"] == "google/gemini-helium"
-    assert requests[1]["model"] == "google/gemini-helium"
+    assert requests[0]["model"] == "google/gemini-3.5-flash-lite"
+    assert requests[1]["model"] == "google/gemini-3.5-flash-lite"
     assert requests[0]["session_id"] == requests[1]["session_id"]
     assert requests[0]["session_id"].startswith("sentrysearch-synthesis-")
     assert requests[0]["strict_response_schema"] is False
@@ -1063,6 +1063,8 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
         (None, False),
         (None, True),
         ("google/gemini-3.5-flash-lite", False),
+        ("google/gemini-helium", False),
+        ("google/gemini-helium", True),
         ("google/gemini-2.5-flash", False),
         ("example/author", False),
     ],
@@ -1128,12 +1130,15 @@ def test_generation_sends_canonical_evidence_correction_schema_in_json_mode(
         assert requests[2]["max_tokens"] == 8192
         assert requests[2]["messages"] == requests[1]["messages"]
     correction_request = requests[1]
-    assert correction_request["model"] == (synthesis_model or "google/gemini-helium")
+    expected_model = synthesis_model or "google/gemini-3.5-flash-lite"
+    assert requests[0]["model"] == correction_request["model"] == expected_model
     assert correction_request["provider"] == requests[0]["provider"]
     assert requests[0]["temperature"] == 0.3
     assert requests[0]["max_tokens"] == 65536
     assert correction_request["max_tokens"] == 8192
-    if synthesis_model in (None, "google/gemini-3.5-flash-lite"):
+    if expected_model in ("google/gemini-3.5-flash-lite", "google/gemini-helium"):
+        assert requests[0]["provider"]["only"] == ["google-ai-studio"]
+        assert requests[0]["provider"]["allow_fallbacks"] is False
         assert requests[0]["reasoning"] == {"effort": "high"}
         assert correction_request["reasoning"] == {"effort": "minimal"}
         assert "temperature" not in correction_request
@@ -1216,7 +1221,7 @@ def test_generation_discards_legacy_claim_when_embedded_class_coverage_remains(
             web_search_sources=[],
             tool_events=[],
             response_id=f"synthesis-{len(requests)}",
-            model="google/gemini-helium",
+            model="google/gemini-3.5-flash-lite",
             provider="TestProvider",
             usage=SimpleNamespace(
                 input_tokens=10,
@@ -1442,11 +1447,17 @@ def test_generation_stops_when_all_captured_passages_repeat(monkeypatch):
 
 
 @pytest.mark.parametrize("use_defaults", [True, False])
+@pytest.mark.parametrize("author_override", [None, "google/gemini-helium"])
 def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
-    monkeypatch, threat_profile_data, use_defaults
+    monkeypatch, threat_profile_data, use_defaults, author_override
 ):
+    monkeypatch.delenv("SENTRYSEARCH_MODEL", raising=False)
+    if author_override is None:
+        monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", author_override)
     research_model = "google/gemini-3.5-flash-lite"
-    synthesis_model = "google/gemini-helium"
+    synthesis_model = author_override or "google/gemini-3.5-flash-lite"
     primaries = (research_model, synthesis_model)
     if use_defaults:
         researcher = author = "z-ai/glm-5.3:free"
@@ -1540,8 +1551,13 @@ def test_generation_recovers_each_stage_and_starts_next_report_on_primary(
         requests.clear()
         next_report = generator.get_threat_intelligence("Example Threat")
         assert [item["model"] for item in requests] == [research_model] * 3 + [synthesis_model]
-        assert not next_report["_research_route"]["used_fallback"]
-        assert not next_report["_synthesis_route"]["used_fallback"]
+        for route, primary, count in [
+            (next_report["_research_route"], research_model, 3),
+            (next_report["_synthesis_route"], synthesis_model, 1),
+        ]:
+            assert not route["used_fallback"]
+            assert route["request_count"] == count
+            assert route["requested_models"] == route["actual_models"] == [primary]
 
 
 @pytest.mark.parametrize("denial", ["http", "refusal_part", "error_part", "filtered"])

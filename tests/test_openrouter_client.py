@@ -125,7 +125,7 @@ def test_default_authoring_models_are_pinned_to_google_ai_studio(monkeypatch):
         },
     }
     assert synthesis_request_options() == {
-        "model": "google/gemini-helium",
+        "model": "google/gemini-3.5-flash-lite",
         "free_fallback_model": "z-ai/glm-5.3:free",
         "route_purpose": "synthesis",
         "reasoning": {"effort": "high"},
@@ -436,7 +436,7 @@ def test_model_client_sends_strict_schema_and_parses_chat_completion():
 def test_model_client_uses_json_mode_and_preserves_prompt_cache_breakpoint():
     requests = []
     client = model_client(
-        [(200, chat_response('{"value":"structured"}', model="google/gemini-helium"), {})],
+        [(200, chat_response('{"value":"structured"}', model="google/gemini-3.5-flash-lite"), {})],
         requests,
     )
 
@@ -1269,7 +1269,7 @@ def test_free_alternate_is_independently_configurable_for_each_authoring_route(
         (
             200,
             {
-                **chat_response('{"value":"partial"}', model="google/gemini-helium"),
+                **chat_response('{"value":"partial"}', model="google/gemini-3.5-flash-lite"),
                 "refusal": "policy",
             },
         ),
@@ -1281,12 +1281,14 @@ def test_free_alternate_is_independently_configurable_for_each_authoring_route(
         (502, {"error": {"code": 502}}),
         (200, {"error": {"code": 429, "error_type": "rate_limit_exceeded"}}),
         (200, chat_response("invalid route", model="other/model")),
-        (200, chat_response("", model="google/gemini-helium")),
+        (200, chat_response("", model="google/gemini-3.5-flash-lite")),
         (
             200,
-            chat_response("incomplete", model="google/gemini-helium", finish_reason="length"),
+            chat_response(
+                "incomplete", model="google/gemini-3.5-flash-lite", finish_reason="length"
+            ),
         ),
-        (200, chat_response("invalid JSON", model="google/gemini-helium")),
+        (200, chat_response("invalid JSON", model="google/gemini-3.5-flash-lite")),
     ],
 )
 def test_authoring_never_replays_ambiguous_or_conflicting_responses(monkeypatch, status, body):
@@ -1469,9 +1471,11 @@ def test_authoring_accepts_consistent_text_parts_and_native_stop(monkeypatch):
         assert result.parsed == StructuredResult(value="complete")
 
 
-def test_explicit_flash_lite_author_keeps_provider_limits_and_recovery(monkeypatch):
-    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", "google/gemini-3.5-flash-lite")
+@pytest.mark.parametrize("model", ["google/gemini-3.5-flash-lite", "google/gemini-helium"])
+def test_explicit_gemini_author_keeps_provider_limits_and_recovery(monkeypatch, model):
+    monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", model)
     options = synthesis_request_options(max_tokens=4000)
+    assert options["model"] == model
     assert options["provider"] == {"only": ["google-ai-studio"], "allow_fallbacks": False}
     assert options["reasoning"] == {"effort": "high"}
     assert options["max_tokens"] == 16384
@@ -1500,7 +1504,7 @@ def test_blank_authoring_models_resolve_to_pinned_defaults(monkeypatch):
     monkeypatch.setenv("SENTRYSEARCH_MODEL", " ")
     monkeypatch.setenv("SENTRYSEARCH_SYNTHESIS_MODEL", "")
     assert research_request_options()["model"] == "google/gemini-3.5-flash-lite"
-    assert synthesis_request_options()["model"] == "google/gemini-helium"
+    assert synthesis_request_options()["model"] == "google/gemini-3.5-flash-lite"
 
 
 def _search_charge(count=2):
