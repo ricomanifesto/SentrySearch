@@ -485,3 +485,179 @@ def test_entity_only_followup_requires_a_useful_untried_destination():
     batches, _, coverage = _investigate(items, fetch)
     assert coverage["questionSignals"] == [8, 8, 8]
     assert len(batches) == 1
+
+
+_OBSERVATION = "Analysts observed unusual login activity."
+
+
+def _incident_snapshot(item, detail="Monitor unexpected service creation."):
+    return operational(
+        item,
+        "Alderstone compromise timeline includes malware detection logs, containment and impact "
+        f"{item['sourceId']}. {detail}",
+    )
+
+
+@pytest.mark.parametrize("limit,corroborate", [(6, False), (12, False), (12, True)])
+def test_complete_topics_allow_one_attempt_for_missing_observations(limit, corroborate):
+    from src.core.source_ledger import passage_catalog
+
+    initial_count = limit - limit // 3
+    items = _incident_hits()[:initial_count] + [
+        candidate(9, 2, "reports.org", "Alderstone compromise observed behavior"),
+        candidate(10, 0, "other.org", "Alderstone compromise telemetry"),
+    ]
+
+    def fetch(item):
+        if item["url"] == items[initial_count]["url"]:
+            return _incident_snapshot(item, _OBSERVATION)
+        # A repeated sentence cannot resolve uniquely, and advice is not an observation.
+        return _incident_snapshot(
+            item, f"Monitor unexpected service creation. {_OBSERVATION} {_OBSERVATION}"
+        )
+
+    def investigate(hits):
+        return run_capture(
+            hits,
+            fetch,
+            limit=limit,
+            corroborate=corroborate,
+            target="Alderstone compromise",
+            method=METHODS["dfir"],
+        )
+
+    initial, first, before = investigate(items[:initial_count])
+    assert before["questionSignals"] == [initial_count] * 3
+    assert before["remainingGaps"] == []
+    assert all(_OBSERVATION not in choices.values() for choices in passage_catalog(first).values())
+    batches, catalog, after = investigate(items)
+    selected = f"S{initial_count + 1}"
+    assert batches == [initial[0], [selected]]
+    assert after["attempts"] == initial_count + 1
+    assert after["followUpAttempts"] == 1
+    assert _OBSERVATION in passage_catalog(catalog)[selected].values()
+
+
+@pytest.mark.parametrize("detail", [_OBSERVATION, "sample.exe.", "fixed.org."])
+def test_selectable_detection_support_prevents_extra_capture(detail):
+    items = _incident_hits() + [
+        candidate(9, 1, "other.org", "Alderstone compromise observed behavior"),
+    ]
+    batches, _, _ = _investigate(items, lambda item: _incident_snapshot(item, detail))
+    assert len(batches) == 1
+
+
+def test_missing_observation_skips_indirect_duplicate_and_irrelevant_leads():
+    items = _incident_hits() + [
+        candidate(9, 1, "other.org", "Elmwood compromise observed behavior"),
+        candidate(10, 1, "news.org", "Alderstone telemetry"),
+        candidate(11, 1, "archive.org", "Alderstone compromise telemetry reprint"),
+        candidate(12, 1, "www.lab1.org", "Alderstone compromise observed behavior"),
+        candidate(13, 1, "reports.org", "Alderstone compromise detection guidance"),
+        candidate(14, 1, "redirect.org", "Alderstone compromise observed behavior"),
+    ]
+
+    def fetch(item):
+        result = _incident_snapshot(item)
+        if item["sourceId"] == "S1":
+            result["contentSnapshot"]["finalUrl"] = items[-1]["url"] + "/?utm_source=news"
+        return result
+
+    batches, _, _ = _investigate(items, fetch)
+    assert len(batches) == 1
+
+
+def test_missing_observation_does_not_displace_or_expand_a_topical_followup():
+    items = _incident_hits() + [
+        candidate(9, 0, "reports.org", "Alderstone compromise observed behavior"),
+        candidate(10, 1, "other.org", "Alderstone compromise containment"),
+    ]
+
+    def fetch(item):
+        return operational(
+            item,
+            f"Alderstone compromise timeline includes malware detection logs and impact {item['sourceId']}.",
+        )
+
+    batches, _, _ = _investigate(items, fetch)
+    assert batches[1] == ["S10"]
+
+
+def test_unavailable_observation_costs_one_attempt_without_retry_or_coverage_gain():
+    items = _shared_hits() + [
+        candidate(9, 1, "other.org", "Atlas behavioral indicators"),
+        candidate(10, 2, "reports.org", "Atlas telemetry"),
+    ]
+
+    def fetch(item):
+        if item["sourceId"] in {"S9", "S10"}:
+            return item
+        return operational(
+            item,
+            f"Atlas malware network protocol, forensic detection, campaign and containment {item['sourceId']}.",
+        )
+
+    batches, catalog, coverage = run_capture(items, fetch, corroborate=False)
+    assert batches[1:] == [["S9"]]
+    assert coverage["attempts"] == 9
+    assert coverage["operationalSources"] == 8
+    assert coverage["questionSignals"] == [8, 8, 8]
+    assert catalog[8]["evidencePurpose"] != "operational"
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "Unusual login activity may indicate trouble.",
+        "Unusual login activity.",
+        "Unusual activity was recorded only in a drill.",
+        "Unusual activity was observed in training.",
+        "A fictional user triggered unusual activity.",
+    ],
+)
+def test_behavior_hint_without_reported_observation_leaves_room_for_followup(detail):
+    items = _incident_hits() + [
+        candidate(9, 1, "other.org", "Alderstone compromise observed behavior"),
+    ]
+
+    def fetch(item):
+        return _incident_snapshot(item, _OBSERVATION if item["sourceId"] == "S9" else detail)
+
+    batches, _, coverage = _investigate(items, fetch)
+    assert batches[1:] == [["S9"]]
+    assert coverage["attempts"] == 9
+
+
+@pytest.mark.parametrize(
+    "lead,rule",
+    [
+        (
+            candidate(9, 1, "news.org", "Alderstone compromise indicators training guide"),
+            "source.training-scenario",
+        ),
+        (
+            candidate(9, 1, "example.org", "Alderstone compromise indicators"),
+            "source.reserved-example-host",
+        ),
+        (
+            candidate("rfc/rfc5737", 1, "rfc-editor.org", "Alderstone compromise indicators"),
+            "source.special-use-reference",
+        ),
+    ],
+)
+def test_observation_followup_skips_already_disqualified_lead(lead, rule):
+    items = _incident_hits() + [
+        lead,
+        candidate(10, 1, "evidence.org", "Alderstone compromise observed behavior"),
+    ]
+
+    def fetch(item):
+        if item["sourceId"] == "S10":
+            return _incident_snapshot(item, _OBSERVATION)
+        return _incident_snapshot(item)
+
+    batches, catalog, coverage = _investigate(items, fetch)
+    assert catalog[8]["evidenceRuleId"] == rule
+    assert batches[1:] == [["S10"]]
+    assert coverage["attempts"] == 9
+    assert catalog[9]["evidencePurpose"] == "operational"

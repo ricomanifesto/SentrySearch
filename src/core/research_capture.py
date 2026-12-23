@@ -10,7 +10,9 @@ from urllib.parse import unquote, urlsplit
 
 from src.core.evidence_admissibility import contains_virtual_event_promotion
 from src.core.evidence_grounding import build_affirmative_evidence_index
+from src.core.evidence_repair import suggested_fields
 from src.core.research_plan import DEFAULT_RESEARCH, Method
+from src.core.source_ledger import CLAIM_CLASS_SELECTORS, is_reported_behavior, passage_catalog
 from src.core.source_snapshot import MAX_SNAPSHOT_SOURCES
 from src.core.source_urls import attestation_match_key
 
@@ -273,20 +275,26 @@ def _focus_hosts(admitted: list[Source], index: int) -> set[str]:
     return {_host(item) for item in _distinct_snapshots(matches)}
 
 
-def _gap_priority(item: Source, target: str, weak: SignalSupport) -> int:
+def _lead_words(item: Source, target: str) -> set[str]:
     """Use search metadata to choose what to inspect, never to establish coverage."""
-    if not weak or _priority(item, target)[1] < 0:
-        return 0
+    if _priority(item, target)[1] < 0:
+        return set()
     description = f"{item.get('title', '')} {unquote(urlsplit(item['url']).path)}".casefold()
     description = re.sub(r"[-_/]+", " ", description)
     entity = _incident_entity(target)
     subject = (entity or target).strip().casefold().replace("-", " ")
     if not re.search(r"(?<!\w)" + re.escape(subject) + r"(?!\w)", description):
-        return 0
+        return set()
     words = set(re.findall(r"\w+", description))
     if entity and not words.intersection(
         {"breach", "incident", "attack", "cyberattack", "compromise", "compromised", "unauthorized"}
     ):
+        return set()
+    return words
+
+
+def _gap_priority(item: Source, target: str, weak: SignalSupport) -> int:
+    if not weak or not (words := _lead_words(item, target)):
         return 0
     # An explicit cue for a missing field outranks a general hit from the same search.
     host = _host(item)
@@ -299,6 +307,23 @@ def _gap_priority(item: Source, target: str, weak: SignalSupport) -> int:
         if i in item.get("focusIndexes", []):
             priority = 1
     return priority
+
+
+_OBSERVATION_CUES = frozenset(
+    "observation observations telemetry anomalies behavior behaviors behaviour behaviours "
+    "indicator indicators ioc iocs".split()
+)
+
+
+def _has_detection_candidate(catalog: list[Source]) -> bool:
+    """Use the same selectable passages as synthesis, without accepting any claim."""
+    return any(
+        field in CLAIM_CLASS_SELECTORS["detection_indicator"]
+        and (field != "behavioralIndicators" or is_reported_behavior(text))
+        for passages in passage_catalog(catalog).values()
+        for text in passages.values()
+        for field in suggested_fields(text)
+    )
 
 
 def capture_evidence(
@@ -333,12 +358,11 @@ def capture_evidence(
         by_focus = {i: _focus_hosts(admitted, i) for i in range(len(FOCUSES))}
         minimum = 2 if corroborate else 1
         tried = {attestation_match_key(_destination(item)) for item in captured.values()}
+        untried = [item for item in untried if attestation_match_key(item["url"]) not in tried]
         useful = []
         targeted = {}
         weak = {i: entry for i, entry in support.items() if len(entry[1]) < minimum}
         for item in untried:
-            if attestation_match_key(item["url"]) in tried:
-                continue
             host = _host(item)
             focus_gap = any(
                 not coverage["questionSignals"][i]
@@ -351,6 +375,25 @@ def capture_evidence(
             targeted[item["sourceId"]] = priority
             useful.append(item)
         followup = _select(useful, limit - len(initial), target, admitted, targeted)
+        # Only spend a spare attempt after the ordinary coverage checks are satisfied.
+        if not followup and not weak and not coverage["remainingGaps"] and len(initial) < limit:
+            tried_hosts = {_host(item) for item in [*initial, *captured.values()]}
+            # URL and title checks can already disqualify an uncaptured source.
+            pending = {
+                item["sourceId"]
+                for item in catalog
+                if item.get("evidenceRuleId") == "source.intent-unverified"
+            }
+            cues = _OBSERVATION_CUES.difference(re.findall(r"\w+", target.casefold()))
+            leads = [
+                item
+                for item in untried
+                if item["sourceId"] in pending
+                and _host(item) not in tried_hosts
+                and cues.intersection(_lead_words(item, target))
+            ]
+            if leads and not _has_detection_candidate(catalog):
+                followup = _select(leads, 1, target, admitted)
         if followup:
             catalog, admitted = inspect(followup)
             coverage, _ = _coverage(admitted, corroborate, target, method)
