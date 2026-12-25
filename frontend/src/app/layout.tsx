@@ -3,6 +3,7 @@ import { Inter, Newsreader } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/lib/providers";
 import { Navigation } from "@/components/layout/navigation";
+import { ROOT_STRUCTURED_DATA, serializeJsonLd } from "@/lib/structured-data";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -56,28 +57,6 @@ export const metadata: Metadata = {
   },
 };
 
-const structuredData = {
-  "@context": "https://schema.org",
-  "@type": "WebApplication",
-  name: "SentrySearch",
-  url: "https://sentrysearch.ricomanifesto.com/",
-  description:
-    "SentrySearch turns scattered threat research into source-backed security profiles for malware, attack tools, and targeted technologies, with persistent reports, report-library search, and detection guidance in one workspace.",
-  applicationCategory: "SecurityApplication",
-  operatingSystem: "Web",
-  author: {
-    "@type": "Person",
-    name: "Michael Rico",
-    url: "https://ricomanifesto.com/",
-  },
-  publisher: {
-    "@type": "Organization",
-    name: "Rico Manifesto",
-    url: "https://ricomanifesto.com/",
-  },
-  codeRepository: "https://github.com/ricomanifesto/SentrySearch",
-};
-
 const themeScript = `(function(){try{var t=localStorage.getItem('theme');var d=t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;if(d)document.documentElement.classList.add('dark');}catch(e){}})();`;
 
 export default function RootLayout({
@@ -91,7 +70,7 @@ export default function RootLayout({
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(structuredData).replace(/</g, "\\u003c"),
+            __html: serializeJsonLd(ROOT_STRUCTURED_DATA),
           }}
         />
       </head>

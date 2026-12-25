@@ -9,6 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const layoutPath = resolve(here, '../src/app/layout.tsx');
 const samplePagePath = resolve(here, '../src/app/sample/page.tsx');
 const sandboxLayoutPath = resolve(here, '../src/app/sandbox/layout.tsx');
+const structuredDataPath = resolve(here, '../src/lib/structured-data.ts');
 const robotsPath = resolve(here, '../src/app/robots.ts');
 const sitemapPath = resolve(here, '../src/app/sitemap.ts');
 const socialPreviewPath = resolve(here, '../public/social-preview.png');
@@ -22,6 +23,7 @@ const [
   layout,
   samplePage,
   sandboxLayout,
+  structuredData,
   robots,
   sitemap,
   socialPreviewBuffer,
@@ -35,6 +37,7 @@ const [
   readFile(layoutPath, 'utf8'),
   readFile(samplePagePath, 'utf8'),
   readFile(sandboxLayoutPath, 'utf8'),
+  readFile(structuredDataPath, 'utf8'),
   readFile(robotsPath, 'utf8'),
   readFile(sitemapPath, 'utf8'),
   readFile(socialPreviewPath),
@@ -272,7 +275,7 @@ const expectations = [
   },
   {
     name: 'removes the incorrect unhyphenated hostname',
-    source: `${layout}\n${samplePage}\n${sandboxLayout}\n${robots}\n${sitemap}`,
+    source: `${layout}\n${samplePage}\n${sandboxLayout}\n${structuredData}\n${robots}\n${sitemap}`,
     absentPattern: /https:\/\/sentrysearch\.vercel\.app/,
   },
   {
@@ -316,24 +319,24 @@ const expectations = [
     pattern: /twitter:\s*\{[\s\S]*card:\s*['"]summary_large_image['"][\s\S]*title:\s*SANDBOX_METADATA_TITLE[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*images:\s*\[\s*['"]\/social-preview\.png['"]\s*\][\s\S]*\}/,
   },
   {
-    name: 'publishes SoftwareApplication structured data with authorship and repository on /sandbox',
-    source: sandboxLayout,
-    pattern: /['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*author:\s*\{[\s\S]*name:\s*['"]Michael Rico['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"][\s\S]*\}[\s\S]*publisher:\s*\{[\s\S]*name:\s*['"]Rico Manifesto['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"][\s\S]*\}[\s\S]*codeRepository:\s*['"]https:\/\/github\.com\/ricomanifesto\/SentrySearch['"][\s\S]*type="application\/ld\+json"/,
+    name: 'publishes SoftwareApplication structured data with canonical authorship and repository on /sandbox',
+    source: `${sandboxLayout}\n${structuredData}`,
+    pattern: /buildSandboxStructuredData\(\{[\s\S]*name:\s*SANDBOX_METADATA_TITLE[\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*\}\);[\s\S]*type="application\/ld\+json"[\s\S]*serializeJsonLd\(sandboxStructuredData\)[\s\S]*['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*isPartOf:\s*\{[\s\S]*sameAs:\s*REPOSITORY_URL[\s\S]*\}[\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
   },
   {
-    name: 'publishes WebApplication structured data',
-    source: layout,
-    pattern: /['"]@type['"]:\s*['"]WebApplication['"]/,
+    name: 'publishes WebApplication structured data from root layout via safe JSON-LD serialization',
+    source: `${layout}\n${structuredData}`,
+    pattern: /type="application\/ld\+json"[\s\S]*serializeJsonLd\(ROOT_STRUCTURED_DATA\)[\s\S]*export const ROOT_STRUCTURED_DATA = \{[\s\S]*['"]@type['"]:\s*['"]WebApplication['"][\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
   },
   {
-    name: 'links structured data authorship to Michael Rico',
-    source: layout,
-    pattern: /author:\s*\{[\s\S]*name:\s*['"]Michael Rico['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"]/,
+    name: 'binds structured data authorship to canonical Michael Rico @id and profile sameAs links',
+    source: structuredData,
+    pattern: /export const CANONICAL_AUTHOR_ID = ['"]https:\/\/ricomanifesto\.com\/#michael-rico['"];[\s\S]*export const CANONICAL_AUTHOR_SAME_AS = \[[\s\S]*['"]https:\/\/github\.com\/ricomanifesto['"][\s\S]*['"]https:\/\/www\.linkedin\.com\/in\/ricomanifesto['"][\s\S]*['"]https:\/\/x\.com\/ricomanifesto['"][\s\S]*\][\s\S]*export const CANONICAL_AUTHOR = \{[\s\S]*['"]@type['"]:\s*['"]Person['"][\s\S]*['"]@id['"]:\s*CANONICAL_AUTHOR_ID[\s\S]*name:\s*['"]Michael Rico['"][\s\S]*url:\s*['"]https:\/\/ricomanifesto\.com\/['"][\s\S]*sameAs:/,
   },
   {
-    name: 'declares the application repository in structured data',
-    source: layout,
-    pattern: /codeRepository:\s*['"]https:\/\/github\.com\/ricomanifesto\/SentrySearch['"]/,
+    name: 'declares the canonical GitHub repository URL and safe JSON-LD serializer',
+    source: structuredData,
+    pattern: /export const REPOSITORY_URL = ['"]https:\/\/github\.com\/ricomanifesto\/SentrySearch['"];[\s\S]*export function serializeJsonLd[\s\S]*\\u003c[\s\S]*\\u003e[\s\S]*\\u0026/,
   },
   {
     name: 'serves an origin-level crawler policy',

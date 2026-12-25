@@ -1,5 +1,9 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import {
+  buildSandboxStructuredData,
+  serializeJsonLd,
+} from '@/lib/structured-data';
 
 const SANDBOX_CANONICAL_URL = 'https://sentrysearch.ricomanifesto.com/sandbox';
 const SANDBOX_METADATA_TITLE =
@@ -37,32 +41,11 @@ export const metadata: Metadata = {
   },
 };
 
-const sandboxStructuredData = {
-  '@context': 'https://schema.org',
-  '@type': 'SoftwareApplication',
+const sandboxStructuredData = buildSandboxStructuredData({
   name: SANDBOX_METADATA_TITLE,
   url: SANDBOX_CANONICAL_URL,
   description: SANDBOX_METADATA_DESCRIPTION,
-  applicationCategory: 'SecurityApplication',
-  operatingSystem: 'Web',
-  isAccessibleForFree: true,
-  isPartOf: {
-    '@type': 'WebApplication',
-    name: 'SentrySearch',
-    url: 'https://sentrysearch.ricomanifesto.com/',
-  },
-  author: {
-    '@type': 'Person',
-    name: 'Michael Rico',
-    url: 'https://ricomanifesto.com/',
-  },
-  publisher: {
-    '@type': 'Organization',
-    name: 'Rico Manifesto',
-    url: 'https://ricomanifesto.com/',
-  },
-  codeRepository: 'https://github.com/ricomanifesto/SentrySearch',
-};
+});
 
 export default function SandboxLayout({
   children,
@@ -74,7 +57,7 @@ export default function SandboxLayout({
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify(sandboxStructuredData).replace(/</g, '\\u003c'),
+          __html: serializeJsonLd(sandboxStructuredData),
         }}
       />
       {children}

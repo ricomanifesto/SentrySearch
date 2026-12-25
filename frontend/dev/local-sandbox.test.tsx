@@ -681,15 +681,29 @@ test('SandboxLayout exports self-canonical metadata, valid JSON-LD, and aligns w
     ...layoutHtml.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),
   ];
   assert.equal(ldJsonMatches.length, 1, 'Expected exactly one JSON-LD script in SandboxLayout');
+  assert.doesNotMatch(ldJsonMatches[0][1], /[<>]/, 'JSON-LD script body must escape angle brackets');
   const parsedLd = JSON.parse(ldJsonMatches[0][1]) as Record<string, unknown>;
   assert.equal(parsedLd['@context'], 'https://schema.org');
   assert.equal(parsedLd['@type'], 'SoftwareApplication');
   assert.equal(parsedLd.url, canonicalUrl);
   assert.equal(parsedLd.codeRepository, 'https://github.com/ricomanifesto/SentrySearch');
+  assert.equal(parsedLd.sameAs, 'https://github.com/ricomanifesto/SentrySearch');
+  assert.deepEqual(parsedLd.isPartOf, {
+    '@type': 'WebApplication',
+    name: 'SentrySearch',
+    url: 'https://sentrysearch.ricomanifesto.com/',
+    sameAs: 'https://github.com/ricomanifesto/SentrySearch',
+  });
   assert.deepEqual(parsedLd.author, {
     '@type': 'Person',
+    '@id': 'https://ricomanifesto.com/#michael-rico',
     name: 'Michael Rico',
     url: 'https://ricomanifesto.com/',
+    sameAs: [
+      'https://github.com/ricomanifesto',
+      'https://www.linkedin.com/in/ricomanifesto',
+      'https://x.com/ricomanifesto',
+    ],
   });
   assert.deepEqual(parsedLd.publisher, {
     '@type': 'Organization',
