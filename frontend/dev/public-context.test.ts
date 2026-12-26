@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import nextConfig from '../next.config';
 import {
   buildLlmsTxt,
   buildSampleReportMarkdown,
@@ -110,6 +111,19 @@ test('buildSampleReportMarkdown emits portable citations and truthful abridged f
   );
 
   assert.match(markdown, /Public sample disclosure[\s\S]*## Executive Summary[\s\S]*## Mitigation Priorities[\s\S]*## Profile Metadata[\s\S]*## Sample Record Metadata[\s\S]*## Sources/);
+  assert.ok(
+    markdown.includes(
+      [
+        '## Sample Record Metadata',
+        '',
+        '- author: [Michael Rico](https://ricomanifesto.com/)',
+        '- source_repository: https://github.com/ricomanifesto/SentrySearch',
+        '- canonical_html_url: https://sentrysearch.ricomanifesto.com/sample',
+        '- canonical_markdown_url: https://sentrysearch.ricomanifesto.com/sample.md',
+      ].join('\n'),
+    ),
+    'Expected Sample Record Metadata to open with author, source_repository, and canonical URLs',
+  );
   assert.equal(markdown.match(/^# Cobalt Strike$/gm)?.length, 1);
   assert.ok(!markdown.includes('sentrysearch.vercel.app'));
   assert.ok(!markdown.includes('\u2014'));
@@ -146,11 +160,42 @@ test('GET /sample.md serves static portable markdown twin', async () => {
   const response = await getSampleMarkdown();
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.equal(
+    response.headers.get('link'),
+    '<https://sentrysearch.ricomanifesto.com/sample>; rel="canonical"',
+  );
 
   const body = await response.text();
   assert.equal(body, buildSampleReportMarkdown());
+  assert.ok(body.includes('- author: [Michael Rico](https://ricomanifesto.com/)'));
+  assert.ok(body.includes('- source_repository: https://github.com/ricomanifesto/SentrySearch'));
   assert.ok(!body.includes('(#source-S'));
   assert.ok(body.includes('evidence_admissibility_status: unassessed'));
   assert.ok(!body.includes('sentrysearch.vercel.app'));
   assert.ok(!body.includes('\u2014'));
+});
+
+test('next.config headers advertise RFC 8288 discovery links on public HTML routes', async () => {
+  assert.equal(typeof nextConfig.headers, 'function');
+
+  const rules = await nextConfig.headers!();
+  const linkBySource = new Map(
+    rules.map((rule) => [
+      rule.source,
+      rule.headers.find((header) => header.key.toLowerCase() === 'link')?.value,
+    ]),
+  );
+
+  assert.equal(
+    linkBySource.get('/'),
+    '</llms.txt>; rel="alternate"; type="text/plain"; title="LLM Context Index"',
+  );
+  assert.equal(
+    linkBySource.get('/sandbox'),
+    '</llms.txt>; rel="alternate"; type="text/plain"; title="LLM Context Index"',
+  );
+  assert.equal(
+    linkBySource.get('/sample'),
+    '</sample.md>; rel="alternate"; type="text/markdown"; title="Public Sample Report (Markdown)", </llms.txt>; rel="alternate"; type="text/plain"; title="LLM Context Index"',
+  );
 });

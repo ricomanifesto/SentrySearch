@@ -1,6 +1,7 @@
 import type { ReportDetail } from './api-contracts';
 import { portableCitations } from './portable-markdown';
 import { SAMPLE_REPORT } from './sample-report';
+import { CANONICAL_AUTHOR, REPOSITORY_URL } from './structured-data';
 
 export const SITE_ORIGIN = 'https://sentrysearch.ricomanifesto.com';
 export const NEWSLETTER_URL = 'https://newsletter.ricomanifesto.com/';
@@ -132,6 +133,8 @@ export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT):
   const metadataLines = [
     '## Sample Record Metadata',
     '',
+    `- author: [${CANONICAL_AUTHOR.name}](${CANONICAL_AUTHOR.url})`,
+    `- source_repository: ${REPOSITORY_URL}`,
     `- canonical_html_url: ${SITE_ORIGIN}/sample`,
     `- canonical_markdown_url: ${SITE_ORIGIN}/sample.md`,
     `- report_id: ${report.id}`,
