@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import logging
+import math
 import random
 import time
 from typing import Any, TypeVar
@@ -41,6 +44,9 @@ def call_with_model_retry(
     policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
     jitter: Callable[[float, float], float] = random.uniform,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    on_retryable_error: Callable[[ModelRetryableError, float], None] | None = None,
 ) -> Result:
     """Run a request, retrying only explicitly transient provider failures."""
 
@@ -48,9 +54,6 @@ def call_with_model_retry(
         try:
             return request()
         except ModelRetryableError as error:
-            if attempt + 1 == policy.max_attempts:
-                raise
-
             retry_after = _retry_after_seconds(error)
             if retry_after is not None:
                 delay = min(retry_after + jitter(1, 3), policy.max_delay_seconds)
@@ -59,6 +62,17 @@ def call_with_model_retry(
                     policy.base_delay_seconds * (2**attempt) + jitter(1, 5),
                     policy.max_delay_seconds,
                 )
+
+            if on_retryable_error is not None:
+                on_retryable_error(error, retry_after if retry_after is not None else delay)
+
+            if attempt + 1 == policy.max_attempts:
+                raise
+
+            if deadline is not None:
+                remaining = deadline - clock()
+                if remaining <= 0 or remaining <= delay:
+                    raise
 
             logger.warning(
                 "%s hit a retryable provider error; retrying in %.1f seconds (%d/%d)",
@@ -72,16 +86,40 @@ def call_with_model_retry(
     raise AssertionError("retry loop exited without a result")
 
 
-def _retry_after_seconds(error: ModelRetryableError) -> float | None:
+def _retry_after_seconds(
+    error: ModelRetryableError,
+    *,
+    now: datetime | None = None,
+) -> float | None:
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", {}) if response else {}
     value = headers.get("retry-after")
     if value is None:
         return None
-    try:
-        return max(0, float(value))
-    except (TypeError, ValueError):
+    raw = str(value).strip()
+    if not raw:
         return None
+    try:
+        numeric = float(raw)
+        if not math.isfinite(numeric):
+            return None
+        return max(0.0, numeric)
+    except (TypeError, ValueError):
+        pass
+    try:
+        parsed = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parsed.astimezone(timezone.utc)
+    reference = now if now is not None else datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    else:
+        reference = reference.astimezone(timezone.utc)
+    return max(0.0, (parsed - reference).total_seconds())
 
 
 class RetryingModelRequests:

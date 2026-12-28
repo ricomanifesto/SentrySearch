@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from html.parser import HTMLParser
+import http.cookiejar
+import ipaddress
+import re
 import socket
+import time
 from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin
 
 import httpx
 
@@ -21,11 +26,29 @@ MAX_SNAPSHOT_SOURCES = 12
 MAX_SNAPSHOT_BYTES = 1_048_576
 MAX_REDIRECTS = 3
 SNAPSHOT_WORKERS = 6
+MAX_SNAPSHOT_WALL_SECONDS = 10.0
+MAX_SNAPSHOT_BATCH_SECONDS = 20.0
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class SourceSnapshotError(ValueError):
     """Raised when a source cannot be captured within the safety boundary."""
+
+
+class _DiscardCookieJar(http.cookiejar.CookieJar):
+    """Cookie jar that never stores or replays cookies across untrusted hosts."""
+
+    def extract_cookies(self, response: Any, request: Any) -> None:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidatedDestination:
+    canonical_url: str
+    pinned_url: httpx.URL
+    host_header: str
+    sni_hostname: str
 
 
 class _TextLimitReached(Exception):
@@ -130,37 +153,63 @@ def visible_source_text(value: str, *, limit: int | None = None) -> str:
     return text if limit is None else text[:limit]
 
 
+def _parse_and_check_raw_url(raw_url: str) -> httpx.URL:
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise SourceSnapshotError("Source snapshot requires an HTTP or HTTPS URL")
+    if _CONTROL_CHARS_RE.search(cleaned):
+        raise SourceSnapshotError("Source snapshot URL cannot contain control characters")
+    try:
+        parsed = httpx.URL(cleaned)
+    except httpx.InvalidURL as error:
+        raise SourceSnapshotError("Source snapshot URL is malformed") from error
+    if parsed.scheme not in {"http", "https"} or not parsed.host:
+        raise SourceSnapshotError("Source snapshot requires an HTTP or HTTPS URL")
+    if parsed.userinfo or b"@" in parsed.netloc:
+        raise SourceSnapshotError("Source snapshot URLs cannot contain credentials")
+    if "%" in parsed.host or b"%" in parsed.raw_host:
+        raise SourceSnapshotError("Source hostname is invalid")
+    default_port = 443 if parsed.scheme == "https" else 80
+    if parsed.port not in (None, default_port):
+        raise SourceSnapshotError("Source snapshot only allows default HTTP/HTTPS ports")
+    return parsed
+
+
 def _github_raw_url(url: str) -> str:
-    parsed = urlsplit(url)
-    if parsed.hostname not in {"github.com", "www.github.com"}:
-        return url
+    cleaned = url.strip()
+    if not cleaned or _CONTROL_CHARS_RE.search(cleaned):
+        return cleaned
+    try:
+        parsed = httpx.URL(cleaned)
+    except httpx.InvalidURL:
+        return cleaned
+    if parsed.userinfo or b"@" in parsed.netloc:
+        return cleaned
+    if parsed.host not in {"github.com", "www.github.com"}:
+        return cleaned
     parts = [part for part in parsed.path.split("/") if part]
     if len(parts) < 5 or parts[2] != "blob":
-        return url
+        return cleaned
     owner, repository, _, revision, *path = parts
-    return urlunsplit(
-        (
-            "https",
-            "raw.githubusercontent.com",
-            f"/{owner}/{repository}/{revision}/{'/'.join(path)}",
-            "",
-            "",
+    return str(
+        httpx.URL(
+            scheme="https",
+            host="raw.githubusercontent.com",
+            path=f"/{owner}/{repository}/{revision}/{'/'.join(path)}",
         )
     )
 
 
-def _validate_public_url(url: str) -> str:
-    parsed = urlsplit(url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise SourceSnapshotError("Source snapshot requires an HTTP or HTTPS URL")
-    if parsed.username or parsed.password:
-        raise SourceSnapshotError("Source snapshot URLs cannot contain credentials")
+def _validate_public_destination(url: str) -> _ValidatedDestination:
+    parsed = _parse_and_check_raw_url(url)
+    default_port = 443 if parsed.scheme == "https" else 80
+    host = parsed.host
     try:
         addresses = {
             item[4][0]
             for item in socket.getaddrinfo(
-                parsed.hostname,
-                parsed.port or (443 if parsed.scheme == "https" else 80),
+                host,
+                default_port,
                 type=socket.SOCK_STREAM,
             )
         }
@@ -171,7 +220,28 @@ def _validate_public_url(url: str) -> str:
     for value in addresses:
         if not isinstance(value, str) or not is_public_unicast_ip(value):
             raise SourceSnapshotError("Source hostname resolves to non-public infrastructure")
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
+
+    ipv4 = sorted(addr for addr in addresses if ipaddress.ip_address(addr).version == 4)
+    pinned_ip = ipv4[0] if ipv4 else sorted(addresses)[0]
+
+    canonical_url_obj = parsed.copy_with(
+        port=None,
+        path=parsed.path or "/",
+        fragment=None,
+    )
+    pinned_url = canonical_url_obj.copy_with(host=pinned_ip)
+    host_header = f"[{host}]" if ":" in host else host
+    sni_hostname = parsed.raw_host.decode("ascii") if parsed.raw_host else host
+    return _ValidatedDestination(
+        canonical_url=str(canonical_url_obj),
+        pinned_url=pinned_url,
+        host_header=host_header,
+        sni_hostname=sni_hostname,
+    )
+
+
+def _validate_public_url(url: str) -> str:
+    return _validate_public_destination(url).canonical_url
 
 
 def _response_text(response: httpx.Response, body: bytes) -> str:
@@ -191,7 +261,10 @@ def _response_text(response: httpx.Response, body: bytes) -> str:
 def _build_snapshot_client() -> httpx.Client:
     return httpx.Client(
         follow_redirects=False,
+        trust_env=False,
         timeout=httpx.Timeout(6.0, connect=2.0),
+        limits=httpx.Limits(max_keepalive_connections=0),
+        cookies=_DiscardCookieJar(),
         verify=default_verify_context(),
         headers={
             "User-Agent": (
@@ -210,29 +283,50 @@ def capture_source_snapshot(
     *,
     client: httpx.Client | None = None,
     now: datetime | None = None,
+    max_wall_seconds: float = MAX_SNAPSHOT_WALL_SECONDS,
+    monotonic_clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Capture one public text source with bounded redirects, bytes, and time."""
 
-    requested_url = _github_raw_url(str(source.get("url") or "").strip())
+    raw_url = str(source.get("url") or "").strip()
+    requested_url = _github_raw_url(raw_url)
     captured_at = (now or datetime.now(UTC)).isoformat()
     owned_client = client is None
     active_client = client if client is not None else _build_snapshot_client()
+    deadline = monotonic_clock() + max_wall_seconds
     try:
         current_url = requested_url
+        final_canonical_url = requested_url
         response: httpx.Response | None = None
         for _ in range(MAX_REDIRECTS + 1):
-            current_url = _validate_public_url(current_url)
-            with active_client.stream("GET", current_url) as streamed:
+            remaining = deadline - monotonic_clock()
+            if remaining <= 0:
+                raise SourceSnapshotError("Source snapshot exceeded wall-clock deadline")
+            destination = _validate_public_destination(current_url)
+            final_canonical_url = destination.canonical_url
+            remaining = deadline - monotonic_clock()
+            if remaining <= 0:
+                raise SourceSnapshotError("Source snapshot exceeded wall-clock deadline")
+            hop_timeout = httpx.Timeout(min(6.0, remaining), connect=min(2.0, remaining))
+            with active_client.stream(
+                "GET",
+                destination.pinned_url,
+                headers={"Host": destination.host_header},
+                extensions={"sni_hostname": destination.sni_hostname},
+                timeout=hop_timeout,
+            ) as streamed:
                 if streamed.status_code in {301, 302, 303, 307, 308}:
                     location = streamed.headers.get("location")
                     if not location:
                         raise SourceSnapshotError("Source redirect did not provide a location")
-                    current_url = urljoin(current_url, location)
+                    current_url = urljoin(destination.canonical_url, location)
                     continue
                 streamed.raise_for_status()
                 chunks: list[bytes] = []
                 byte_count = 0
                 for chunk in streamed.iter_bytes():
+                    if monotonic_clock() > deadline:
+                        raise SourceSnapshotError("Source snapshot exceeded wall-clock deadline")
                     byte_count += len(chunk)
                     if byte_count > MAX_SNAPSHOT_BYTES:
                         raise SourceSnapshotError("Source exceeded the snapshot byte limit")
@@ -259,7 +353,7 @@ def capture_source_snapshot(
         return {
             "status": "captured",
             "capturedAt": captured_at,
-            "finalUrl": str(response.url),
+            "finalUrl": final_canonical_url,
             "contentType": response.headers.get("content-type", "Unknown").split(";", 1)[0],
             "sha256": sha256(text.encode("utf-8")).hexdigest(),
             "text": text,
@@ -285,6 +379,8 @@ def capture_source_snapshots(
     sources: Iterable[Mapping[str, Any]],
     *,
     fetcher: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    batch_timeout_seconds: float = MAX_SNAPSHOT_BATCH_SECONDS,
+    monotonic_clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
     """Enrich a bounded source catalog concurrently while preserving source order."""
 
@@ -292,42 +388,74 @@ def capture_source_snapshots(
     batch = source_list[:MAX_SNAPSHOT_SOURCES]
     captured: dict[int, Mapping[str, Any]] = {}
 
+    def _timeout_record(index: int) -> dict[str, Any]:
+        return {
+            "status": "unavailable",
+            "capturedAt": datetime.now(UTC).isoformat(),
+            "finalUrl": str(source_list[index].get("url") or ""),
+            "contentType": None,
+            "sha256": None,
+            "text": None,
+            "pageAge": str(
+                source_list[index].get("page_age") or source_list[index].get("pageAge") or ""
+            ).strip()
+            or None,
+            "reason": "Source snapshot batch deadline exceeded",
+        }
+
     def _collect(
         executor: ThreadPoolExecutor,
         submit_source: Callable[[Mapping[str, Any]], Any],
     ) -> None:
+        batch_deadline = monotonic_clock() + batch_timeout_seconds
         futures = {
             executor.submit(submit_source, source): index for index, source in enumerate(batch)
         }
-        for future in as_completed(futures):
-            index = futures[future]
-            try:
-                captured[index] = future.result()
-            except Exception as error:  # pragma: no cover - defensive fetcher boundary
-                captured[index] = {
-                    "status": "unavailable",
-                    "capturedAt": datetime.now(UTC).isoformat(),
-                    "finalUrl": str(source_list[index].get("url") or ""),
-                    "contentType": None,
-                    "sha256": None,
-                    "text": None,
-                    "pageAge": None,
-                    "reason": f"Snapshot worker failed: {type(error).__name__}",
-                }
+        try:
+            remaining = max(0.0, batch_deadline - monotonic_clock())
+            for future in as_completed(futures, timeout=remaining):
+                index = futures[future]
+                try:
+                    captured[index] = future.result()
+                except Exception as error:  # pragma: no cover - defensive fetcher boundary
+                    captured[index] = {
+                        "status": "unavailable",
+                        "capturedAt": datetime.now(UTC).isoformat(),
+                        "finalUrl": str(source_list[index].get("url") or ""),
+                        "contentType": None,
+                        "sha256": None,
+                        "text": None,
+                        "pageAge": None,
+                        "reason": f"Snapshot worker failed: {type(error).__name__}",
+                    }
+        except FuturesTimeoutError:
+            for future, index in futures.items():
+                if index not in captured:
+                    future.cancel()
+                    captured[index] = _timeout_record(index)
 
     if batch:
         if fetcher is not None:
-            with ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as executor:
+            executor = ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS)
+            try:
                 _collect(executor, fetcher)
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
         else:
-            with (
-                _build_snapshot_client() as shared_client,
-                ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as executor,
-            ):
+            shared_client = _build_snapshot_client()
+            executor = ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS)
+            try:
                 _collect(
                     executor,
-                    lambda source: capture_source_snapshot(source, client=shared_client),
+                    lambda source: capture_source_snapshot(
+                        source,
+                        client=shared_client,
+                        monotonic_clock=monotonic_clock,
+                    ),
                 )
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+                shared_client.close()
 
     enriched: list[dict[str, Any]] = []
     for index, source in enumerate(source_list):

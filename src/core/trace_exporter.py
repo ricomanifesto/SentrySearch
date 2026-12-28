@@ -8,7 +8,9 @@ Captures detailed traces of the threat intelligence generation process including
 Exports traces in the format expected by SentrySearch-Annotator tool.
 """
 
+from collections.abc import Callable
 import json
+import time
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -30,17 +32,33 @@ logger = logging.getLogger(__name__)
 class TraceExporter:
     """Exports SentrySearch execution traces for annotator tool integration"""
 
-    def __init__(self, export_dir: str = "./traces"):
+    def __init__(
+        self,
+        export_dir: str = "./traces",
+        *,
+        monotonic_clock: Callable[[], float] | None = None,
+        wall_clock: Callable[[], datetime] | None = None,
+    ):
         """Initialize trace exporter
 
         Args:
             export_dir: Directory to export trace files
+            monotonic_clock: Optional monotonic clock source for elapsed durations
+            wall_clock: Optional wall-clock source for human timestamps
         """
         self.export_dir = Path(export_dir)
         self.export_dir.mkdir(parents=True, exist_ok=True)
+        self._monotonic_clock = monotonic_clock
+        self._wall_clock = wall_clock
         self._current_trace: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
             f"trace_{id(self)}", default=None
         )
+
+    def _now_mono(self) -> float:
+        return self._monotonic_clock() if self._monotonic_clock is not None else time.monotonic()
+
+    def _now_wall(self) -> datetime:
+        return self._wall_clock() if self._wall_clock is not None else datetime.now(timezone.utc)
 
     @property
     def current_trace(self) -> Optional[Dict[str, Any]]:
@@ -60,7 +78,12 @@ class TraceExporter:
             Trace ID for this execution
         """
         trace_id = str(uuid.uuid4())
-        self.current_trace = new_trace(trace_id, tool_name, datetime.now(timezone.utc))
+        self.current_trace = new_trace(
+            trace_id,
+            tool_name,
+            self._now_wall(),
+            start_mono=self._now_mono(),
+        )
 
         logger.debug("Started trace %s for %s", trace_id, tool_name)
         return trace_id
@@ -68,16 +91,25 @@ class TraceExporter:
     def log_stage_start(self, stage_name: str):
         """Log the start of a processing stage"""
         if self.current_trace and stage_name in self.current_trace["stages"]:
-            self.current_trace["stages"][stage_name]["start_time"] = datetime.now(timezone.utc)
+            stage_data = self.current_trace["stages"][stage_name]
+            stage_data["start_time"] = self._now_wall()
+            stage_data["_start_mono"] = self._now_mono()
 
     def log_stage_end(self, stage_name: str, **kwargs):
         """Log the end of a processing stage with optional metadata"""
         if self.current_trace and stage_name in self.current_trace["stages"]:
             stage_data = self.current_trace["stages"][stage_name]
-            stage_data["end_time"] = datetime.now(timezone.utc)
+            stage_data["end_time"] = self._now_wall()
+            end_mono = self._now_mono()
+            stage_data["_end_mono"] = end_mono
 
-            if "start_time" in stage_data:
-                duration = (stage_data["end_time"] - stage_data["start_time"]).total_seconds()
+            if isinstance(stage_data.get("_start_mono"), (int, float)):
+                duration = max(0.0, end_mono - stage_data["_start_mono"])
+                stage_data["duration_ms"] = int(duration * 1000)
+            elif "start_time" in stage_data:
+                duration = max(
+                    0.0, (stage_data["end_time"] - stage_data["start_time"]).total_seconds()
+                )
                 stage_data["duration_ms"] = int(duration * 1000)
 
             # Add any additional metadata
@@ -144,7 +176,11 @@ class TraceExporter:
         if not trace:
             raise ValueError("No active trace to complete")
 
-        trace_for_export = finalize_trace(trace, datetime.now(timezone.utc))
+        trace_for_export = finalize_trace(
+            trace,
+            self._now_wall(),
+            completed_mono=self._now_mono(),
+        )
         filepath = self.export(trace_for_export)
 
         # Reset current trace
@@ -171,10 +207,19 @@ class TraceExporter:
         return _check_for_flags(trace)
 
 
-def new_trace(trace_id: str, tool_name: str, timestamp: datetime) -> Dict[str, Any]:
+def new_trace(
+    trace_id: str,
+    tool_name: str,
+    timestamp: datetime,
+    *,
+    start_mono: float | None = None,
+) -> Dict[str, Any]:
     """The in-progress trace structure at the start of one generation."""
 
-    return {
+    init_stage: Dict[str, Any] = {"start_time": timestamp}
+    if start_mono is not None:
+        init_stage["_start_mono"] = start_mono
+    trace: Dict[str, Any] = {
         "trace_id": trace_id,
         "timestamp": timestamp.isoformat(),
         "tool_name": tool_name,
@@ -185,7 +230,7 @@ def new_trace(trace_id: str, tool_name: str, timestamp: datetime) -> Dict[str, A
         "evidence_admissibility_schema_version": EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
         # Processing stages
         "stages": {
-            "initialization": {"start_time": timestamp},
+            "initialization": init_stage,
             "web_search": {},
             "quality_validation": {},
             "completion": {},
@@ -200,6 +245,9 @@ def new_trace(trace_id: str, tool_name: str, timestamp: datetime) -> Dict[str, A
         "errors": [],
         "warnings": [],
     }
+    if start_mono is not None:
+        trace["_start_mono"] = start_mono
+    return trace
 
 
 def threat_characteristics(characteristics: Dict[str, Any], tool_name: str) -> Dict[str, Any]:
@@ -213,11 +261,19 @@ def threat_characteristics(characteristics: Dict[str, Any], tool_name: str) -> D
     }
 
 
-def finalize_trace(trace: Dict[str, Any], completed_at: datetime) -> Dict[str, Any]:
+def finalize_trace(
+    trace: Dict[str, Any],
+    completed_at: datetime,
+    *,
+    completed_mono: float | None = None,
+) -> Dict[str, Any]:
     """Close a trace at ``completed_at`` and return its serialized export copy."""
 
     trace["stages"]["completion"]["end_time"] = completed_at
-    total_duration = (completed_at - trace["start_time"]).total_seconds()
+    if completed_mono is not None and isinstance(trace.get("_start_mono"), (int, float)):
+        total_duration = max(0.0, completed_mono - trace["_start_mono"])
+    else:
+        total_duration = max(0.0, (completed_at - trace["start_time"]).total_seconds())
     trace["processing_time_ms"] = int(total_duration * 1000)
 
     # Auto-flag problematic traces
@@ -228,6 +284,11 @@ def finalize_trace(trace: Dict[str, Any], completed_at: datetime) -> Dict[str, A
     # Clean up internal fields
     trace_for_export = trace.copy()
     trace_for_export.pop("start_time", None)
+    trace_for_export.pop("_start_mono", None)
+    trace_for_export["stages"] = {
+        name: {k: v for k, v in stage_data.items() if k not in {"_start_mono", "_end_mono"}}
+        for name, stage_data in trace["stages"].items()
+    }
 
     # Convert datetime objects to ISO strings
     _serialize_datetimes(trace_for_export)
@@ -239,16 +300,17 @@ def _apply_stage(stage_data: Dict[str, Any], span: StageSpan) -> None:
         stage_data["start_time"] = span.started_at
     if span.ended_at is not None:
         stage_data["end_time"] = span.ended_at
-        if "start_time" in stage_data:
-            duration = (span.ended_at - stage_data["start_time"]).total_seconds()
-            stage_data["duration_ms"] = int(duration * 1000)
+        duration_ms = span.duration_ms()
+        if duration_ms is not None:
+            stage_data["duration_ms"] = duration_ms
         stage_data.update(span.metadata)
 
 
 def project_trace(run: GenerationRun) -> Dict[str, Any]:
     """The exported trace for one generation, computed after it ends."""
 
-    trace = new_trace(run.run_id, run.tool_name, run.started_at)
+    started_at = run.started_at or datetime.now(timezone.utc)
+    trace = new_trace(run.run_id, run.tool_name, started_at, start_mono=run.started_mono)
     for name, span in run.stages.items():
         if name in trace["stages"]:
             _apply_stage(trace["stages"][name], span)
@@ -260,7 +322,7 @@ def project_trace(run: GenerationRun) -> Dict[str, Any]:
         trace["errors"].append(
             {
                 "error": run.error,
-                "timestamp": (run.error_at or run.started_at).isoformat(),
+                "timestamp": (run.error_at or started_at).isoformat(),
                 "stage": "main_process",
             }
         )
@@ -271,7 +333,8 @@ def project_trace(run: GenerationRun) -> Dict[str, Any]:
         trace["final_guidance"] = run.final_guidance
         if run.validator_sources:
             trace["web_search_sources"] = run.validator_sources
-    return finalize_trace(trace, run.completed_at or run.started_at)
+    completed_mono = run.completed_mono if run.completed_mono is not None else run.error_mono
+    return finalize_trace(trace, run.completed_at or started_at, completed_mono=completed_mono)
 
 
 def _infer_threat_type(characteristics: Dict) -> str:

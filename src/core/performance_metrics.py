@@ -6,8 +6,9 @@ Tracks latency, costs, and token usage for baseline and cached comparisons
 import time
 import json
 import os
+from collections.abc import Callable
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from threading import Lock
 from typing import Dict, Any, Iterable, Optional
@@ -127,13 +128,23 @@ class PerformanceTracker:
         },
     }
 
-    def __init__(self, log_file: str = "performance_metrics.jsonl"):
+    def __init__(
+        self,
+        log_file: str = "performance_metrics.jsonl",
+        *,
+        monotonic_clock: Callable[[], float] | None = None,
+        wall_clock: Callable[[], datetime] | None = None,
+    ):
         """Initialize the performance tracker
 
         Args:
             log_file: Path to JSONL file for storing metrics
+            monotonic_clock: Optional monotonic clock source for elapsed durations
+            wall_clock: Optional wall-clock source for human timestamps
         """
         self.log_file = log_file
+        self._monotonic_clock = monotonic_clock
+        self._wall_clock = wall_clock
         self._current_request_id: ContextVar[Optional[str]] = ContextVar(
             f"performance_request_id_{id(self)}", default=None
         )
@@ -146,6 +157,12 @@ class PerformanceTracker:
         os.makedirs(os.path.dirname(log_file) if os.path.dirname(log_file) else ".", exist_ok=True)
 
         logger.debug("Performance metrics will be written to %s", log_file)
+
+    def _now_mono(self) -> float:
+        return self._monotonic_clock() if self._monotonic_clock is not None else time.monotonic()
+
+    def _now_wall(self) -> datetime:
+        return self._wall_clock() if self._wall_clock is not None else datetime.now(timezone.utc)
 
     @property
     def current_request_id(self) -> Optional[str]:
@@ -182,12 +199,12 @@ class PerformanceTracker:
             Request ID for tracking
         """
         request_id = f"{prompt_type}_{uuid.uuid4().hex}"
-        start_time = time.time()
+        start_time = self._now_mono()
 
         self.current_request_id = request_id
         self.current_metrics = APIMetrics(
             request_id=request_id,
-            timestamp=datetime.now().isoformat(),
+            timestamp=self._now_wall().isoformat(),
             query=query,
             model=model,
             prompt_type=prompt_type,
@@ -238,13 +255,15 @@ class PerformanceTracker:
             logger.warning("No active request is available for response metrics")
             return
 
-        end_time = time.time()
+        end_time = self._now_mono()
         self.current_metrics.end_time = end_time
-        self.current_metrics.latency_ms = int((end_time - self.current_metrics.start_time) * 1000)
+        self.current_metrics.latency_ms = max(
+            0, int((end_time - self.current_metrics.start_time) * 1000)
+        )
         self.current_metrics.cache_hit = cache_hit
 
         if time_to_first_token:
-            self.current_metrics.time_to_first_token_ms = int(time_to_first_token * 1000)
+            self.current_metrics.time_to_first_token_ms = max(0, int(time_to_first_token * 1000))
 
         # Extract token usage from response
         if hasattr(response, "usage"):
@@ -310,9 +329,9 @@ class PerformanceTracker:
             logger.warning("No active request is available for error metrics")
             return
 
-        self.current_metrics.end_time = time.time()
-        self.current_metrics.latency_ms = int(
-            (self.current_metrics.end_time - self.current_metrics.start_time) * 1000
+        self.current_metrics.end_time = self._now_mono()
+        self.current_metrics.latency_ms = max(
+            0, int((self.current_metrics.end_time - self.current_metrics.start_time) * 1000)
         )
         self.current_metrics.response_valid = False
         self.current_metrics.error_message = str(error)
@@ -363,9 +382,9 @@ class PerformanceTracker:
 
         # Ensure end time is set
         if self.current_metrics.end_time == 0.0:
-            self.current_metrics.end_time = time.time()
-            self.current_metrics.latency_ms = int(
-                (self.current_metrics.end_time - self.current_metrics.start_time) * 1000
+            self.current_metrics.end_time = self._now_mono()
+            self.current_metrics.latency_ms = max(
+                0, int((self.current_metrics.end_time - self.current_metrics.start_time) * 1000)
             )
 
         # Final cost calculation
@@ -628,8 +647,8 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         totals = usage_totals(generation)
         _price_generation(metrics, generation)
         metrics.end_time = run.api_ended_clock
-        metrics.latency_ms = int((run.api_ended_clock - start_time) * 1000)
-        time_to_first_token = run.api_ended_clock - (run.api_started_clock or start_time)
+        metrics.latency_ms = max(0, int((run.api_ended_clock - start_time) * 1000))
+        time_to_first_token = max(0.0, run.api_ended_clock - (run.api_started_clock or start_time))
         if time_to_first_token:
             metrics.time_to_first_token_ms = int(time_to_first_token * 1000)
         metrics.input_tokens = totals["input_tokens"]
@@ -647,10 +666,10 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         metrics.source_attested = True
     if run.error is not None and run.error_clock is not None:
         metrics.end_time = run.error_clock
-        metrics.latency_ms = int((run.error_clock - start_time) * 1000)
+        metrics.latency_ms = max(0, int((run.error_clock - start_time) * 1000))
         metrics.response_valid = False
         metrics.error_message = run.error
     if metrics.end_time == 0.0:
-        metrics.end_time = run.completed_clock or time.time()
-        metrics.latency_ms = int((metrics.end_time - start_time) * 1000)
+        metrics.end_time = run.completed_clock or run.monotonic_clock()
+        metrics.latency_ms = max(0, int((metrics.end_time - start_time) * 1000))
     return metrics

@@ -22,6 +22,7 @@ from src.core.model_retry import RetryingModelRequests, call_with_model_retry
 from src.core.section_sources import SectionSources
 from src.core.openrouter_client import (
     ModelAccessDeniedError,
+    ModelRateLimitError,
     evaluation_request_options,
     synthesis_request_options,
 )
@@ -308,7 +309,13 @@ def claim_bound_sections_for_profile(profile: Mapping[str, Any]) -> frozenset[st
 
 
 class SectionValidator(RetryingModelRequests, SectionSources):
-    def __init__(self, client):
+    def __init__(
+        self,
+        client,
+        *,
+        monotonic_clock=time.monotonic,
+        sleep=time.sleep,
+    ):
         """Initialize validator with model client"""
         self.client = client
         self.validation_history = []
@@ -320,12 +327,30 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         self._serialized_source_contexts: dict[bool, str] | None = None
         self._state_lock = Lock()
         self.evaluation_access_denied = Event()
+        self._rate_limit_until = 0.0
+        self._monotonic_clock = monotonic_clock
+        self._sleep = sleep
+
+    def _wait_for_rate_limit_cooldown(self, denied: Event) -> None:
+        while True:
+            if denied.is_set():
+                raise ModelAccessDeniedError()
+            with self._state_lock:
+                wait_seconds = self._rate_limit_until - self._monotonic_clock()
+            if wait_seconds <= 0:
+                return
+            if self._sleep is time.sleep:
+                denied.wait(wait_seconds)
+            else:
+                self._sleep(wait_seconds)
+                return
 
     def _request_evaluation(self, **kwargs: Any) -> Any:
-        """Share one refusal signal across the sections and consistency check."""
+        """Share one refusal signal and 429 cooldown across sections and consistency check."""
         denied = self.evaluation_access_denied
 
         def request() -> Any:
+            self._wait_for_rate_limit_cooldown(denied)
             if denied.is_set():
                 raise ModelAccessDeniedError()
             try:
@@ -336,10 +361,27 @@ class SectionValidator(RetryingModelRequests, SectionSources):
                 denied.set()
                 raise
 
-        def wait(delay: float) -> None:
-            denied.wait(delay)
+        def on_retryable(error: Any, delay: float) -> None:
+            if isinstance(error, ModelRateLimitError) and delay > 0:
+                with self._state_lock:
+                    self._rate_limit_until = max(
+                        self._rate_limit_until,
+                        self._monotonic_clock() + delay,
+                    )
 
-        return call_with_model_retry(request, operation=type(self).__name__, sleep=wait)
+        def wait(delay: float) -> None:
+            if self._sleep is time.sleep:
+                denied.wait(delay)
+            else:
+                self._sleep(delay)
+
+        return call_with_model_retry(
+            request,
+            operation=type(self).__name__,
+            sleep=wait,
+            clock=self._monotonic_clock,
+            on_retryable_error=on_retryable,
+        )
 
     def _extract_json_with_bracket_matching(self, text: str) -> Optional[dict]:
         """
@@ -873,7 +915,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
 
                         try:
                             if i > 0:
-                                time.sleep(2)
+                                self._sleep(2)
 
                             enhanced_content = self._enhance_section_with_web_search(
                                 section_name, deepcopy(profile[section_name]), tool_name
@@ -1291,58 +1333,53 @@ Your entire response must be valid JSON that can be directly parsed."""
 
             # Extract enhanced content from response
             response_text = ""
+            blocks_seen = 0
+            text_blocks_seen = 0
             if hasattr(response, "content") and response.content:
-                text_blocks = []
+                post_tool_text_blocks: list[str] = []
+                pre_tool_text_blocks: list[str] = []
                 found_tool_result = False
+                blocks_seen = len(response.content)
 
-                logger.debug(
-                    f"Processing {len(response.content)} content blocks for {section_name}"
-                )
-
-                for i, content_block in enumerate(response.content):
+                for content_block in response.content:
                     block_type = getattr(content_block, "type", "unknown")
-                    logger.debug(f"Block {i}: type={block_type}")
 
                     if block_type == "web_search_tool_result":
                         found_tool_result = True
-                        logger.debug("Found web search tool result")
-                    elif block_type == "text":
-                        if hasattr(content_block, "text"):
-                            text_content = content_block.text
-                            logger.debug(f"Text block contains {len(text_content)} characters")
+                    elif block_type == "text" and hasattr(content_block, "text"):
+                        text_content = content_block.text
+                        text_blocks_seen += 1
 
-                            # If we found tool results, only use text that comes after them
-                            if found_tool_result:
-                                text_blocks.append(text_content)
-                            else:
-                                # If no tool results yet, still collect text (might be explanation)
-                                response_text += text_content + "\n"
+                        # If we found tool results, only use text that comes after them
+                        if found_tool_result:
+                            post_tool_text_blocks.append(text_content)
+                        else:
+                            # If no tool results yet, still collect text (might be explanation)
+                            pre_tool_text_blocks.append(text_content)
 
                 # Prefer text blocks that come after tool results
-                if text_blocks:
-                    response_text = " ".join(text_blocks)
-                    logger.debug(f"Using post-tool-result text: {len(response_text)} chars")
-                elif response_text:
-                    logger.debug(f"Using all text blocks: {len(response_text)} chars")
+                if post_tool_text_blocks:
+                    response_text = " ".join(post_tool_text_blocks)
+                elif pre_tool_text_blocks:
+                    response_text = "\n".join(pre_tool_text_blocks)
                 else:
                     # Fallback: collect all text content
-                    for content_block in response.content:
-                        if hasattr(content_block, "type") and content_block.type == "text":
-                            if hasattr(content_block, "text"):
-                                response_text += content_block.text + "\n"
-                    logger.debug(f"Fallback text collection: {len(response_text)} chars")
+                    fallback_text_blocks = [
+                        content_block.text
+                        for content_block in response.content
+                        if getattr(content_block, "type", None) == "text"
+                        and hasattr(content_block, "text")
+                    ]
+                    response_text = "\n".join(fallback_text_blocks)
 
             response_text = response_text.strip()
-            logger.debug(f"Final response text length: {len(response_text)}")
-
-            if response_text:
-                logger.debug(
-                    "Response text available for %s (%s characters)",
-                    section_name,
-                    len(response_text),
-                )
-            else:
-                logger.debug(f"No response text found for {section_name}")
+            logger.debug(
+                "Processed %d blocks (%d text blocks, %d chars) for %s",
+                blocks_seen,
+                text_blocks_seen,
+                len(response_text),
+                section_name,
+            )
 
             # Extract JSON from response using proper bracket matching
             enhanced_content = self._extract_json_from_text(response_text)

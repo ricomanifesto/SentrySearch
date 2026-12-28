@@ -108,29 +108,74 @@ function foldedText(text: string) {
   return text.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+type WebSource = ReportDetail['web_sources'][number];
+type SourceObservation = NonNullable<ReportDetail['evidence_admissibility']>['source_observations'][number];
+
+interface BriefingEvidenceIndex {
+  sourcesById: Map<string, WebSource[]>;
+  observationsById: Map<string, SourceObservation[]>;
+  rejectedIndicatorFolded: string[];
+}
+
+function buildEvidenceIndex(report: ReportDetail): BriefingEvidenceIndex {
+  const audit = report.evidence_admissibility!;
+  const sourcesById = new Map<string, WebSource[]>();
+  for (const source of report.web_sources) {
+    const id = source.source_id;
+    if (!id) continue;
+    const bucket = sourcesById.get(id);
+    if (bucket) {
+      bucket.push(source);
+    } else {
+      sourcesById.set(id, [source]);
+    }
+  }
+
+  const observationsById = new Map<string, SourceObservation[]>();
+  for (const observation of audit.source_observations) {
+    const id = observation.source_id;
+    if (!id) continue;
+    const bucket = observationsById.get(id);
+    if (bucket) {
+      bucket.push(observation);
+    } else {
+      observationsById.set(id, [observation]);
+    }
+  }
+
+  const rejectedIndicatorFolded: string[] = [];
+  for (const item of audit.indicator_observations) {
+    if (item.disposition !== 'admitted' && item.value.trim()) {
+      rejectedIndicatorFolded.push(foldedText(item.value));
+    }
+  }
+
+  return { sourcesById, observationsById, rejectedIndicatorFolded };
+}
+
 // Schema 5 verifies the excerpts against the snapshots at ingestion. The reader
 // only has the excerpts and stored hashes, so require an intact link for every ID.
-function readEvidence(report: ReportDetail, entry: ClaimAttributionEntry): Citation[] {
-  const audit = report.evidence_admissibility!;
+function readEvidence(index: BriefingEvidenceIndex, entry: ClaimAttributionEntry): Citation[] {
   const ids = entry.source_ids;
   const supports = entry.supporting_evidence;
   if (
     !supports?.length ||
     supports.length !== ids.length ||
-    new Set(ids).size !== ids.length ||
-    audit.indicator_observations.some(
-      (item) =>
-        item.disposition !== 'admitted' &&
-        item.value.trim() &&
-        foldedText(entry.claim).includes(foldedText(item.value)),
-    )
-  )
+    new Set(ids).size !== ids.length
+  ) {
     return [];
+  }
+  if (index.rejectedIndicatorFolded.length > 0) {
+    const foldedClaim = foldedText(entry.claim);
+    if (index.rejectedIndicatorFolded.some((value) => foldedClaim.includes(value))) {
+      return [];
+    }
+  }
   const evidence: Citation[] = [];
-  for (const [index, sourceId] of ids.entries()) {
-    const support = supports[index];
-    const sources = report.web_sources.filter((source) => source.source_id === sourceId);
-    const observations = audit.source_observations.filter((item) => item.source_id === sourceId);
+  for (const [idx, sourceId] of ids.entries()) {
+    const support = supports[idx];
+    const sources = index.sourcesById.get(sourceId) ?? [];
+    const observations = index.observationsById.get(sourceId) ?? [];
     const source = sources[0];
     const observation = observations[0];
     if (
@@ -725,7 +770,12 @@ function flagConflicts(findings: BriefingJudgment[]) {
     const form = statementForm(item.claim);
     if (!form || form.negative) continue;
     const key = claimKey(item.claimClass, form.key);
-    byClaim.set(key, [...(byClaim.get(key) ?? []), item]);
+    const bucket = byClaim.get(key);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      byClaim.set(key, [item]);
+    }
   }
   for (const right of findings) {
     if (right.basis === 'guidance' || isGuidance(right.claim)) continue;
@@ -761,6 +811,7 @@ export function buildReportBriefing(report: ReportDetail): ReportBriefing {
     return { plan, gaps, judgments: [], findings: [], conflicts: [] };
   }
 
+  const evidenceIndex = buildEvidenceIndex(report);
   const unique = new Map<
     string,
     { entry: ClaimAttributionEntry; passages: Map<string, Citation> }
@@ -768,7 +819,7 @@ export function buildReportBriefing(report: ReportDetail): ReportBriefing {
   let incomplete = false;
   for (const entry of report.claim_attributions) {
     if (entry.evidence_role !== 'direct_evidence') continue;
-    const evidence = readEvidence(report, entry);
+    const evidence = readEvidence(evidenceIndex, entry);
     if (!entry.claim.trim() || !evidence.length || !priorities.includes(entry.claim_class)) {
       incomplete = true;
       continue;

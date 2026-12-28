@@ -150,20 +150,20 @@ function ExportWorkspace() {
       config.threat_types,
       config.evaluation_verdicts,
     ],
-    queryFn: () => api.searchReports({
+    queryFn: ({ signal }) => api.searchReports({
       review_statuses: config.review_statuses,
       analyst_dispositions: config.analyst_dispositions,
       date_range_days: config.date_range_days,
       threat_types: config.threat_types,
       evaluation_verdicts: config.evaluation_verdicts,
       eligible_for_handoff: true,
-    }, 1, 50),
+    }, 1, 50, undefined, { signal }),
     placeholderData: keepPreviousData,
   });
 
   const { data: filterOptions } = useQuery({
     queryKey: ['search', 'filters'],
-    queryFn: () => api.getSearchFilters(),
+    queryFn: ({ signal }) => api.getSearchFilters({ signal }),
   });
 
   const exportMutation = useMutation({

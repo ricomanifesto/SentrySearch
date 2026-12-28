@@ -31,7 +31,7 @@ const attentionSource = await readFile(resolve(here, '../src/lib/review-attentio
 
 const expectations = [
   { name: 'keeps report detail behind the auth boundary', pattern: /<AuthGuard>\s*<ReportDetailContent \/>/ },
-  { name: 'keeps report fetching inside the guarded detail component', pattern: /api\.getReport\(reportId, true\)/ },
+  { name: 'keeps report fetching inside the guarded detail component', pattern: /api\.getReport\(reportId, true,\s*\{\s*signal\s*\}\)/ },
   { name: 'anchors the surface as an intelligence record', pattern: /Intelligence record/ },
   { name: 'uses product-specific narrative framing', pattern: /Intelligence narrative/ },
   { name: 'renders the saved narrative through the shared markdown component', pattern: /<ReportNarrative[\s\S]*markdown=\{contentParts\.narrative\}/ },

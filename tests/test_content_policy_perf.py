@@ -424,3 +424,117 @@ def test_concurrent_multithreaded_content_policy_and_promotion_checks():
         results = list(executor.map(worker, range(32)))
 
     assert all(results)
+
+
+def test_project_report_collection_skips_deep_clone_on_summary_rows(monkeypatch):
+    import src.api.main as api_main
+    import src.core.report_content_policy as policy
+
+    clone_calls = 0
+
+    def fail_on_clone(*args, **kwargs):
+        nonlocal clone_calls
+        clone_calls += 1
+        raise AssertionError("list projection must not deep-clone report payloads")
+
+    monkeypatch.setattr(policy, "_clone_and_check", fail_on_clone)
+
+    reports = [_synthetic_report(i) for i in range(24)]
+    blocked = _synthetic_report(99)
+    blocked["threat_data"]["toolOverview"]["description"] = "[**Virtual** Event] Join our webinar"
+    reports.append(blocked)
+    originals = deepcopy(reports)
+
+    projected, excluded_count = api_main._project_report_collection(reports)
+
+    assert clone_calls == 0
+    assert len(projected) == 24
+    assert excluded_count == 1
+    assert reports == originals
+
+
+def test_seeded_differential_promotion_prefilter_matches_unprefiltered_oracle():
+    import html
+    import random
+    import src.core.promotion_content as pc
+
+    markdown_parser, authored_parser = pc._thread_parsers()
+
+    def unprefiltered_oracle(value: str, representation: str) -> bool:
+        if representation == "rss":
+            decoded = html.unescape(value) if "&" in value else value
+            return pc._rendered_has_marker(decoded)
+        if representation == "html":
+            return pc._rendered_has_marker(value)
+        if representation == "markdown":
+            return pc._rendered_has_marker(markdown_parser.render(value))
+        if pc._rendered_has_marker(markdown_parser.render(value)):
+            return True
+        return pc._rendered_has_marker(authored_parser.render(value))
+
+    def shrink(sample: str, representation: pc.Representation) -> str:
+        current = sample
+        improved = True
+        while improved and len(current) > 1:
+            improved = False
+            for idx in range(len(current)):
+                candidate = current[:idx] + current[idx + 1 :]
+                if has_promotion_marker(
+                    candidate, representation=representation
+                ) != unprefiltered_oracle(candidate, representation):
+                    current = candidate
+                    improved = True
+                    break
+        return current
+
+    tokens = [
+        "[",
+        "]",
+        "v",
+        "V",
+        "i",
+        "I",
+        "\u0130",
+        "\u0131",
+        "r",
+        "t",
+        "u",
+        "a",
+        "l",
+        " ",
+        "\n",
+        "event",
+        "Event",
+        "virtual",
+        "Virtual",
+        "*",
+        "**",
+        "_",
+        "~",
+        "`",
+        "\\",
+        "](https://example.test/x)",
+        "][ref]\n\n[ref]: https://example.test",
+        "![alt](https://example.test/i.png)",
+        "&#91;",
+        "&#93;",
+        "&nbsp;",
+        "<img alt=",
+        "<span>",
+        "</span>",
+        '"',
+    ]
+    rng = random.Random(20261227)
+    representations: tuple[pc.Representation, ...] = ("markdown", "authored", "html", "rss")
+
+    for case_index in range(2_000):
+        piece_count = rng.randint(2, 12)
+        sample = "".join(rng.choices(tokens, k=piece_count))
+        rep = representations[case_index % len(representations)]
+        fast = has_promotion_marker(sample, representation=rep)
+        oracle = unprefiltered_oracle(sample, rep)
+        if fast != oracle:
+            minimal = shrink(sample, rep)
+            raise AssertionError(
+                f"Prefilter mismatch on {rep!r}: fast={fast} oracle={oracle} minimal={minimal!r}"
+            )

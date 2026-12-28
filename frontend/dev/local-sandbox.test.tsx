@@ -7,6 +7,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import {
   SANDBOX_DB_NAME,
   SANDBOX_EXPORT_FORMATS,
+  SANDBOX_OVERLAY_SCHEMA_VERSION,
   SANDBOX_STORE_NAME,
   SandboxDispositionError,
   applySandboxDisposition,
@@ -724,4 +725,93 @@ test('SandboxLayout exports self-canonical metadata, valid JSON-LD, and aligns w
   const robotsConfig = robots();
   const rules = Array.isArray(robotsConfig.rules) ? robotsConfig.rules[0] : robotsConfig.rules;
   assert.deepEqual(rules.allow, ['/', '/sample', '/sandbox']);
+});
+
+test('sandbox hydration ignores corrupted and future-version overlays without aborting healthy siblings', async () => {
+  const idb = createMockIndexedDB();
+  await recordSandboxDisposition(
+    'sandbox-oktos-agentic-c2',
+    'accepted',
+    'Primary sources confirmed.',
+    { nowIso: '2026-12-27T12:00:00.000Z', idbFactory: idb.factory },
+  );
+
+  // Inject corrupted and future-version overlays into the same IndexedDB object store.
+  const store = idb.getRawStore(SANDBOX_DB_NAME, SANDBOX_STORE_NAME)!;
+  const healthy = store.get('sandbox-oktos-agentic-c2') as Record<string, unknown>;
+  assert.equal(healthy.schemaVersion, SANDBOX_OVERLAY_SCHEMA_VERSION);
+
+  store.set('sandbox-brute-ratel', {
+    schemaVersion: 2,
+    report_id: 'sandbox-brute-ratel',
+    analyst_disposition: 'accepted',
+    current_disposition: { id: 'd1', disposition: 'accepted', note: 'x', created_at: '2026-12-27T00:00:00Z' },
+    disposition_history: [],
+  });
+  store.set('sandbox-sliver-c2', {
+    report_id: 'sandbox-sliver-c2',
+    analyst_disposition: 'force_approved',
+    current_disposition: null,
+    disposition_history: 'not-an-array',
+  });
+
+  const loaded = await loadSandboxReports(idb.factory);
+  assert.equal(loaded.storageMode, 'indexeddb');
+  const oktos = loaded.reports.find((r) => r.id === 'sandbox-oktos-agentic-c2')!;
+  assert.equal(oktos.analyst_disposition, 'accepted');
+  const brute = loaded.reports.find((r) => r.id === 'sandbox-brute-ratel')!;
+  assert.notEqual(brute.analyst_disposition, 'accepted');
+  const sliver = loaded.reports.find((r) => r.id === 'sandbox-sliver-c2')!;
+  assert.notEqual(sliver.analyst_disposition, 'force_approved');
+});
+
+test('querySandboxReports satisfies order-invariance, monotonic narrowing, and disjoint gate partition', () => {
+  const reports = createSandboxSeedReports();
+  const reversed = [...reports].reverse();
+  const rotated = [...reports.slice(2), ...reports.slice(0, 2)];
+
+  const allState = { ...defaultSandboxQuery, reviewState: 'all' as const };
+  const allIds = querySandboxReports(reports, allState).map((r) => r.id);
+  assert.equal(allIds.length, reports.length);
+
+  // 1. Order invariance under input permutations.
+  for (const state of [
+    allState,
+    { ...allState, reviewState: 'actionable' as const },
+    { ...allState, evaluationGate: 'pass' as const },
+    { ...allState, query: 'c2' },
+    { ...allState, sortBy: 'tool_name' as const, sortOrder: 'asc' as const },
+  ]) {
+    const expected = querySandboxReports(reports, state).map((r) => r.id);
+    assert.deepEqual(querySandboxReports(reversed, state).map((r) => r.id), expected);
+    assert.deepEqual(querySandboxReports(rotated, state).map((r) => r.id), expected);
+  }
+
+  // 2. Monotonic narrowing: adding filters or extending query always yields a subset.
+  const isSubset = (narrow: string[], broad: string[]) => {
+    const broadSet = new Set(broad);
+    return narrow.every((id) => broadSet.has(id));
+  };
+  for (const reviewState of ['actionable', 'needs_attention', 'ready_for_export'] as const) {
+    const byReview = querySandboxReports(reports, { ...allState, reviewState }).map((r) => r.id);
+    assert.ok(isSubset(byReview, allIds));
+    for (const evaluationGate of ['pass', 'needs_enhancement', 'fail', 'unrecorded'] as const) {
+      const byBoth = querySandboxReports(reports, { ...allState, reviewState, evaluationGate }).map((r) => r.id);
+      const byGate = querySandboxReports(reports, { ...allState, evaluationGate }).map((r) => r.id);
+      assert.ok(isSubset(byBoth, byReview));
+      assert.ok(isSubset(byBoth, byGate));
+    }
+  }
+  const q1 = querySandboxReports(reports, { ...allState, query: 'r' }).map((r) => r.id);
+  const q2 = querySandboxReports(reports, { ...allState, query: 'ra' }).map((r) => r.id);
+  const q3 = querySandboxReports(reports, { ...allState, query: 'rat' }).map((r) => r.id);
+  assert.ok(isSubset(q2, q1));
+  assert.ok(isSubset(q3, q2));
+
+  // 3. Disjoint partition across evaluation gates equals all reports.
+  const partitionIds = (['pass', 'needs_enhancement', 'fail', 'unrecorded'] as const).flatMap((gate) =>
+    querySandboxReports(reports, { ...allState, evaluationGate: gate }).map((r) => r.id),
+  );
+  assert.equal(new Set(partitionIds).size, partitionIds.length);
+  assert.deepEqual([...partitionIds].sort(), [...allIds].sort());
 });

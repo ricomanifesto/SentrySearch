@@ -508,7 +508,13 @@ export function Comparison({ reports, defaultView = 'side-by-side', onSelectRepo
   );
 }
 
-export function ReportComparison({ reports }: { reports: Report[] }) {
+export function ReportComparison({
+  reports,
+  disabled = false,
+}: {
+  reports: Report[];
+  disabled?: boolean;
+}) {
   const user = React.useContext(AuthContext)?.user;
   const [selectedIds, setSelectedIds] = React.useState<string[]>(['', '']);
   const choices = reports.filter((report) => canBrief(report, 'comparison'));
@@ -595,7 +601,7 @@ export function ReportComparison({ reports }: { reports: Report[] }) {
             <button
               type="button"
               className="h-11 rounded-md bg-zinc-950 px-4 font-medium text-white disabled:opacity-50"
-              disabled={request.isPending || !validSelection}
+              disabled={disabled || request.isPending || !validSelection}
               onClick={() => request.mutate()}
             >
               Compare selection

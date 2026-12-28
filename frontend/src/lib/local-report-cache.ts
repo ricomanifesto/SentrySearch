@@ -14,6 +14,7 @@ import {
 
 export const REPORT_REPLICA_DB_NAME = 'sentrysearch_report_replica_v1';
 export const REPORT_REPLICA_STORE_NAME = 'reports';
+export const LOCAL_REPORT_CACHE_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_REPORT_REPLICA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_REPORT_REPLICA_MAX_ENTRIES = 200;
 
@@ -25,6 +26,7 @@ const REPLICA_STORE_CONFIG: IndexedDbStoreConfig = {
 };
 
 export interface LocalReportCacheEntry {
+  schemaVersion?: number;
   key: string;
   userId: string;
   reportId: string;
@@ -54,8 +56,16 @@ function buildEntryKey(userId: string, reportId: string): string {
   return `${userId}:${reportId}`;
 }
 
+function hasSupportedSchemaVersion(entry: Pick<LocalReportCacheEntry, 'schemaVersion'>): boolean {
+  return entry.schemaVersion === undefined || entry.schemaVersion === LOCAL_REPORT_CACHE_SCHEMA_VERSION;
+}
+
 function matchesIdentity(entry: LocalReportCacheEntry, userId: string, reportId: string): boolean {
-  return entry.key === buildEntryKey(userId, reportId)
+  return hasSupportedSchemaVersion(entry)
+    && typeof entry.cachedAt === 'number'
+    && Number.isFinite(entry.cachedAt)
+    && typeof entry.includeContent === 'boolean'
+    && entry.key === buildEntryKey(userId, reportId)
     && entry.userId === userId
     && entry.reportId === reportId
     && entry.report?.id === reportId
@@ -115,7 +125,16 @@ export class LocalReportCache {
   private readonly maxEntries: number;
   private readonly now: () => number;
   private generation = 0;
+  private writeEpoch = 0;
+  private readonly keyEpoch = new Map<string, number>();
+  private readonly deletedAtEpoch = new Map<string, number>();
+  private readonly inFlightPuts = new Map<
+    string,
+    { generation: number; key: string; epoch: number; entry: LocalReportCacheEntry }
+  >();
+  private readonly userEpoch = new Map<string, number>();
   private pendingClear: Promise<void> | null = null;
+  private readonly pendingUserClear = new Map<string, Promise<void>>();
 
   constructor(options: LocalReportCacheOptions = {}) {
     this.idbFactory = options.idbFactory;
@@ -124,14 +143,113 @@ export class LocalReportCache {
     this.now = options.now ?? (() => Date.now());
   }
 
-  private async awaitPendingClear(): Promise<void> {
-    if (this.pendingClear) {
-      await this.pendingClear;
+  private bumpKey(key: string): number {
+    this.writeEpoch += 1;
+    this.keyEpoch.set(key, this.writeEpoch);
+    return this.writeEpoch;
+  }
+
+  private markKeyDeleted(key: string): number {
+    const epoch = this.bumpKey(key);
+    this.memory.delete(key);
+    this.deletedAtEpoch.set(key, epoch);
+    return epoch;
+  }
+
+  private isKeyTombstoned(key: string): boolean {
+    const deletedEpoch = this.deletedAtEpoch.get(key);
+    return deletedEpoch !== undefined && (this.keyEpoch.get(key) ?? 0) === deletedEpoch;
+  }
+
+  private inFlightPutToken(generation: number, key: string, epoch: number): string {
+    return `${generation}:${key}:${epoch}`;
+  }
+
+  private isKeyPutInFlight(
+    generation: number,
+    key: string,
+    epoch = this.keyEpoch.get(key) ?? 0,
+  ): boolean {
+    return epoch > 0 && this.inFlightPuts.has(this.inFlightPutToken(generation, key, epoch));
+  }
+
+  private hydrateEntryIntoMemory(
+    generation: number,
+    key: string,
+    entry: LocalReportCacheEntry,
+    nowMs: number,
+  ): void {
+    for (const [memKey, memEntry] of this.memory) {
+      if (!hasSupportedSchemaVersion(memEntry) || this.isExpired(memEntry, nowMs)) {
+        this.memory.delete(memKey);
+      }
+    }
+    if (this.memory.has(key) || this.memory.size < this.maxEntries) {
+      this.memory.set(key, entry);
+      return;
+    }
+
+    let victim: LocalReportCacheEntry | null = null;
+    for (const memEntry of this.memory.values()) {
+      if (this.isKeyPutInFlight(generation, memEntry.key)) {
+        continue;
+      }
+      if (
+        victim === null
+        || memEntry.cachedAt < victim.cachedAt
+        || (memEntry.cachedAt === victim.cachedAt && memEntry.key.localeCompare(victim.key) < 0)
+      ) {
+        victim = memEntry;
+      }
+    }
+    if (
+      victim === null
+      || entry.cachedAt < victim.cachedAt
+      || (entry.cachedAt === victim.cachedAt && entry.key.localeCompare(victim.key) < 0)
+    ) {
+      return;
+    }
+    this.memory.delete(victim.key);
+    this.memory.set(key, entry);
+  }
+
+  private isEntryValidForSummary(
+    entry: LocalReportCacheEntry,
+    userId: string,
+    summary: Report,
+    nowMs: number,
+  ): boolean {
+    return matchesIdentity(entry, userId, summary.id)
+      && !this.isExpired(entry, nowMs)
+      && matchesSummaryVintage(entry, summary);
+  }
+
+  private bumpUser(userId: string): number {
+    this.writeEpoch += 1;
+    this.userEpoch.set(userId, this.writeEpoch);
+    return this.writeEpoch;
+  }
+
+  private async awaitPendingClear(userId?: string): Promise<void> {
+    while (true) {
+      const globalClear = this.pendingClear;
+      const scopedClear = userId ? this.pendingUserClear.get(userId) ?? null : null;
+      if (!globalClear && !scopedClear) {
+        return;
+      }
+      if (globalClear) {
+        await globalClear;
+      }
+      if (scopedClear) {
+        await scopedClear;
+      }
     }
   }
 
   private isExpired(entry: Pick<LocalReportCacheEntry, 'cachedAt'>, nowMs: number): boolean {
-    return nowMs - entry.cachedAt >= this.maxAgeMs;
+    return typeof entry.cachedAt !== 'number'
+      || !Number.isFinite(entry.cachedAt)
+      || nowMs - entry.cachedAt >= this.maxAgeMs;
   }
 
   private async readAllFromIdb(factory: IDBFactory): Promise<LocalReportCacheEntry[] | null> {
@@ -164,18 +282,84 @@ export class LocalReportCache {
     }
   }
 
-  private async deleteKeysFromIdb(factory: IDBFactory, keys: readonly string[]): Promise<void> {
+  private async deleteKeysFromIdb(
+    factory: IDBFactory,
+    keys: readonly string[],
+    fence?: {
+      generation: number;
+      userId?: string;
+      expectedUserEpoch?: number;
+      expectedKeyEpochs?: ReadonlyMap<string, number>;
+      maxKeyEpoch?: number;
+    },
+  ): Promise<boolean> {
     if (keys.length === 0) {
-      return;
+      return true;
     }
     try {
       await writeIndexedDbStore(factory, REPLICA_STORE_CONFIG, 'delete', (store) => {
+        if (fence) {
+          if (fence.generation !== this.generation) {
+            return;
+          }
+          if (
+            fence.userId !== undefined
+            && fence.expectedUserEpoch !== undefined
+            && (this.userEpoch.get(fence.userId) ?? 0) !== fence.expectedUserEpoch
+          ) {
+            return;
+          }
+        }
         for (const key of keys) {
+          if (fence?.expectedKeyEpochs) {
+            const expected = fence.expectedKeyEpochs.get(key);
+            if (expected !== undefined && (this.keyEpoch.get(key) ?? 0) !== expected) {
+              continue;
+            }
+          }
+          if (
+            fence?.maxKeyEpoch !== undefined
+            && (this.keyEpoch.get(key) ?? 0) > fence.maxKeyEpoch
+          ) {
+            continue;
+          }
           store.delete(key);
         }
       });
+      return true;
     } catch {
       // In-memory state is already updated; ignore IndexedDB cleanup failures.
+      return false;
+    }
+  }
+
+  private async flushEvictEpochs(
+    factory: IDBFactory,
+    generation: number,
+    evictEpochs: ReadonlyMap<string, number>,
+  ): Promise<void> {
+    if (evictEpochs.size === 0 || generation !== this.generation) {
+      return;
+    }
+    const stillPending = new Map<string, number>();
+    for (const [key, expectedEpoch] of evictEpochs) {
+      if ((this.keyEpoch.get(key) ?? 0) === expectedEpoch) {
+        stillPending.set(key, expectedEpoch);
+      }
+    }
+    if (stillPending.size === 0) {
+      return;
+    }
+    const deleted = await this.deleteKeysFromIdb(factory, Array.from(stillPending.keys()), {
+      generation,
+      expectedKeyEpochs: stillPending,
+    });
+    if (!deleted) {
+      for (const [key, expectedEpoch] of stillPending) {
+        if (this.deletedAtEpoch.get(key) === expectedEpoch) {
+          this.deletedAtEpoch.delete(key);
+        }
+      }
     }
   }
 
@@ -186,7 +370,7 @@ export class LocalReportCache {
     const removedKeys: string[] = [];
 
     for (const [key, entry] of entries) {
-      if (this.isExpired(entry, nowMs)) {
+      if (!hasSupportedSchemaVersion(entry) || this.isExpired(entry, nowMs)) {
         entries.delete(key);
         removedKeys.push(key);
       }
@@ -217,8 +401,18 @@ export class LocalReportCache {
     }
 
     const generation = this.generation;
-    await this.awaitPendingClear();
     const key = buildEntryKey(normalizedUserId, reportId);
+    const userEpochAtStart = this.userEpoch.get(normalizedUserId) ?? 0;
+    const keyEpochAtStart = this.keyEpoch.get(key) ?? 0;
+    await this.awaitPendingClear(normalizedUserId);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+      || (this.keyEpoch.get(key) ?? 0) !== keyEpochAtStart
+      || this.isKeyTombstoned(key)
+    ) {
+      return null;
+    }
     const factory = resolveIndexedDbFactory(this.idbFactory);
     let entry = this.memory.get(key);
 
@@ -226,19 +420,31 @@ export class LocalReportCache {
       entry = await this.readOneFromIdb(factory, key) ?? undefined;
     }
 
-    if (generation !== this.generation || !entry || !matchesIdentity(entry, normalizedUserId, reportId)) {
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+      || (this.keyEpoch.get(key) ?? 0) !== keyEpochAtStart
+      || this.isKeyTombstoned(key)
+      || !entry
+    ) {
       return null;
     }
 
-    if (this.isExpired(entry, this.now())) {
-      this.memory.delete(key);
+    const effectiveNowMs = this.now();
+    if (!matchesIdentity(entry, normalizedUserId, reportId) || this.isExpired(entry, effectiveNowMs)) {
+      const evictEpoch = this.markKeyDeleted(key);
       if (factory) {
-        await this.deleteKeysFromIdb(factory, [key]);
+        await this.deleteKeysFromIdb(factory, [key], {
+          generation,
+          userId: normalizedUserId,
+          expectedUserEpoch: userEpochAtStart,
+          expectedKeyEpochs: new Map([[key, evictEpoch]]),
+        });
       }
       return null;
     }
 
-    this.memory.set(key, entry);
+    this.hydrateEntryIntoMemory(generation, key, entry, effectiveNowMs);
     return structuredClone(entry);
   }
 
@@ -277,8 +483,14 @@ export class LocalReportCache {
     }
 
     const generation = this.generation;
-    await this.awaitPendingClear();
-    if (generation !== this.generation) return 0;
+    const userEpochAtStart = this.userEpoch.get(normalizedUserId) ?? 0;
+    await this.awaitPendingClear(normalizedUserId);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return 0;
+    }
     const nowMs = this.now();
     const incoming: LocalReportCacheEntry[] = [];
 
@@ -288,6 +500,7 @@ export class LocalReportCache {
       }
       const cloned = structuredClone(report);
       incoming.push({
+        schemaVersion: LOCAL_REPORT_CACHE_SCHEMA_VERSION,
         key: buildEntryKey(normalizedUserId, cloned.id),
         userId: normalizedUserId,
         reportId: cloned.id,
@@ -303,46 +516,178 @@ export class LocalReportCache {
       return 0;
     }
 
+    const claimedEpochs = new Map<string, number>();
     for (const entry of incoming) {
+      const epoch = this.bumpKey(entry.key);
+      claimedEpochs.set(entry.key, epoch);
+      this.inFlightPuts.set(this.inFlightPutToken(generation, entry.key, epoch), {
+        generation,
+        key: entry.key,
+        epoch,
+        entry,
+      });
+      this.deletedAtEpoch.delete(entry.key);
       this.memory.set(entry.key, entry);
     }
-    this.trimMapToBounds(this.memory, nowMs);
 
-    const factory = resolveIndexedDbFactory(this.idbFactory);
-    if (factory) {
-      const persisted = await this.readAllFromIdb(factory);
-      if (generation !== this.generation) return 0;
-      if (persisted !== null) {
-        const merged = new Map<string, LocalReportCacheEntry>();
-        for (const existing of persisted) {
-          merged.set(existing.key, existing);
-        }
-        const incomingKeys = new Set<string>();
-        for (const entry of incoming) {
-          merged.set(entry.key, entry);
-          incomingKeys.add(entry.key);
-        }
+    try {
+      const memEvicted = this.trimMapToBounds(this.memory, nowMs);
+      const memEvictEpochs = new Map<string, number>();
+      for (const evictedKey of memEvicted) {
+        memEvictEpochs.set(evictedKey, this.markKeyDeleted(evictedKey));
+      }
 
-        const removedKeys = this.trimMapToBounds(merged, nowMs);
-        const survivingIncoming = Array.from(incomingKeys)
-          .map((key) => merged.get(key))
-          .filter((entry): entry is LocalReportCacheEntry => entry !== undefined);
+      const factory = resolveIndexedDbFactory(this.idbFactory);
+      if (!factory) {
+        return incoming.length;
+      }
 
-        if (survivingIncoming.length > 0 || removedKeys.length > 0) {
-          try {
-            await writeIndexedDbStore(factory, REPLICA_STORE_CONFIG, 'putMany', (store) => {
-              if (generation !== this.generation) return;
-              for (const entry of survivingIncoming) {
-                store.put(entry);
-              }
-              for (const key of removedKeys) {
-                store.delete(key);
-              }
-            });
-          } catch {
-            // Memory cache already holds bounded entries; fallback silently.
+      return await this.persistPutManyToIdb({
+        factory,
+        generation,
+        normalizedUserId,
+        userEpochAtStart,
+        nowMs,
+        incoming,
+        claimedEpochs,
+        memEvictEpochs,
+      });
+    } finally {
+      for (const [key, epoch] of claimedEpochs) {
+        this.inFlightPuts.delete(this.inFlightPutToken(generation, key, epoch));
+      }
+    }
+  }
+
+  private async persistPutManyToIdb(params: {
+    factory: IDBFactory;
+    generation: number;
+    normalizedUserId: string;
+    userEpochAtStart: number;
+    nowMs: number;
+    incoming: readonly LocalReportCacheEntry[];
+    claimedEpochs: ReadonlyMap<string, number>;
+    memEvictEpochs: ReadonlyMap<string, number>;
+  }): Promise<number> {
+    const {
+      factory,
+      generation,
+      normalizedUserId,
+      userEpochAtStart,
+      nowMs,
+      incoming,
+      claimedEpochs,
+      memEvictEpochs,
+    } = params;
+
+    const snapshotWriteEpoch = this.writeEpoch;
+    const preReadKeyEpochs = new Map(this.keyEpoch);
+    const persisted = await this.readAllFromIdb(factory);
+    if (generation !== this.generation) {
+      return 0;
+    }
+    if ((this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart) {
+      await this.flushEvictEpochs(factory, generation, memEvictEpochs);
+      return 0;
+    }
+    if (persisted === null) {
+      await this.flushEvictEpochs(factory, generation, memEvictEpochs);
+      return incoming.length;
+    }
+
+    const effectiveNowMs = Math.max(nowMs, this.now());
+    const trimEvictEpochs = new Map<string, number>();
+    for (const [key, expectedEvictEpoch] of memEvictEpochs) {
+      if ((this.keyEpoch.get(key) ?? 0) === expectedEvictEpoch) {
+        trimEvictEpochs.set(key, expectedEvictEpoch);
+      }
+    }
+
+    const merged = new Map<string, LocalReportCacheEntry>();
+    for (const existing of persisted) {
+      if (
+        claimedEpochs.has(existing.key)
+        && this.keyEpoch.get(existing.key) === claimedEpochs.get(existing.key)
+      ) {
+        continue;
+      }
+      if (this.isKeyTombstoned(existing.key)) {
+        trimEvictEpochs.set(existing.key, this.keyEpoch.get(existing.key) ?? 0);
+        continue;
+      }
+      if ((this.keyEpoch.get(existing.key) ?? 0) === (preReadKeyEpochs.get(existing.key) ?? 0)) {
+        merged.set(existing.key, existing);
+      }
+    }
+    for (const [memKey, memEntry] of this.memory) {
+      if (!claimedEpochs.has(memKey)) {
+        merged.set(memKey, memEntry);
+      }
+    }
+    for (const item of this.inFlightPuts.values()) {
+      if (
+        item.generation === generation
+        && !claimedEpochs.has(item.key)
+        && !this.isKeyTombstoned(item.key)
+        && (this.keyEpoch.get(item.key) ?? 0) === item.epoch
+      ) {
+        merged.set(item.key, item.entry);
+      }
+    }
+    const incomingKeys = new Set<string>();
+    for (const entry of incoming) {
+      if (this.keyEpoch.get(entry.key) !== claimedEpochs.get(entry.key)) {
+        continue;
+      }
+      if (this.isExpired(entry, effectiveNowMs)) {
+        trimEvictEpochs.set(entry.key, this.markKeyDeleted(entry.key));
+        continue;
+      }
+      merged.set(entry.key, entry);
+      incomingKeys.add(entry.key);
+    }
+
+    const removedKeys = this.trimMapToBounds(merged, effectiveNowMs);
+    for (const key of removedKeys) {
+      const currentEpoch = this.keyEpoch.get(key) ?? 0;
+      const preReadEpoch = preReadKeyEpochs.get(key) ?? 0;
+      if (currentEpoch <= snapshotWriteEpoch && currentEpoch === preReadEpoch) {
+        trimEvictEpochs.set(key, this.markKeyDeleted(key));
+      }
+    }
+    const survivingIncoming = Array.from(incomingKeys)
+      .map((key) => merged.get(key))
+      .filter((entry): entry is LocalReportCacheEntry => entry !== undefined);
+
+    if (survivingIncoming.length > 0 || trimEvictEpochs.size > 0) {
+      try {
+        await writeIndexedDbStore(factory, REPLICA_STORE_CONFIG, 'putMany', (store) => {
+          if (generation !== this.generation) {
+            return;
           }
-        }
+          const userEpochMatches = (this.userEpoch.get(normalizedUserId) ?? 0) === userEpochAtStart;
+          const commitNowMs = Math.max(effectiveNowMs, this.now());
+          if (userEpochMatches) {
+            for (const entry of survivingIncoming) {
+              if (this.keyEpoch.get(entry.key) !== claimedEpochs.get(entry.key)) {
+                continue;
+              }
+              if (this.isExpired(entry, commitNowMs)) {
+                this.markKeyDeleted(entry.key);
+                store.delete(entry.key);
+                continue;
+              }
+              store.put(entry);
+            }
+          }
+          for (const [key, expectedEvictEpoch] of trimEvictEpochs) {
+            if ((this.keyEpoch.get(key) ?? 0) === expectedEvictEpoch) {
+              store.delete(key);
+            }
+          }
+        });
+      } catch {
+        // Memory cache already holds bounded entries; fallback silently.
       }
     }
 
@@ -362,7 +707,6 @@ export class LocalReportCache {
       return;
     }
 
-    await this.awaitPendingClear();
     const keys = reportIds
       .filter((reportId) => reportId.length > 0)
       .map((reportId) => buildEntryKey(normalizedUserId, reportId));
@@ -370,13 +714,32 @@ export class LocalReportCache {
       return;
     }
 
+    const evictEpochs = new Map<string, number>();
     for (const key of keys) {
-      this.memory.delete(key);
+      evictEpochs.set(key, this.markKeyDeleted(key));
     }
 
+    const generation = this.generation;
+    const userEpochAtStart = this.userEpoch.get(normalizedUserId) ?? 0;
+    await this.awaitPendingClear(normalizedUserId);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return;
+    }
+
+    const keysStillStale = keys.filter(
+      (key) => this.keyEpoch.get(key) === evictEpochs.get(key),
+    );
     const factory = resolveIndexedDbFactory(this.idbFactory);
-    if (factory) {
-      await this.deleteKeysFromIdb(factory, keys);
+    if (factory && keysStillStale.length > 0) {
+      await this.deleteKeysFromIdb(factory, keysStillStale, {
+        generation,
+        userId: normalizedUserId,
+        expectedUserEpoch: userEpochAtStart,
+        expectedKeyEpochs: evictEpochs,
+      });
     }
   }
 
@@ -389,46 +752,108 @@ export class LocalReportCache {
       return 0;
     }
 
-    await this.awaitPendingClear();
-    const nowMs = this.now();
+    const generation = this.generation;
+    const userEpochAtStart = this.userEpoch.get(normalizedUserId) ?? 0;
     const summaryByKey = new Map<string, Report>();
+    const keyEpochsAtStart = new Map<string, number>();
     for (const summary of summaries) {
       if (summary.id) {
-        summaryByKey.set(buildEntryKey(normalizedUserId, summary.id), summary);
+        const key = buildEntryKey(normalizedUserId, summary.id);
+        summaryByKey.set(key, summary);
+        keyEpochsAtStart.set(key, this.keyEpoch.get(key) ?? 0);
       }
     }
 
-    const staleKeys = new Set<string>();
+    await this.awaitPendingClear(normalizedUserId);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return 0;
+    }
+    const nowMs = this.now();
+    const staleEpochs = new Map<string, number>();
 
     for (const [key, summary] of summaryByKey) {
+      if ((this.keyEpoch.get(key) ?? 0) !== (keyEpochsAtStart.get(key) ?? 0)) {
+        continue;
+      }
       const memEntry = this.memory.get(key);
-      if (memEntry && (this.isExpired(memEntry, nowMs) || !matchesSummaryVintage(memEntry, summary))) {
-        this.memory.delete(key);
-        staleKeys.add(key);
+      if (memEntry && !this.isEntryValidForSummary(memEntry, normalizedUserId, summary, nowMs)) {
+        staleEpochs.set(key, this.markKeyDeleted(key));
       }
     }
 
     const factory = resolveIndexedDbFactory(this.idbFactory);
-    if (factory) {
-      const stored = await this.readAllFromIdb(factory);
-      if (stored) {
-        for (const entry of stored) {
-          const summary = summaryByKey.get(entry.key);
-          if (!summary) {
-            continue;
-          }
-          if (this.isExpired(entry, nowMs) || !matchesSummaryVintage(entry, summary)) {
-            this.memory.delete(entry.key);
-            staleKeys.add(entry.key);
-          }
-        }
-      }
-      if (staleKeys.size > 0) {
-        await this.deleteKeysFromIdb(factory, Array.from(staleKeys));
+    if (!factory) {
+      return staleEpochs.size;
+    }
+
+    const inFlightBeforeRead = new Set<string>();
+    for (const [key, startEpoch] of keyEpochsAtStart) {
+      if (this.isKeyPutInFlight(generation, key, startEpoch)) {
+        inFlightBeforeRead.add(key);
       }
     }
 
-    return staleKeys.size;
+    const stored = await this.readAllFromIdb(factory);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return staleEpochs.size;
+    }
+
+    const effectiveNowMs = Math.max(nowMs, this.now());
+    const idbOnlyStaleEpochs = new Map<string, number>();
+    if (stored) {
+      for (const entry of stored) {
+        const summary = summaryByKey.get(entry.key);
+        if (!summary || staleEpochs.has(entry.key)) {
+          continue;
+        }
+        const currentEpoch = this.keyEpoch.get(entry.key) ?? 0;
+        if (currentEpoch !== (keyEpochsAtStart.get(entry.key) ?? 0)) {
+          continue;
+        }
+        if (this.isEntryValidForSummary(entry, normalizedUserId, summary, effectiveNowMs)) {
+          continue;
+        }
+        const memEntry = this.memory.get(entry.key);
+        const memEntryIsValid =
+          memEntry !== undefined
+          && this.isEntryValidForSummary(memEntry, normalizedUserId, summary, effectiveNowMs);
+        if (!memEntryIsValid) {
+          staleEpochs.set(entry.key, this.markKeyDeleted(entry.key));
+        } else if (
+          !inFlightBeforeRead.has(entry.key)
+          && !this.isKeyPutInFlight(generation, entry.key, currentEpoch)
+        ) {
+          idbOnlyStaleEpochs.set(entry.key, currentEpoch);
+        }
+      }
+    }
+    for (const [key, summary] of summaryByKey) {
+      if (staleEpochs.has(key) || (this.keyEpoch.get(key) ?? 0) !== (keyEpochsAtStart.get(key) ?? 0)) {
+        continue;
+      }
+      const memEntry = this.memory.get(key);
+      if (memEntry && !this.isEntryValidForSummary(memEntry, normalizedUserId, summary, effectiveNowMs)) {
+        staleEpochs.set(key, this.markKeyDeleted(key));
+      }
+    }
+
+    const allDeleteEpochs = new Map<string, number>([...staleEpochs, ...idbOnlyStaleEpochs]);
+    if (allDeleteEpochs.size > 0) {
+      await this.deleteKeysFromIdb(factory, Array.from(allDeleteEpochs.keys()), {
+        generation,
+        userId: normalizedUserId,
+        expectedUserEpoch: userEpochAtStart,
+        expectedKeyEpochs: allDeleteEpochs,
+      });
+    }
+
+    return allDeleteEpochs.size;
   }
 
   async resolveMatchingSummaries(
@@ -445,15 +870,36 @@ export class LocalReportCache {
       return { hits, misses: [...summaries] };
     }
 
-    await this.awaitPendingClear();
+    const userEpochAtStart = this.userEpoch.get(normalizedUserId) ?? 0;
+    const keyEpochsAtStart = new Map<string, number>();
+    for (const summary of summaries) {
+      if (summary.id) {
+        const key = buildEntryKey(normalizedUserId, summary.id);
+        keyEpochsAtStart.set(key, this.keyEpoch.get(key) ?? 0);
+      }
+    }
+
+    await this.awaitPendingClear(normalizedUserId);
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return { hits, misses: [...summaries] };
+    }
     const nowMs = this.now();
     const factory = resolveIndexedDbFactory(this.idbFactory);
 
     const needsIdbLookup = summaries.some(
       (summary) => !this.memory.has(buildEntryKey(normalizedUserId, summary.id)),
     );
+    const inFlightBeforeRead = new Set<string>();
     const idbByKey = new Map<string, LocalReportCacheEntry>();
     if (factory && needsIdbLookup) {
+      for (const [key, startEpoch] of keyEpochsAtStart) {
+        if (this.isKeyPutInFlight(generation, key, startEpoch)) {
+          inFlightBeforeRead.add(key);
+        }
+      }
       const stored = await this.readAllFromIdb(factory);
       if (stored) {
         for (const entry of stored) {
@@ -464,26 +910,49 @@ export class LocalReportCache {
       }
     }
 
-    if (generation !== this.generation) return { hits, misses: [...summaries] };
-    const staleKeys: string[] = [];
+    if (
+      generation !== this.generation
+      || (this.userEpoch.get(normalizedUserId) ?? 0) !== userEpochAtStart
+    ) {
+      return { hits, misses: [...summaries] };
+    }
+    const effectiveNowMs = Math.max(nowMs, this.now());
+    const staleEpochs = new Map<string, number>();
+    const idbOnlyStaleEpochs = new Map<string, number>();
 
     for (const summary of summaries) {
       const key = buildEntryKey(normalizedUserId, summary.id);
-      const entry = this.memory.get(key) ?? idbByKey.get(key);
+      const currentEpoch = this.keyEpoch.get(key) ?? 0;
+      if (currentEpoch !== (keyEpochsAtStart.get(key) ?? 0) || this.isKeyTombstoned(key)) {
+        misses.push(summary);
+        continue;
+      }
+      const memEntry = this.memory.get(key);
+      const idbEntry = idbByKey.get(key);
+      const entry = memEntry ?? idbEntry;
 
-      if (!entry || !matchesIdentity(entry, normalizedUserId, summary.id)) {
+      if (!entry) {
         misses.push(summary);
         continue;
       }
 
-      if (this.isExpired(entry, nowMs) || !matchesSummaryVintage(entry, summary)) {
-        this.memory.delete(key);
-        staleKeys.push(key);
+      if (!this.isEntryValidForSummary(entry, normalizedUserId, summary, effectiveNowMs)) {
+        staleEpochs.set(key, this.markKeyDeleted(key));
         misses.push(summary);
         continue;
       }
 
-      this.memory.set(key, entry);
+      if (
+        memEntry
+        && idbEntry
+        && !this.isEntryValidForSummary(idbEntry, normalizedUserId, summary, effectiveNowMs)
+        && !inFlightBeforeRead.has(key)
+        && !this.isKeyPutInFlight(generation, key, currentEpoch)
+      ) {
+        idbOnlyStaleEpochs.set(key, currentEpoch);
+      }
+
+      this.hydrateEntryIntoMemory(generation, key, entry, effectiveNowMs);
       if (options.includeContent && !entry.includeContent) {
         misses.push(summary);
         continue;
@@ -492,8 +961,14 @@ export class LocalReportCache {
       hits.set(summary.id, structuredClone(entry.report));
     }
 
-    if (factory && staleKeys.length > 0) {
-      await this.deleteKeysFromIdb(factory, staleKeys);
+    const allDeleteEpochs = new Map<string, number>([...staleEpochs, ...idbOnlyStaleEpochs]);
+    if (factory && allDeleteEpochs.size > 0) {
+      await this.deleteKeysFromIdb(factory, Array.from(allDeleteEpochs.keys()), {
+        generation,
+        userId: normalizedUserId,
+        expectedUserEpoch: userEpochAtStart,
+        expectedKeyEpochs: allDeleteEpochs,
+      });
     }
 
     return { hits, misses };
@@ -505,39 +980,81 @@ export class LocalReportCache {
       return;
     }
 
-    await this.awaitPendingClear();
+    const clearUserEpoch = this.bumpUser(normalizedUserId);
     for (const [key, entry] of this.memory) {
       if (entry.userId === normalizedUserId) {
         this.memory.delete(key);
       }
     }
 
-    const factory = resolveIndexedDbFactory(this.idbFactory);
-    if (!factory) {
-      return;
-    }
+    const generation = this.generation;
+    const previousUserClear = this.pendingUserClear.get(normalizedUserId) ?? null;
+    const clearOp = (async () => {
+      await this.awaitPendingClear();
+      if (previousUserClear) {
+        await previousUserClear;
+      }
+      if (generation !== this.generation) {
+        return;
+      }
 
-    const stored = await this.readAllFromIdb(factory);
-    if (!stored) {
-      return;
+      const factory = resolveIndexedDbFactory(this.idbFactory);
+      if (!factory) {
+        return;
+      }
+
+      const stored = await this.readAllFromIdb(factory);
+      if (!stored || generation !== this.generation) {
+        return;
+      }
+      const keysToDelete = stored
+        .filter(
+          (entry) =>
+            entry.userId === normalizedUserId
+            && (this.keyEpoch.get(entry.key) ?? 0) <= clearUserEpoch,
+        )
+        .map((entry) => entry.key);
+      await this.deleteKeysFromIdb(factory, keysToDelete, {
+        generation,
+        maxKeyEpoch: clearUserEpoch,
+      });
+    })();
+
+    this.pendingUserClear.set(normalizedUserId, clearOp);
+    try {
+      await clearOp;
+    } finally {
+      if (this.pendingUserClear.get(normalizedUserId) === clearOp) {
+        this.pendingUserClear.delete(normalizedUserId);
+      }
     }
-    const keysToDelete = stored
-      .filter((entry) => entry.userId === normalizedUserId)
-      .map((entry) => entry.key);
-    await this.deleteKeysFromIdb(factory, keysToDelete);
   }
 
   async clearAll(): Promise<void> {
     this.generation += 1;
+    const generation = this.generation;
     this.memory.clear();
+    this.keyEpoch.clear();
+    this.deletedAtEpoch.clear();
+    this.userEpoch.clear();
     const factory = resolveIndexedDbFactory(this.idbFactory);
     if (!factory) {
       return;
     }
 
+    const previousClear = this.pendingClear;
     const clearOp = (async () => {
+      if (previousClear) {
+        await previousClear;
+      }
+      if (generation !== this.generation) {
+        return;
+      }
       try {
         await writeIndexedDbStore(factory, REPLICA_STORE_CONFIG, 'clear', (store) => {
+          if (generation !== this.generation) {
+            return;
+          }
           store.clear();
         });
       } catch {

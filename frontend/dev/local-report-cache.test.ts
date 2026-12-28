@@ -6,6 +6,7 @@ import type { User } from '@supabase/supabase-js';
 import {
   DEFAULT_REPORT_REPLICA_MAX_AGE_MS,
   DEFAULT_REPORT_REPLICA_MAX_ENTRIES,
+  LOCAL_REPORT_CACHE_SCHEMA_VERSION,
   LocalReportCache,
   REPORT_REPLICA_DB_NAME,
   REPORT_REPLICA_STORE_NAME,
@@ -83,34 +84,41 @@ function toSummary(detail: ReportDetail): Report {
 }
 
 function createMockReplicaIndexedDB(
-  options: { failOpen?: boolean; failTransaction?: boolean } = {},
+  options: {
+    failOpen?: boolean;
+    failTransaction?: boolean;
+    shouldFailOpen?: () => boolean;
+    shouldFailGet?: () => boolean;
+    shouldFailGetAll?: () => boolean;
+    shouldFailWriteTx?: () => boolean;
+    onOpen?: (openIndex: number) => Promise<void> | void;
+    onGetAll?: () => Promise<void> | void;
+    afterGetAll?: () => Promise<void> | void;
+    onGet?: () => Promise<void> | void;
+    onWriteTx?: () => Promise<void> | void;
+    afterWriteTx?: () => Promise<void> | void;
+  } = {},
 ) {
   const databases = new Map<string, Map<string, Map<string, unknown>>>();
+  let txChain: Promise<void> = Promise.resolve();
+  let openCount = 0;
 
-  function makeRequest<T>(executor: () => T): IDBRequest<T> {
-    const req: {
+  function makeSyncRequest<T>(): {
+    req: {
       result: T | undefined;
       error: DOMException | null;
       onsuccess: ((ev: Event) => void) | null;
       onerror: ((ev: Event) => void) | null;
-    } = {
-      result: undefined,
-      error: null,
-      onsuccess: null,
-      onerror: null,
     };
-
-    queueMicrotask(() => {
-      try {
-        req.result = executor();
-        req.onsuccess?.({ target: req } as unknown as Event);
-      } catch (err) {
-        req.error = err as DOMException;
-        req.onerror?.({ target: req } as unknown as Event);
-      }
-    });
-
-    return req as unknown as IDBRequest<T>;
+  } {
+    return {
+      req: {
+        result: undefined,
+        error: null,
+        onsuccess: null,
+        onerror: null,
+      },
+    };
   }
 
   const factory = {
@@ -129,8 +137,12 @@ function createMockReplicaIndexedDB(
         onerror: null,
       };
 
-      queueMicrotask(() => {
-        if (options.failOpen) {
+      const currentOpen = ++openCount;
+      const runOpen = async () => {
+        if (options.onOpen) {
+          await options.onOpen(currentOpen);
+        }
+        if (options.failOpen || options.shouldFailOpen?.()) {
           openReq.error = new DOMException('IndexedDB blocked', 'SecurityError');
           openReq.onerror?.({ target: openReq } as unknown as Event);
           return;
@@ -152,16 +164,24 @@ function createMockReplicaIndexedDB(
             }
             return {};
           },
-          transaction: (storeName: string) => {
+          transaction: (storeName: string, mode: IDBTransactionMode = 'readonly') => {
             if (options.failTransaction) {
               throw new DOMException('Transaction unavailable', 'InvalidStateError');
             }
-            const storeMap = stores.get(storeName);
-            if (!storeMap) {
+            if (!stores.has(storeName)) {
               throw new DOMException(`Missing store ${storeName}`, 'NotFoundError');
             }
-            let pendingOps = 0;
-            let completeScheduled = false;
+            // W3C IndexedDB store-level lock ordering: readwrite transactions serialize
+            // in creation order; readonly transactions wait for prior readwrite commits.
+            const queuedOps: Array<() => Promise<void> | void> = [];
+            const ready = Promise.withResolvers<void>();
+            const done = Promise.withResolvers<void>();
+            const prevChain = txChain;
+            if (mode === 'readwrite') {
+              txChain = done.promise;
+            }
+            let started = false;
+
             const tx: {
               oncomplete: ((ev: Event) => void) | null;
               onerror: ((ev: Event) => void) | null;
@@ -175,48 +195,99 @@ function createMockReplicaIndexedDB(
               error: null,
               objectStore: (requested: string) => {
                 const target = stores.get(requested)!;
-                const scheduleComplete = () => {
-                  if (pendingOps === 0 && !completeScheduled) {
-                    completeScheduled = true;
-                    queueMicrotask(() => tx.oncomplete?.({ target: tx } as unknown as Event));
-                  }
-                };
-                const track = <T>(fn: () => T) => {
-                  pendingOps += 1;
-                  return makeRequest(() => {
-                    try {
-                      return fn();
-                    } finally {
-                      pendingOps -= 1;
-                      scheduleComplete();
+                if (!started) {
+                  started = true;
+                  queueMicrotask(() => ready.resolve());
+                  void (async () => {
+                    await prevChain;
+                    await ready.promise;
+                    if (mode === 'readwrite' && options.onWriteTx) {
+                      await options.onWriteTx();
                     }
-                  });
-                };
+                    if (mode === 'readwrite' && options.shouldFailWriteTx?.()) {
+                      done.resolve();
+                      tx.error = new DOMException('Transient write failure', 'AbortError');
+                      tx.onerror?.({ target: tx } as unknown as Event);
+                      return;
+                    }
+                    for (const op of queuedOps) {
+                      await op();
+                    }
+                    if (mode === 'readwrite' && options.afterWriteTx) {
+                      await options.afterWriteTx();
+                    }
+                    done.resolve();
+                    tx.oncomplete?.({ target: tx } as unknown as Event);
+                  })();
+                }
+
                 return {
-                  get: (key: string) =>
-                    track(() => {
+                  get: (key: string) => {
+                    const { req } = makeSyncRequest<unknown>();
+                    queuedOps.push(async () => {
+                      if (options.onGet) {
+                        await options.onGet();
+                      }
+                      if (options.shouldFailGet?.()) {
+                        req.error = new DOMException('Transient get failure', 'UnknownError');
+                        req.onerror?.({ target: req } as unknown as Event);
+                        return;
+                      }
                       const found = target.get(key);
-                      return found === undefined ? undefined : structuredClone(found);
-                    }),
-                  getAll: () =>
-                    track(() =>
-                      Array.from(target.values()).map((entry) => structuredClone(entry)),
-                    ),
-                  put: (value: { key: string }) =>
-                    track(() => {
+                      req.result = found === undefined ? undefined : structuredClone(found);
+                      req.onsuccess?.({ target: req } as unknown as Event);
+                    });
+                    return req as unknown as IDBRequest<unknown>;
+                  },
+                  getAll: () => {
+                    const { req } = makeSyncRequest<unknown[]>();
+                    queuedOps.push(async () => {
+                      if (options.onGetAll) {
+                        await options.onGetAll();
+                      }
+                      if (options.shouldFailGetAll?.()) {
+                        req.error = new DOMException('Transient getAll failure', 'UnknownError');
+                        req.onerror?.({ target: req } as unknown as Event);
+                        return;
+                      }
+                      const values = Array.from(target.values()).map((entry) =>
+                        structuredClone(entry),
+                      );
+                      if (options.afterGetAll) {
+                        await options.afterGetAll();
+                      }
+                      req.result = values;
+                      req.onsuccess?.({ target: req } as unknown as Event);
+                    });
+                    return req as unknown as IDBRequest<unknown[]>;
+                  },
+                  put: (value: { key: string }) => {
+                    const { req } = makeSyncRequest<string>();
+                    queuedOps.push(() => {
                       target.set(value.key, structuredClone(value));
-                      return value.key;
-                    }),
-                  delete: (key: string) =>
-                    track(() => {
+                      req.result = value.key;
+                      req.onsuccess?.({ target: req } as unknown as Event);
+                    });
+                    return req as unknown as IDBRequest<string>;
+                  },
+                  delete: (key: string) => {
+                    const { req } = makeSyncRequest<undefined>();
+                    queuedOps.push(() => {
                       target.delete(key);
-                      return undefined;
-                    }),
-                  clear: () =>
-                    track(() => {
+                      req.result = undefined;
+                      req.onsuccess?.({ target: req } as unknown as Event);
+                    });
+                    return req as unknown as IDBRequest<undefined>;
+                  },
+                  clear: () => {
+                    const { req } = makeSyncRequest<undefined>();
+                    queuedOps.push(() => {
                       target.clear();
-                      return undefined;
-                    }),
+                      req.result = undefined;
+                      req.onsuccess?.({ target: req } as unknown as Event);
+                    });
+                    return req as unknown as IDBRequest<undefined>;
+                  },
                 };
               },
             };
@@ -230,6 +301,9 @@ function createMockReplicaIndexedDB(
           openReq.onupgradeneeded?.({ target: openReq } as unknown as IDBVersionChangeEvent);
         }
         openReq.onsuccess?.({ target: openReq } as unknown as Event);
+      };
+      queueMicrotask(() => {
+        void runOpen();
       });
 
       return openReq as unknown as IDBOpenDBRequest;
@@ -894,4 +968,1448 @@ test('a slow initial session or purge cannot overwrite a newer account', async (
   await Promise.all([switching, signingOut]);
   assert.equal(apiClient.getActiveUserId(), null);
   subscription.unsubscribe();
+});
+
+test('per-key and per-user epochs prevent in-flight putMany and getEntry from resurrecting evicted reports', async () => {
+  let pauseNextGetAll = true;
+  const getAllEntered = Promise.withResolvers<void>();
+  const getAllRelease = Promise.withResolvers<void>();
+  const idb = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseNextGetAll) {
+        pauseNextGetAll = false;
+        getAllEntered.resolve();
+        await getAllRelease.promise;
+      }
+    },
+  });
+
+  const replica = new LocalReportCache({ idbFactory: idb.factory });
+  const stale = makeReport({ id: 'rep-race' });
+
+  const pendingPut = replica.put('userA', stale, true);
+  await getAllEntered.promise;
+  await replica.evict('userA', stale.id);
+  getAllRelease.resolve();
+  await pendingPut;
+
+  assert.equal(await replica.get('userA', stale.id), null);
+  const reopened = new LocalReportCache({ idbFactory: idb.factory });
+  assert.equal(await reopened.get('userA', stale.id), null);
+
+  // Also test clearUser racing an in-flight putMany.
+  let pauseForClear = true;
+  const clearEntered = Promise.withResolvers<void>();
+  const clearRelease = Promise.withResolvers<void>();
+  const idb2 = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseForClear) {
+        pauseForClear = false;
+        clearEntered.resolve();
+        await clearRelease.promise;
+      }
+    },
+  });
+  const replica2 = new LocalReportCache({ idbFactory: idb2.factory });
+  const pendingPut2 = replica2.put('userA', stale, true);
+  await clearEntered.promise;
+  await replica2.clearUser('userA');
+  clearRelease.resolve();
+  await pendingPut2;
+  assert.equal(await new LocalReportCache({ idbFactory: idb2.factory }).get('userA', stale.id), null);
+
+  // Also test getEntry racing evict.
+  let pauseGet = false;
+  const getEntered = Promise.withResolvers<void>();
+  const getRelease = Promise.withResolvers<void>();
+  const idb3 = createMockReplicaIndexedDB({
+    onGet: async () => {
+      if (pauseGet) {
+        pauseGet = false;
+        getEntered.resolve();
+        await getRelease.promise;
+      }
+    },
+  });
+  const seedCache = new LocalReportCache({ idbFactory: idb3.factory });
+  await seedCache.put('userA', stale, true);
+  const readerCache = new LocalReportCache({ idbFactory: idb3.factory });
+  pauseGet = true;
+  const pendingRead = readerCache.getEntry('userA', stale.id);
+  await getEntered.promise;
+  await readerCache.evict('userA', stale.id);
+  getRelease.resolve();
+  assert.equal(await pendingRead, null);
+  assert.equal(await readerCache.get('userA', stale.id), null);
+});
+
+test('reconcileWithSummaries cannot wipe a fresh put that lands while its IDB snapshot is in flight', async () => {
+  let pauseReconcileSnapshot = false;
+  const snapshotCaptured = Promise.withResolvers<void>();
+  const snapshotRelease = Promise.withResolvers<void>();
+  const idb = createMockReplicaIndexedDB({
+    afterGetAll: async () => {
+      if (pauseReconcileSnapshot) {
+        pauseReconcileSnapshot = false;
+        snapshotCaptured.resolve();
+        await snapshotRelease.promise;
+      }
+    },
+  });
+
+  const staleV1 = makeReport({
+    id: 'rep-reconcile-race',
+    analyst_disposition: 'unreviewed',
+    current_disposition: null,
+    eligible_for_handoff: false,
+  });
+  const freshV2 = makeReport({
+    id: 'rep-reconcile-race',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+  });
+
+  // Seed stale v1 into IndexedDB, then open a cold LocalReportCache (empty memory).
+  const seeder = new LocalReportCache({ idbFactory: idb.factory });
+  await seeder.put('userA', staleV1, true);
+
+  const replica = new LocalReportCache({ idbFactory: idb.factory });
+  pauseReconcileSnapshot = true;
+  const pendingReconcile = replica.reconcileWithSummaries('userA', [toSummary(freshV2)]);
+  await snapshotCaptured.promise;
+
+  // Concurrent fresh detail write completes while reconcileWithSummaries holds the stale v1 snapshot.
+  await replica.put('userA', freshV2, true);
+
+  snapshotRelease.resolve();
+  await pendingReconcile;
+
+  const memAfter = await replica.get('userA', freshV2.id);
+  assert.equal(memAfter?.analyst_disposition, 'accepted');
+  const reopened = new LocalReportCache({ idbFactory: idb.factory });
+  const idbAfter = await reopened.get('userA', freshV2.id);
+  assert.equal(idbAfter?.analyst_disposition, 'accepted');
+
+  // Also verify deleteKeysFromIdb's synchronous transaction-level fence: if a put lands
+  // while evictMany is awaiting IndexedDB open for its delete transaction, the delete skips the key.
+  let pauseNextDeleteOpen = false;
+  const deleteOpenEntered = Promise.withResolvers<void>();
+  const deleteOpenRelease = Promise.withResolvers<void>();
+  const idb2 = createMockReplicaIndexedDB({
+    onOpen: async () => {
+      if (pauseNextDeleteOpen) {
+        pauseNextDeleteOpen = false;
+        deleteOpenEntered.resolve();
+        await deleteOpenRelease.promise;
+      }
+    },
+  });
+  const replica2 = new LocalReportCache({ idbFactory: idb2.factory });
+  await replica2.put('userA', staleV1, true);
+  pauseNextDeleteOpen = true;
+  const pendingEvict = replica2.evict('userA', staleV1.id);
+  await deleteOpenEntered.promise;
+  await replica2.put('userA', freshV2, true);
+  deleteOpenRelease.resolve();
+  await pendingEvict;
+
+  assert.equal((await replica2.get('userA', freshV2.id))?.analyst_disposition, 'accepted');
+  const reopened2 = new LocalReportCache({ idbFactory: idb2.factory });
+  assert.equal((await reopened2.get('userA', freshV2.id))?.analyst_disposition, 'accepted');
+});
+
+test('reconcileWithSummaries respects authoritative in-memory entry when a concurrent put is paused before IDB write', async () => {
+  let pauseFirstGetAll = false;
+  const putPaused = Promise.withResolvers<void>();
+  const putRelease = Promise.withResolvers<void>();
+  const idb = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseFirstGetAll) {
+        pauseFirstGetAll = false;
+        putPaused.resolve();
+        await putRelease.promise;
+      }
+    },
+  });
+
+  const staleV1 = makeReport({
+    id: 'rep-inmem-auth',
+    analyst_disposition: 'unreviewed',
+    current_disposition: null,
+    eligible_for_handoff: false,
+  });
+  const freshV2 = makeReport({
+    id: 'rep-inmem-auth',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+  });
+
+  // Seed stale v1 into IDB, then open a cold cache instance (empty memory).
+  await new LocalReportCache({ idbFactory: idb.factory }).put('userA', staleV1, true);
+  const replica = new LocalReportCache({ idbFactory: idb.factory });
+
+  // put(freshV2) updates memory + keyEpoch=1, then pauses inside readAllFromIdb.
+  pauseFirstGetAll = true;
+  const pendingPut = replica.put('userA', freshV2, true);
+  await putPaused.promise;
+
+  // Concurrent reconcileWithSummaries([freshV2]) sees freshV2 in memory and staleV1 still in IDB.
+  await replica.reconcileWithSummaries('userA', [toSummary(freshV2)]);
+
+  putRelease.resolve();
+  await pendingPut;
+
+  assert.equal((await replica.get('userA', freshV2.id))?.analyst_disposition, 'accepted');
+  const reopened = new LocalReportCache({ idbFactory: idb.factory });
+  assert.equal((await reopened.get('userA', freshV2.id))?.analyst_disposition, 'accepted');
+});
+
+test('putMany trimming cannot delete a concurrently refreshed entry under Schedule A or Schedule B while still trimming genuinely expired/LRU entries', async () => {
+  const maxAgeMs = 1_000;
+  let nowMs = 10_000;
+
+  // --- Schedule A: r1Old expired in IDB; put(r2) snapshots r1Old and pauses in afterGetAll;
+  //     concurrent put(r1Fresh) completes; put(r2) resumes and must NOT delete r1Fresh from IDB.
+  let pauseScheduleA = false;
+  const schedASnapshot = Promise.withResolvers<void>();
+  const schedARelease = Promise.withResolvers<void>();
+  const idbA = createMockReplicaIndexedDB({
+    afterGetAll: async () => {
+      if (pauseScheduleA) {
+        pauseScheduleA = false;
+        schedASnapshot.resolve();
+        await schedARelease.promise;
+      }
+    },
+  });
+
+  const r1Old = makeReport({ id: 'rep-1', tool_name: 'Old R1' });
+  const r1Fresh = makeReport({ id: 'rep-1', tool_name: 'Fresh R1' });
+  const r2 = makeReport({ id: 'rep-2', tool_name: 'Report 2' });
+  const r3Expired = makeReport({ id: 'rep-3', tool_name: 'Expired R3' });
+
+  await new LocalReportCache({ idbFactory: idbA.factory, maxAgeMs, now: () => nowMs }).putMany(
+    'userA',
+    [r1Old, r3Expired],
+    true,
+  );
+  nowMs += 5_000; // Both rep-1 and rep-3 in IDB are now expired.
+
+  const replicaA = new LocalReportCache({ idbFactory: idbA.factory, maxAgeMs, now: () => nowMs });
+  pauseScheduleA = true;
+  const pendingPutR2 = replicaA.put('userA', r2, true);
+  await schedASnapshot.promise;
+
+  // Concurrent refresh of rep-1 completes before put(r2) resumes.
+  await replicaA.put('userA', r1Fresh, true);
+  schedARelease.resolve();
+  await pendingPutR2;
+
+  const reopenedA = new LocalReportCache({ idbFactory: idbA.factory, maxAgeMs, now: () => nowMs });
+  assert.equal((await reopenedA.get('userA', 'rep-1'))?.tool_name, 'Fresh R1');
+  assert.equal((await reopenedA.get('userA', 'rep-2'))?.tool_name, 'Report 2');
+  // Genuinely expired rep-3 was still trimmed from IDB.
+  assert.equal(await reopenedA.get('userA', 'rep-3'), null);
+  assert.equal(
+    idbA.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)?.has('userA:rep-3'),
+    false,
+  );
+
+  // --- Schedule B: r1Old expired in IDB; put(r1Fresh) starts first (updates memory + keyEpoch=1,
+  //     paused in onGetAll); put(r2) starts second, snapshots r1Old and pauses in afterGetAll;
+  //     put(r1Fresh) finishes writing to IDB; put(r2) resumes and must NOT delete r1Fresh.
+  let pauseR1OnGetAll = false;
+  let pauseR2AfterGetAll = false;
+  const r1Paused = Promise.withResolvers<void>();
+  const r1Release = Promise.withResolvers<void>();
+  const r2Snapshotted = Promise.withResolvers<void>();
+  const r2Release = Promise.withResolvers<void>();
+  const idbB = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseR1OnGetAll) {
+        pauseR1OnGetAll = false;
+        r1Paused.resolve();
+        await r1Release.promise;
+      }
+    },
+    afterGetAll: async () => {
+      if (pauseR2AfterGetAll) {
+        pauseR2AfterGetAll = false;
+        r2Snapshotted.resolve();
+        await r2Release.promise;
+      }
+    },
+  });
+
+  nowMs = 10_000;
+  await new LocalReportCache({ idbFactory: idbB.factory, maxAgeMs, now: () => nowMs }).put(
+    'userA',
+    r1Old,
+    true,
+  );
+  nowMs += 5_000; // r1Old in IDB is now expired.
+
+  const replicaB = new LocalReportCache({ idbFactory: idbB.factory, maxAgeMs, now: () => nowMs });
+  pauseR1OnGetAll = true;
+  const pendingPutR1 = replicaB.put('userA', r1Fresh, true);
+  await r1Paused.promise;
+
+  pauseR2AfterGetAll = true;
+  const pendingPutR2B = replicaB.put('userA', r2, true);
+  await r2Snapshotted.promise;
+
+  r1Release.resolve();
+  await pendingPutR1;
+
+  r2Release.resolve();
+  await pendingPutR2B;
+
+  const reopenedB = new LocalReportCache({ idbFactory: idbB.factory, maxAgeMs, now: () => nowMs });
+  assert.equal((await reopenedB.get('userA', 'rep-1'))?.tool_name, 'Fresh R1');
+  assert.equal((await reopenedB.get('userA', 'rep-2'))?.tool_name, 'Report 2');
+
+  // --- Normal maxEntries LRU eviction still removes oldest record from both memory and IDB.
+  const idbLru = createMockReplicaIndexedDB();
+  let lruNow = 20_000;
+  const lruCache = new LocalReportCache({
+    idbFactory: idbLru.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => lruNow,
+  });
+  await lruCache.put('userA', makeReport({ id: 'lru-1' }), true);
+  lruNow += 100;
+  await lruCache.put('userA', makeReport({ id: 'lru-2' }), true);
+  lruNow += 100;
+  await lruCache.put('userA', makeReport({ id: 'lru-3' }), true);
+
+  const reopenedLru = new LocalReportCache({
+    idbFactory: idbLru.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => lruNow,
+  });
+  assert.equal(await reopenedLru.get('userA', 'lru-1'), null);
+  assert.equal((await reopenedLru.get('userA', 'lru-2'))?.id, 'lru-2');
+  assert.equal((await reopenedLru.get('userA', 'lru-3'))?.id, 'lru-3');
+});
+
+test('unified keyEpoch invariant enforces fail-closed reconcile over get hydration, partial-memory maxEntries trim, and paused-put LRU eviction', async () => {
+  // Case 1: reconcileWithSummaries([revoked]) racing get(staleApproved) evicts staleApproved from BOTH memory and IDB.
+  let pauseReconcileRead = false;
+  const reconcilePaused = Promise.withResolvers<void>();
+  const reconcileRelease = Promise.withResolvers<void>();
+  const idb1 = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseReconcileRead) {
+        pauseReconcileRead = false;
+        reconcilePaused.resolve();
+        await reconcileRelease.promise;
+      }
+    },
+  });
+  const staleApproved = makeReport({
+    id: 'rep-revoke-race',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+  });
+  const revokedSummary = toSummary(
+    makeReport({
+      id: 'rep-revoke-race',
+      analyst_disposition: 'rejected',
+      eligible_for_handoff: false,
+    }),
+  );
+
+  await new LocalReportCache({ idbFactory: idb1.factory }).put('userA', staleApproved, true);
+  const replica1 = new LocalReportCache({ idbFactory: idb1.factory });
+
+  pauseReconcileRead = true;
+  const pendingReconcile = replica1.reconcileWithSummaries('userA', [revokedSummary]);
+  await reconcilePaused.promise;
+
+  // Read-only get hydrates staleApproved into memory without bumping keyEpoch.
+  assert.equal((await replica1.get('userA', staleApproved.id))?.analyst_disposition, 'accepted');
+  reconcileRelease.resolve();
+  await pendingReconcile;
+
+  assert.equal(await replica1.get('userA', staleApproved.id), null);
+  const reopened1 = new LocalReportCache({ idbFactory: idb1.factory });
+  assert.equal(await reopened1.get('userA', staleApproved.id), null);
+
+  // Case 2: sequential maxEntries=2 with partially hydrated memory {r1} + IDB {r1, r2} + put(r3) => idbSize === 2.
+  const idb2 = createMockReplicaIndexedDB();
+  let t2 = 10_000;
+  const seeder2 = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => t2,
+  });
+  await seeder2.put('userA', makeReport({ id: 'p-1' }), true);
+  t2 += 100;
+  await seeder2.put('userA', makeReport({ id: 'p-2' }), true);
+
+  const partial = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => t2,
+  });
+  // Hydrate ONLY p-1 into memory (memory.size === 1 <= maxEntries), then write p-3 (memory.size === 2 <= maxEntries).
+  assert.equal((await partial.get('userA', 'p-1'))?.id, 'p-1');
+  t2 += 100;
+  await partial.put('userA', makeReport({ id: 'p-3' }), true);
+
+  const rawStore2 = idb2.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  assert.equal(rawStore2.size, 2);
+  assert.equal(rawStore2.has('userA:p-1'), false);
+  assert.equal(rawStore2.has('userA:p-2'), true);
+  assert.equal(rawStore2.has('userA:p-3'), true);
+  assert.equal(await partial.get('userA', 'p-1'), null);
+
+  // Case 3: paused put(r1) (already past readAllFromIdb, paused before writeIndexedDbStore tx)
+  // evicted from memory by put(r2) + put(r3) (maxEntries=2) cannot resurrect r1 into IDB.
+  const r1Paused = Promise.withResolvers<void>();
+  const r1Release = Promise.withResolvers<void>();
+  let pauseNextWriteOpen = false;
+  const idb3 = createMockReplicaIndexedDB({
+    onOpen: async (openIndex) => {
+      // Open 1 is r1's readAllFromIdb; open 2 is r1's writeIndexedDbStore.
+      if (pauseNextWriteOpen && openIndex === 2) {
+        pauseNextWriteOpen = false;
+        r1Paused.resolve();
+        await r1Release.promise;
+      }
+    },
+  });
+  let t3 = 30_000;
+  const replica3 = new LocalReportCache({
+    idbFactory: idb3.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => t3,
+  });
+  pauseNextWriteOpen = true;
+  const pendingR1 = replica3.put('userA', makeReport({ id: 'e-1' }), true);
+  await r1Paused.promise;
+
+  t3 += 100;
+  await replica3.put('userA', makeReport({ id: 'e-2' }), true);
+  t3 += 100;
+  await replica3.put('userA', makeReport({ id: 'e-3' }), true);
+
+  r1Release.resolve();
+  await pendingR1;
+
+  const rawStore3 = idb3.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  assert.equal(rawStore3.size, 2);
+  assert.equal(rawStore3.has('userA:e-1'), false);
+  assert.equal(await replica3.get('userA', 'e-1'), null);
+  const reopened3 = new LocalReportCache({
+    idbFactory: idb3.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => t3,
+  });
+  assert.equal(await reopened3.get('userA', 'e-1'), null);
+  assert.equal((await reopened3.get('userA', 'e-2'))?.id, 'e-2');
+  assert.equal((await reopened3.get('userA', 'e-3'))?.id, 'e-3');
+
+  // Case 4: get() started while clearUser() or evict() is still deleting IDB never resurrects cleared/evicted records.
+  let pauseEvictOpen = false;
+  const evictOpenPaused = Promise.withResolvers<void>();
+  const evictOpenRelease = Promise.withResolvers<void>();
+  let pauseClearRead = false;
+  const clearPaused = Promise.withResolvers<void>();
+  const clearRelease = Promise.withResolvers<void>();
+  const idb4 = createMockReplicaIndexedDB({
+    onOpen: async () => {
+      if (pauseEvictOpen) {
+        pauseEvictOpen = false;
+        evictOpenPaused.resolve();
+        await evictOpenRelease.promise;
+      }
+    },
+    onGetAll: async () => {
+      if (pauseClearRead) {
+        pauseClearRead = false;
+        clearPaused.resolve();
+        await clearRelease.promise;
+      }
+    },
+  });
+  const cache4 = new LocalReportCache({ idbFactory: idb4.factory });
+  await cache4.put('userA', makeReport({ id: 'clr-1' }), true);
+  await cache4.put('userA', makeReport({ id: 'ev-1' }), true);
+
+  // Subcase 4a: evict() tombstones ev-1 before IDB open/delete completes; concurrent get() returns null.
+  pauseEvictOpen = true;
+  const pendingEvict = cache4.evict('userA', 'ev-1');
+  await evictOpenPaused.promise;
+  assert.equal(await cache4.get('userA', 'ev-1'), null);
+  evictOpenRelease.resolve();
+  await pendingEvict;
+  assert.equal(await cache4.get('userA', 'ev-1'), null);
+
+  // Subcase 4b: clearUser() blocks concurrent get() until IDB delete finishes; clr-1 is not resurrected.
+  pauseClearRead = true;
+  const pendingClear = cache4.clearUser('userA');
+  await clearPaused.promise;
+  const getDuringClear = cache4.get('userA', 'clr-1');
+  clearRelease.resolve();
+  await pendingClear;
+  assert.equal(await getDuringClear, null);
+  assert.equal(await cache4.get('userA', 'clr-1'), null);
+});
+
+test('mid-putMany TTL expiry, cross-user memEvicted on clearUser, and chained clearAll preserve IDB bounds and parity', async () => {
+  // 1. Mid-putMany TTL expiry overwriting an existing IDB key deletes the old record and keeps bounds intact.
+  let pauseOverwriteRead = false;
+  const overwritePaused = Promise.withResolvers<void>();
+  const overwriteRelease = Promise.withResolvers<void>();
+  const idb1 = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseOverwriteRead) {
+        pauseOverwriteRead = false;
+        overwritePaused.resolve();
+        await overwriteRelease.promise;
+      }
+    },
+  });
+  let now1 = 10_000;
+  const cache1 = new LocalReportCache({
+    idbFactory: idb1.factory,
+    maxAgeMs: 1_000,
+    maxEntries: 2,
+    now: () => now1,
+  });
+  await cache1.put('userA', makeReport({ id: 'ttl-1', tool_name: 'Old TTL' }), true);
+  now1 += 100;
+  pauseOverwriteRead = true;
+  const pendingOverwrite = cache1.put('userA', makeReport({ id: 'ttl-1', tool_name: 'Expiring TTL' }), true);
+  await overwritePaused.promise;
+  // Advance clock past maxAgeMs while readAllFromIdb is paused.
+  now1 += 1_500;
+  overwriteRelease.resolve();
+  await pendingOverwrite;
+
+  const rawStore1 = idb1.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  assert.equal(rawStore1.has('userA:ttl-1'), false);
+  await cache1.put('userA', makeReport({ id: 'ttl-2' }), true);
+  now1 += 10;
+  await cache1.put('userA', makeReport({ id: 'ttl-3' }), true);
+  assert.equal(rawStore1.size, 2);
+  assert.equal(await cache1.get('userA', 'ttl-1'), null);
+
+  // 2. Cross-user memEvicted in put(userA) is still flushed from IDB even if clearUser(userA) runs mid-put.
+  let pauseCrossUserRead = false;
+  const crossUserPaused = Promise.withResolvers<void>();
+  const crossUserRelease = Promise.withResolvers<void>();
+  const idb2 = createMockReplicaIndexedDB({
+    onGetAll: async () => {
+      if (pauseCrossUserRead) {
+        pauseCrossUserRead = false;
+        crossUserPaused.resolve();
+        await crossUserRelease.promise;
+      }
+    },
+  });
+  let now2 = 20_000;
+  const cache2 = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => now2,
+  });
+  await cache2.put('userB', makeReport({ id: 'b-1', tool_name: 'B1' }), true);
+  now2 += 100;
+  await cache2.put('userB', makeReport({ id: 'b-2', tool_name: 'B2' }), true);
+  now2 += 100;
+
+  // put(userA, a-1) synchronously evicts userB:b-1 via memEvicted, then pauses in readAllFromIdb.
+  pauseCrossUserRead = true;
+  const pendingUserAPut = cache2.put('userA', makeReport({ id: 'a-1', tool_name: 'A1' }), true);
+  await crossUserPaused.promise;
+
+  // clearUser(userA) bumps userEpoch[userA] while userA's put is paused.
+  await cache2.clearUser('userA');
+  crossUserRelease.resolve();
+  await pendingUserAPut;
+
+  const rawStore2 = idb2.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  assert.equal(rawStore2.has('userA:a-1'), false);
+  assert.equal(rawStore2.has('userB:b-1'), false);
+  assert.equal(rawStore2.has('userB:b-2'), true);
+  assert.equal(await cache2.get('userB', 'b-1'), null);
+  const reopened2 = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => now2,
+  });
+  assert.equal(await reopened2.get('userB', 'b-1'), null);
+  assert.equal((await reopened2.get('userB', 'b-2'))?.tool_name, 'B2');
+
+  // 3. Delayed clearAll() #1 resuming after clearAll() #2 + put(userB, freshB1) cannot wipe freshB1.
+  let pauseFirstClearOpen = false;
+  const firstClearPaused = Promise.withResolvers<void>();
+  const firstClearRelease = Promise.withResolvers<void>();
+  const idb3 = createMockReplicaIndexedDB({
+    onOpen: async () => {
+      if (pauseFirstClearOpen) {
+        pauseFirstClearOpen = false;
+        firstClearPaused.resolve();
+        await firstClearRelease.promise;
+      }
+    },
+  });
+  const cache3 = new LocalReportCache({ idbFactory: idb3.factory });
+  await cache3.put('userA', makeReport({ id: 'old-a1' }), true);
+
+  pauseFirstClearOpen = true;
+  const pendingClear1 = cache3.clearAll();
+  await firstClearPaused.promise;
+
+  // Second clearAll() chains after clear1 and bumps generation; subsequent put waits on pendingClear.
+  const pendingClear2 = cache3.clearAll();
+  const pendingFreshPut = cache3.put('userB', makeReport({ id: 'fresh-b1', tool_name: 'Fresh B1' }), true);
+
+  // Yield enough microtasks that an unchained clearAll() #2 + put() would finish before clear1 resumes.
+  for (let tick = 0; tick < 20; tick += 1) {
+    await Promise.resolve();
+  }
+  firstClearRelease.resolve();
+  await Promise.all([pendingClear1, pendingClear2, pendingFreshPut]);
+
+  const reopened3 = new LocalReportCache({ idbFactory: idb3.factory });
+  assert.equal(await reopened3.get('userA', 'old-a1'), null);
+  assert.equal((await reopened3.get('userB', 'fresh-b1'))?.tool_name, 'Fresh B1');
+});
+
+test('transient IDB putMany faults, bounded read hydration, and mid-read TTL expiry self-heal without stranding stale entries', async () => {
+  // 1. Transient putMany IDB failure leaves stale v1Accepted in IDB while memory holds v2NeedsRevision;
+  //    once IDB recovers, reconcileWithSummaries purges stale IDB entry without evicting valid memory.
+  let failWrites = false;
+  const idb1 = createMockReplicaIndexedDB({
+    shouldFailWriteTx: () => failWrites,
+  });
+  const cache1 = new LocalReportCache({ idbFactory: idb1.factory });
+  const v1Accepted = makeReport({
+    id: 'rep-fault-1',
+    tool_name: 'v1-accepted',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+  });
+  const v2NeedsRevision = makeReport({
+    id: 'rep-fault-1',
+    tool_name: 'v2-needs-revision',
+    analyst_disposition: 'needs_revision',
+    eligible_for_handoff: false,
+  });
+  await cache1.put('userA', v1Accepted, true);
+
+  failWrites = true;
+  await cache1.put('userA', v2NeedsRevision, true);
+  // Memory holds v2NeedsRevision while IDB still holds stale v1Accepted.
+  assert.equal((await cache1.get('userA', 'rep-fault-1'))?.analyst_disposition, 'needs_revision');
+  const rawStore1 = idb1.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  assert.equal(
+    (rawStore1.get('userA:rep-fault-1') as { report: ReportDetail }).report.analyst_disposition,
+    'accepted',
+  );
+
+  // IDB recovers: reconcileWithSummaries must purge stale v1Accepted from IDB while keeping valid memory.
+  failWrites = false;
+  const purged = await cache1.reconcileWithSummaries('userA', [toSummary(v2NeedsRevision)]);
+  assert.equal(purged, 1);
+  assert.equal((await cache1.get('userA', 'rep-fault-1'))?.analyst_disposition, 'needs_revision');
+  assert.equal(rawStore1.has('userA:rep-fault-1'), false);
+  const reopened1 = new LocalReportCache({ idbFactory: idb1.factory });
+  assert.equal(await reopened1.get('userA', 'rep-fault-1'), null);
+
+  // Also verify resolveMatchingSummaries self-heals a stranded stale IDB entry when memory is valid.
+  await new LocalReportCache({ idbFactory: idb1.factory }).put('userA', v1Accepted, true);
+  const cache1b = new LocalReportCache({ idbFactory: idb1.factory });
+  failWrites = true;
+  await cache1b.put('userA', v2NeedsRevision, true);
+  failWrites = false;
+  const resolved1b = await cache1b.resolveMatchingSummaries(
+    'userA',
+    [toSummary(v2NeedsRevision), toSummary(makeReport({ id: 'rep-missing-triggers-idb' }))],
+    { includeContent: true },
+  );
+  assert.equal(resolved1b.hits.get('rep-fault-1')?.analyst_disposition, 'needs_revision');
+  assert.equal(rawStore1.has('userA:rep-fault-1'), false);
+
+  // 2. Cold reopen + transient putMany IDB failure + get / resolveMatchingSummaries hydration stays <= maxEntries.
+  let failReads = false;
+  const idb2 = createMockReplicaIndexedDB({
+    shouldFailGetAll: () => failReads,
+  });
+  let now2 = 20_000;
+  const seeder2 = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => now2,
+  });
+  await seeder2.put('userA', makeReport({ id: 'h-1' }), true);
+  now2 += 100;
+  await seeder2.put('userA', makeReport({ id: 'h-2' }), true);
+  now2 += 100;
+
+  const cold2 = new LocalReportCache({
+    idbFactory: idb2.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: () => now2,
+  });
+  failReads = true;
+  await cold2.put('userA', makeReport({ id: 'h-3' }), true);
+  now2 += 100;
+  await cold2.put('userA', makeReport({ id: 'h-4' }), true);
+  failReads = false;
+
+  const mem2 = (cold2 as unknown as { memory: Map<string, unknown> }).memory;
+  assert.equal((await cold2.get('userA', 'h-1'))?.id, 'h-1');
+  assert.ok(mem2.size <= 2, `get() hydration exceeded maxEntries: ${mem2.size}`);
+
+  await cold2.resolveMatchingSummaries(
+    'userA',
+    [toSummary(makeReport({ id: 'h-1' })), toSummary(makeReport({ id: 'h-2' }))],
+    { includeContent: true },
+  );
+  assert.ok(mem2.size <= 2, `resolveMatchingSummaries() hydration exceeded maxEntries: ${mem2.size}`);
+
+  // 3. Mid-resolveMatchingSummaries and mid-reconcileWithSummaries clock jump past maxAgeMs expires entries.
+  let now3 = 30_000;
+  let jumpOnGetAll = false;
+  const idb3 = createMockReplicaIndexedDB({
+    onGetAll: () => {
+      if (jumpOnGetAll) {
+        jumpOnGetAll = false;
+        now3 += 2_000;
+      }
+    },
+  });
+  const seed3 = new LocalReportCache({
+    idbFactory: idb3.factory,
+    maxAgeMs: 1_000,
+    now: () => now3,
+  });
+  const expReport = makeReport({ id: 'exp-mid-read' });
+  await seed3.put('userA', expReport, true);
+
+  const coldResolve = new LocalReportCache({
+    idbFactory: idb3.factory,
+    maxAgeMs: 1_000,
+    now: () => now3,
+  });
+  jumpOnGetAll = true;
+  const res3 = await coldResolve.resolveMatchingSummaries('userA', [toSummary(expReport)], {
+    includeContent: true,
+  });
+  assert.equal(res3.hits.size, 0);
+  assert.equal(res3.misses.length, 1);
+  assert.equal(idb3.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!.has('userA:exp-mid-read'), false);
+
+  // Re-seed and test mid-reconcileWithSummaries clock jump.
+  await seed3.put('userA', expReport, true);
+  const coldReconcile = new LocalReportCache({
+    idbFactory: idb3.factory,
+    maxAgeMs: 1_000,
+    now: () => now3,
+  });
+  jumpOnGetAll = true;
+  const evictedCount = await coldReconcile.reconcileWithSummaries('userA', [toSummary(expReport)]);
+  assert.equal(evictedCount, 1);
+  assert.equal(idb3.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!.has('userA:exp-mid-read'), false);
+});
+
+test('same-ms read hydration protects active in-flight puts and pre-read inFlightPuts snapshot prevents TOCTOU deletion', async () => {
+  // 1. Same-ms (now = 300, maxEntries = 2) cold reopen:
+  //    putM(userM:r3) finishes readAllFromIdb([userZ:r2]) and pauses at writeIndexedDbStore open;
+  //    putP(userP:r4) starts and pauses in readAllFromIdb; get(userZ, r2) hydrates while memory is full;
+  //    then putP and putM finish — both rawStore.size and memory.size MUST stay <= 2!
+  const putMWritePaused = Promise.withResolvers<void>();
+  const putMWriteRelease = Promise.withResolvers<void>();
+  const putPReadPaused = Promise.withResolvers<void>();
+  const putPReadRelease = Promise.withResolvers<void>();
+  let pausePutMWriteOpen = false;
+  let pausePutPRead = false;
+
+  const idb1 = createMockReplicaIndexedDB({
+    onOpen: async (openIndex) => {
+      // Seed put uses opens 1 & 2; putM uses open 3 (getAll) & open 4 (writeIndexedDbStore).
+      if (pausePutMWriteOpen && openIndex === 4) {
+        pausePutMWriteOpen = false;
+        putMWritePaused.resolve();
+        await putMWriteRelease.promise;
+      }
+    },
+    onGetAll: async () => {
+      if (pausePutPRead) {
+        pausePutPRead = false;
+        putPReadPaused.resolve();
+        await putPReadRelease.promise;
+      }
+    },
+  });
+
+  const fixedNow = () => 300;
+  const seeder = new LocalReportCache({
+    idbFactory: idb1.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: fixedNow,
+  });
+  await seeder.put('userZ', makeReport({ id: 'r2', tool_name: 'Z-r2' }), true);
+
+  // Cold reopen at the exact same 1ms timestamp.
+  const cache1 = new LocalReportCache({
+    idbFactory: idb1.factory,
+    maxAgeMs: 60_000,
+    maxEntries: 2,
+    now: fixedNow,
+  });
+
+  pausePutMWriteOpen = true;
+  const pendingPutM = cache1.put('userM', makeReport({ id: 'r3', tool_name: 'M-r3' }), true);
+  await putMWritePaused.promise;
+
+  // Start second concurrent put (userP:r4) while putM is paused before its IDB write tx.
+  pausePutPRead = true;
+  const pendingPutP = cache1.put('userP', makeReport({ id: 'r4', tool_name: 'P-r4' }), true);
+  await putPReadPaused.promise;
+
+  // Hydrate userZ:r2 while memory is already full with active in-flight puts {userM:r3, userP:r4}.
+  assert.equal((await cache1.get('userZ', 'r2'))?.tool_name, 'Z-r2');
+
+  // Release putP first, then putM: putP sees putM via memory + inFlightPuts and evicts userM:r3 cleanly.
+  putPReadRelease.resolve();
+  await pendingPutP;
+  putMWriteRelease.resolve();
+  await pendingPutM;
+
+  const rawStore1 = idb1.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  const mem1 = (cache1 as unknown as { memory: Map<string, unknown> }).memory;
+  assert.ok(rawStore1.size <= 2, `IDB size exceeded maxEntries=2: ${rawStore1.size}`);
+  assert.ok(mem1.size <= 2, `memory size exceeded maxEntries=2: ${mem1.size}`);
+
+  // 2a. Pre-read vs post-read TOCTOU on inFlightPuts in reconcileWithSummaries:
+  //     put(userA, v2) is paused before writeIndexedDbStore while reconcileWithSummaries reads v1 in readAllFromIdb;
+  //     put(userA, v2) then commits and clears inFlightPuts BEFORE reconcileWithSummaries resumes.
+  const v1 = makeReport({
+    id: 'rep-toctou',
+    tool_name: 'v1-old',
+    analyst_disposition: 'unreviewed',
+    eligible_for_handoff: false,
+    current_disposition: null,
+  });
+  const v2 = makeReport({
+    id: 'rep-toctou',
+    tool_name: 'v2-fresh',
+    analyst_disposition: 'accepted',
+    eligible_for_handoff: true,
+  });
+
+  let pausePutWriteOpen = false;
+  let pauseReconcileAfterGetAll = false;
+  const putWriteOpenPaused = Promise.withResolvers<void>();
+  const putWriteOpenRelease = Promise.withResolvers<void>();
+  const reconcileAfterGetAllPaused = Promise.withResolvers<void>();
+  const reconcileAfterGetAllRelease = Promise.withResolvers<void>();
+
+  const idb2 = createMockReplicaIndexedDB({
+    onOpen: async (openIndex) => {
+      // Seed put uses opens 1 (getAll) & 2 (write); v2 put uses opens 3 (getAll) & 4 (write).
+      if (pausePutWriteOpen && openIndex === 4) {
+        pausePutWriteOpen = false;
+        putWriteOpenPaused.resolve();
+        await putWriteOpenRelease.promise;
+      }
+    },
+    afterGetAll: async () => {
+      if (pauseReconcileAfterGetAll) {
+        pauseReconcileAfterGetAll = false;
+        reconcileAfterGetAllPaused.resolve();
+        await reconcileAfterGetAllRelease.promise;
+      }
+    },
+  });
+
+  const cache2 = new LocalReportCache({ idbFactory: idb2.factory });
+  await cache2.put('userA', v1, true);
+
+  pausePutWriteOpen = true;
+  const pendingPutV2 = cache2.put('userA', v2, true);
+  await putWriteOpenPaused.promise;
+
+  // Start reconcileWithSummaries while put(v2) is in flight; pause reconcile right after reading stale v1.
+  pauseReconcileAfterGetAll = true;
+  const pendingReconcile = cache2.reconcileWithSummaries('userA', [toSummary(v2)]);
+  await reconcileAfterGetAllPaused.promise;
+
+  // Let put(v2) commit v2 to IDB and remove its inFlightPuts token BEFORE reconcile resumes.
+  putWriteOpenRelease.resolve();
+  await pendingPutV2;
+
+  // Now resume reconcileWithSummaries: it must NOT delete freshly committed v2 from IDB!
+  reconcileAfterGetAllRelease.resolve();
+  const evicted = await pendingReconcile;
+  assert.equal(evicted, 0);
+
+  const reopened2 = new LocalReportCache({ idbFactory: idb2.factory });
+  assert.equal((await reopened2.get('userA', 'rep-toctou'))?.tool_name, 'v2-fresh');
+
+  // 2b. Same pre-read inFlightPuts TOCTOU protection for resolveMatchingSummaries.
+  let pausePutWriteOpenB = false;
+  let pauseResolveAfterGetAllB = false;
+  const putWriteOpenPausedB = Promise.withResolvers<void>();
+  const putWriteOpenReleaseB = Promise.withResolvers<void>();
+  const resolveAfterGetAllPausedB = Promise.withResolvers<void>();
+  const resolveAfterGetAllReleaseB = Promise.withResolvers<void>();
+
+  const idb2b = createMockReplicaIndexedDB({
+    onOpen: async (openIndex) => {
+      if (pausePutWriteOpenB && openIndex === 4) {
+        pausePutWriteOpenB = false;
+        putWriteOpenPausedB.resolve();
+        await putWriteOpenReleaseB.promise;
+      }
+    },
+    afterGetAll: async () => {
+      if (pauseResolveAfterGetAllB) {
+        pauseResolveAfterGetAllB = false;
+        resolveAfterGetAllPausedB.resolve();
+        await resolveAfterGetAllReleaseB.promise;
+      }
+    },
+  });
+
+  const cache2b = new LocalReportCache({ idbFactory: idb2b.factory });
+  await cache2b.put('userA', v1, true);
+
+  pausePutWriteOpenB = true;
+  const pendingPutV2B = cache2b.put('userA', v2, true);
+  await putWriteOpenPausedB.promise;
+
+  pauseResolveAfterGetAllB = true;
+  const pendingResolve = cache2b.resolveMatchingSummaries(
+    'userA',
+    [toSummary(v2), toSummary(makeReport({ id: 'rep-triggers-idb-scan' }))],
+    { includeContent: true },
+  );
+  await resolveAfterGetAllPausedB.promise;
+
+  putWriteOpenReleaseB.resolve();
+  await pendingPutV2B;
+
+  resolveAfterGetAllReleaseB.resolve();
+  const resolved = await pendingResolve;
+  assert.equal(resolved.hits.get('rep-toctou')?.tool_name, 'v2-fresh');
+
+  const reopened2b = new LocalReportCache({ idbFactory: idb2b.factory });
+  assert.equal((await reopened2b.get('userA', 'rep-toctou'))?.tool_name, 'v2-fresh');
+});
+
+test('300-trial fault-injected 3-user chaos simulation recovers cleanly with zero stale dispositions and bounded memory/IDB', async () => {
+  function makeRng(seed: number) {
+    let state = seed >>> 0;
+    return () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      return state / 0x1_0000_0000;
+    };
+  }
+
+  async function yieldTicks(count: number) {
+    for (let i = 0; i < count; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  const maxEntries = 3;
+  const maxAgeMs = 1_000;
+  const users = ['userA', 'userB', 'userC'] as const;
+  const reportIds = ['sim-1', 'sim-2', 'sim-3', 'sim-4'];
+  const dispositions = ['unreviewed', 'accepted', 'needs_revision', 'rejected'] as const;
+
+  for (let trial = 0; trial < 300; trial += 1) {
+    const rng = makeRng(20261228 + trial * 313);
+    let nowMs = 50_000;
+    let faultsEnabled = true;
+    const randomDelay = () => yieldTicks(Math.floor(rng() * 4));
+    const idb = createMockReplicaIndexedDB({
+      onOpen: randomDelay,
+      onGet: randomDelay,
+      onGetAll: randomDelay,
+      afterGetAll: randomDelay,
+      onWriteTx: randomDelay,
+      afterWriteTx: randomDelay,
+      shouldFailOpen: () => faultsEnabled && rng() < 0.08,
+      shouldFailGetAll: () => faultsEnabled && rng() < 0.12,
+      shouldFailGet: () => faultsEnabled && rng() < 0.12,
+      shouldFailWriteTx: () => faultsEnabled && rng() < 0.14,
+    });
+    let cache = new LocalReportCache({
+      idbFactory: idb.factory,
+      maxAgeMs,
+      maxEntries,
+      now: () => nowMs,
+    });
+
+    const serverRevision = new Map<string, number>();
+    for (const u of users) {
+      for (const id of reportIds) {
+        serverRevision.set(`${u}:${id}`, 0);
+      }
+    }
+
+    const buildForRev = (userId: string, id: string, rev: number): ReportDetail => {
+      const disp = dispositions[rev % dispositions.length];
+      return makeReport({
+        id,
+        tool_name: `${userId}-${id}-v${rev}`,
+        evaluation_attempts: 1 + Math.floor(rev / dispositions.length),
+        analyst_disposition: disp,
+        eligible_for_handoff: disp === 'accepted',
+        current_disposition:
+          disp === 'unreviewed'
+            ? null
+            : {
+                id: `disp-${userId}-${id}-${rev}`,
+                disposition: disp,
+                note: `v${rev}`,
+                evaluation_attempt: 1 + Math.floor(rev / dispositions.length),
+                created_at: '2026-12-27T00:00:00.000Z',
+                is_current: true,
+              },
+      });
+    };
+
+    const runFaultOp = async () => {
+      const stagger = Math.floor(rng() * 3);
+      const userId = users[Math.floor(rng() * users.length)];
+      const id = reportIds[Math.floor(rng() * reportIds.length)];
+      const pick = rng();
+      await yieldTicks(stagger);
+      nowMs += rng() < 0.14 ? maxAgeMs + 10 : 1 + Math.floor(rng() * 20);
+      if (pick < 0.34) {
+        const rev = (serverRevision.get(`${userId}:${id}`) ?? 0) + 1;
+        serverRevision.set(`${userId}:${id}`, rev);
+        await cache.put(userId, buildForRev(userId, id, rev), true);
+        return;
+      }
+      if (pick < 0.48) {
+        await cache.get(userId, id);
+        return;
+      }
+      if (pick < 0.6) {
+        await cache.evict(userId, id);
+        return;
+      }
+      if (pick < 0.76) {
+        const subset = reportIds
+          .filter(() => rng() < 0.6)
+          .map((rid) => toSummary(buildForRev(userId, rid, serverRevision.get(`${userId}:${rid}`) ?? 0)));
+        if (subset.length > 0) {
+          await cache.reconcileWithSummaries(userId, subset);
+        }
+        return;
+      }
+      if (pick < 0.88) {
+        const subset = reportIds
+          .filter(() => rng() < 0.6)
+          .map((rid) => toSummary(buildForRev(userId, rid, serverRevision.get(`${userId}:${rid}`) ?? 0)));
+        if (subset.length > 0) {
+          await cache.resolveMatchingSummaries(userId, subset, { includeContent: true });
+        }
+        return;
+      }
+      if (pick < 0.95) {
+        await cache.clearUser(userId);
+        return;
+      }
+      await cache.clearAll();
+    };
+
+    for (let wave = 0; wave < 3; wave += 1) {
+      if (wave > 0 && rng() < 0.35) {
+        cache = new LocalReportCache({
+          idbFactory: idb.factory,
+          maxAgeMs,
+          maxEntries,
+          now: () => nowMs,
+        });
+      }
+      const opCount = 6 + Math.floor(rng() * 5);
+      const ops: Promise<unknown>[] = [];
+      for (let i = 0; i < opCount; i += 1) {
+        ops.push(runFaultOp());
+      }
+      await Promise.all(ops);
+    }
+
+    // IDB recovers; reconcile all 3 users against final server summaries.
+    faultsEnabled = false;
+    for (const userId of users) {
+      const finalSummaries = reportIds.map((rid) =>
+        toSummary(buildForRev(userId, rid, serverRevision.get(`${userId}:${rid}`) ?? 0)),
+      );
+      await cache.reconcileWithSummaries(userId, finalSummaries);
+    }
+
+    const rawStore = idb.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME);
+    const idbSize = rawStore ? rawStore.size : 0;
+    const internals = cache as unknown as {
+      memory: Map<string, { cachedAt: number }>;
+      inFlightPuts: Map<string, unknown>;
+    };
+    assert.ok(
+      internals.memory.size <= maxEntries,
+      `Trial ${trial}: memory.size ${internals.memory.size} exceeded maxEntries ${maxEntries}`,
+    );
+    assert.ok(
+      idbSize <= maxEntries,
+      `Trial ${trial}: IDB size ${idbSize} exceeded maxEntries ${maxEntries}`,
+    );
+    assert.equal(internals.inFlightPuts.size, 0, `Trial ${trial}: leaked inFlightPuts tokens`);
+
+    const reopened = new LocalReportCache({
+      idbFactory: idb.factory,
+      maxAgeMs,
+      maxEntries,
+      now: () => nowMs,
+    });
+    for (const userId of users) {
+      for (const id of reportIds) {
+        const expected = toSummary(buildForRev(userId, id, serverRevision.get(`${userId}:${id}`) ?? 0));
+        const fromCache = await cache.get(userId, id);
+        const fromReopened = await reopened.get(userId, id);
+        if (fromCache !== null) {
+          assert.equal(fromCache.analyst_disposition, expected.analyst_disposition);
+        }
+        if (fromReopened !== null) {
+          assert.equal(fromReopened.analyst_disposition, expected.analyst_disposition);
+        }
+      }
+    }
+    assert.ok(
+      internals.memory.size <= maxEntries,
+      `Trial ${trial}: post-get memory.size ${internals.memory.size} exceeded maxEntries ${maxEntries}`,
+    );
+  }
+});
+
+test('300-trial 2-user seeded concurrent simulation preserves bounds, freshness, tombstone parity, and clearAll ordering', async () => {
+  function makeRng(seed: number) {
+    let state = seed >>> 0;
+    return () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      return state / 0x1_0000_0000;
+    };
+  }
+
+  async function yieldTicks(count: number) {
+    for (let i = 0; i < count; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  const maxEntries = 3;
+  const maxAgeMs = 1_000;
+  const users = ['userA', 'userB'] as const;
+  const reportIds = ['sim-1', 'sim-2', 'sim-3', 'sim-4'];
+  const dispositions = ['unreviewed', 'accepted', 'needs_revision', 'rejected'] as const;
+
+  for (let trial = 0; trial < 300; trial += 1) {
+    const rng = makeRng(20261227 + trial * 193);
+    let nowMs = 50_000;
+    const randomDelay = () => yieldTicks(Math.floor(rng() * 4));
+    const idb = createMockReplicaIndexedDB({
+      onOpen: randomDelay,
+      onGet: randomDelay,
+      onGetAll: randomDelay,
+      afterGetAll: randomDelay,
+      onWriteTx: randomDelay,
+      afterWriteTx: randomDelay,
+    });
+    let cache = new LocalReportCache({
+      idbFactory: idb.factory,
+      maxAgeMs,
+      maxEntries,
+      now: () => nowMs,
+    });
+
+    const serverRevision = new Map<string, number>();
+    for (const u of users) {
+      for (const id of reportIds) {
+        serverRevision.set(`${u}:${id}`, 0);
+      }
+    }
+
+    const buildForRev = (userId: string, id: string, rev: number): ReportDetail => {
+      const disp = dispositions[rev % dispositions.length];
+      return makeReport({
+        id,
+        tool_name: `${userId}-${id}-v${rev}`,
+        evaluation_attempts: 1 + Math.floor(rev / dispositions.length),
+        analyst_disposition: disp,
+        eligible_for_handoff: disp === 'accepted',
+        current_disposition:
+          disp === 'unreviewed'
+            ? null
+            : {
+                id: `disp-${userId}-${id}-${rev}`,
+                disposition: disp,
+                note: `v${rev}`,
+                evaluation_attempt: 1 + Math.floor(rev / dispositions.length),
+                created_at: '2026-12-27T00:00:00.000Z',
+                is_current: true,
+              },
+      });
+    };
+
+    const runRandomOp = async () => {
+      const stagger = Math.floor(rng() * 3);
+      const userId = users[Math.floor(rng() * users.length)];
+      const id = reportIds[Math.floor(rng() * reportIds.length)];
+      const pick = rng();
+      await yieldTicks(stagger);
+      nowMs += rng() < 0.14 ? maxAgeMs + 10 : 1 + Math.floor(rng() * 20);
+      if (pick < 0.34) {
+        const rev = (serverRevision.get(`${userId}:${id}`) ?? 0) + 1;
+        serverRevision.set(`${userId}:${id}`, rev);
+        await cache.put(userId, buildForRev(userId, id, rev), true);
+        return;
+      }
+      if (pick < 0.48) {
+        await cache.get(userId, id);
+        return;
+      }
+      if (pick < 0.6) {
+        await cache.evict(userId, id);
+        return;
+      }
+      if (pick < 0.78) {
+        const subset = reportIds
+          .filter(() => rng() < 0.6)
+          .map((rid) => toSummary(buildForRev(userId, rid, serverRevision.get(`${userId}:${rid}`) ?? 0)));
+        if (subset.length > 0) {
+          await cache.reconcileWithSummaries(userId, subset);
+        }
+        return;
+      }
+      if (pick < 0.92) {
+        await cache.clearUser(userId);
+        return;
+      }
+      await cache.clearAll();
+    };
+
+    // Run 3 staggered waves mixing 2 users, cold reopens, mid-wave TTL jumps, clearUser, and clearAll.
+    for (let wave = 0; wave < 3; wave += 1) {
+      if (wave > 0 && rng() < 0.35) {
+        cache = new LocalReportCache({
+          idbFactory: idb.factory,
+          maxAgeMs,
+          maxEntries,
+          now: () => nowMs,
+        });
+      }
+      const opCount = 6 + Math.floor(rng() * 5);
+      const ops: Promise<unknown>[] = [];
+      for (let i = 0; i < opCount; i += 1) {
+        ops.push(runRandomOp());
+      }
+      await Promise.all(ops);
+    }
+
+    for (const userId of users) {
+      const finalSummaries = reportIds.map((rid) =>
+        toSummary(buildForRev(userId, rid, serverRevision.get(`${userId}:${rid}`) ?? 0)),
+      );
+      await cache.reconcileWithSummaries(userId, finalSummaries);
+    }
+
+    const rawStore = idb.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME);
+    const idbSize = rawStore ? rawStore.size : 0;
+    assert.ok(
+      idbSize <= maxEntries,
+      `Trial ${trial}: IDB size ${idbSize} exceeded maxEntries ${maxEntries}`,
+    );
+
+    const reopened = new LocalReportCache({
+      idbFactory: idb.factory,
+      maxAgeMs,
+      maxEntries,
+      now: () => nowMs,
+    });
+
+    const memMap = (
+      cache as unknown as {
+        memory: Map<string, { userId: string; report: ReportDetail; cachedAt: number }>;
+      }
+    ).memory;
+    for (const [key, memEntry] of memMap) {
+      assert.ok(nowMs - memEntry.cachedAt < maxAgeMs, `Trial ${trial}: expired memory entry ${key}`);
+      const idbEntry = await reopened.get(memEntry.userId, memEntry.report.id);
+      assert.ok(idbEntry !== null, `Trial ${trial}: memory entry ${key} missing from reopened IDB`);
+      assert.equal(
+        idbEntry.tool_name,
+        memEntry.report.tool_name,
+        `Trial ${trial}: memory/IDB revision mismatch on ${key}`,
+      );
+    }
+
+    for (const userId of users) {
+      for (const id of reportIds) {
+        const expectedSummary = toSummary(
+          buildForRev(userId, id, serverRevision.get(`${userId}:${id}`) ?? 0),
+        );
+        const fromCache = await cache.get(userId, id);
+        const fromReopened = await reopened.get(userId, id);
+        assert.equal(
+          fromCache?.tool_name ?? null,
+          fromReopened?.tool_name ?? null,
+          `Trial ${trial}: cache/reopened parity mismatch on ${userId}:${id}`,
+        );
+        if (fromCache !== null) {
+          assert.equal(fromCache.analyst_disposition, expectedSummary.analyst_disposition);
+        }
+      }
+    }
+  }
+});
+
+test('LocalReportCache validates schemaVersion and fails closed on NaN cachedAt while preserving legacy v0 records', async () => {
+  const idb = createMockReplicaIndexedDB();
+  const nowMs = 1_750_000_000_000;
+  const cache = new LocalReportCache({ idbFactory: idb.factory, now: () => nowMs });
+  const legacyReport = makeReport({ id: 'rep-legacy' });
+  const futureReport = makeReport({ id: 'rep-future' });
+  const nanReport = makeReport({ id: 'rep-nan' });
+
+  await cache.put('userA', legacyReport, true);
+  const store = idb.getRawStore(REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME)!;
+  const stamped = store.get('userA:rep-legacy') as Record<string, unknown>;
+  assert.equal(stamped.schemaVersion, LOCAL_REPORT_CACHE_SCHEMA_VERSION);
+
+  // Legacy unversioned entry (schemaVersion omitted) must still hydrate cleanly.
+  const legacyEntry = { ...stamped };
+  delete legacyEntry.schemaVersion;
+  store.set('userA:rep-legacy', legacyEntry);
+
+  // Future schema version and NaN cachedAt must fail closed and be evicted.
+  store.set('userA:rep-future', {
+    ...stamped,
+    schemaVersion: 99,
+    key: 'userA:rep-future',
+    reportId: futureReport.id,
+    report: futureReport,
+  });
+  store.set('userA:rep-nan', {
+    ...stamped,
+    key: 'userA:rep-nan',
+    reportId: nanReport.id,
+    cachedAt: Number.NaN,
+    report: nanReport,
+  });
+
+  const reopened = new LocalReportCache({ idbFactory: idb.factory, now: () => nowMs });
+  assert.equal((await reopened.get('userA', 'rep-legacy'))?.id, 'rep-legacy');
+  assert.equal(await reopened.get('userA', 'rep-future'), null);
+  assert.equal(await reopened.get('userA', 'rep-nan'), null);
+  assert.equal(store.has('userA:rep-future'), false);
+  assert.equal(store.has('userA:rep-nan'), false);
+});
+
+test('SentrySearchAPI uses monotonic elapsedMs, links caller AbortSignal, and sends disposition Idempotency-Key', async () => {
+  const monoValues = [1000, 1042];
+  let monoIdx = 0;
+  const origDateNow = Date.now;
+  const origWarn = console.warn;
+  const warns: unknown[][] = [];
+  let dateStep = 0;
+
+  const capturedConfigs: Array<{ signal?: unknown; headers?: Record<string, unknown> }> = [];
+  const adapter: AxiosAdapter = async (config) => {
+    capturedConfigs.push({
+      signal: config.signal,
+      headers: config.headers as Record<string, unknown> | undefined,
+    });
+    if (config.url === '/api/reports') {
+      throw new AxiosError('Network Error', 'ERR_NETWORK', config);
+    }
+    return {
+      data: config.url?.includes('/dispositions')
+        ? { id: 'ev-1', disposition: 'accepted', note: 'ok', evaluation_attempt: 1, created_at: '2026-12-27T00:00:00Z', is_current: true }
+        : { reports: [], pagination: { page: 1, limit: 20, total: 0, pages: 0 } },
+      status: 200,
+      statusText: 'OK',
+      headers: new AxiosHeaders(),
+      config,
+    };
+  };
+
+  const client = new SentrySearchAPI({
+    adapter,
+    replica: new LocalReportCache({ idbFactory: null }),
+    monotonicNow: () => monoValues[Math.min(monoIdx++, monoValues.length - 1)],
+  });
+
+  Date.now = () => {
+    dateStep += 1;
+    return dateStep === 1 ? 1_750_000_060_000 : 1_750_000_000_000; // -60s backward jump
+  };
+  console.warn = (...args: unknown[]) => {
+    warns.push(args);
+  };
+  try {
+    await assert.rejects(() =>
+      client.createReport({ tool_name: 'ClockTarget', analysis_type: 'comprehensive' }),
+    );
+  } finally {
+    Date.now = origDateNow;
+    console.warn = origWarn;
+  }
+  assert.equal(warns.length, 1);
+  assert.equal((warns[0][1] as { elapsedMs: number }).elapsedMs, 42);
+
+  // Caller AbortSignal links into request signal without aborting the session.
+  const controller = new AbortController();
+  await client.searchReports({}, 1, 20, undefined, { signal: controller.signal });
+  const linkedSignal = capturedConfigs.at(-1)?.signal as AbortSignal;
+  assert.equal(linkedSignal.aborted, false);
+  controller.abort();
+  assert.equal(linkedSignal.aborted, true);
+
+  // Session remains healthy for subsequent request; setActiveUserId still aborts linked signals.
+  const controller2 = new AbortController();
+  await client.searchReports({}, 1, 20, undefined, { signal: controller2.signal });
+  const linkedSignal2 = capturedConfigs.at(-1)?.signal as AbortSignal;
+  assert.equal(linkedSignal2.aborted, false);
+  client.setActiveUserId('new-user');
+  assert.equal(linkedSignal2.aborted, true);
+
+  // appendReportDisposition attaches an Idempotency-Key header (explicit or generated).
+  await client.appendReportDisposition('rep-1', 'accepted', 'verified', {
+    idempotencyKey: 'disp-explicit-key-000001',
+  });
+  const explicitHeaders = capturedConfigs.at(-1)?.headers as { get?: (k: string) => unknown } & Record<string, unknown>;
+  const explicitKey =
+    typeof explicitHeaders?.get === 'function'
+      ? explicitHeaders.get('Idempotency-Key')
+      : explicitHeaders?.['Idempotency-Key'];
+  assert.equal(explicitKey, 'disp-explicit-key-000001');
+
+  await client.appendReportDisposition('rep-1', 'accepted', 'verified');
+  const autoHeaders = capturedConfigs.at(-1)?.headers as { get?: (k: string) => unknown } & Record<string, unknown>;
+  const autoKey = String(
+    typeof autoHeaders?.get === 'function'
+      ? autoHeaders.get('Idempotency-Key')
+      : autoHeaders?.['Idempotency-Key'] ?? '',
+  );
+  assert.match(autoKey, /^[A-Za-z0-9._:-]{16,128}$/);
 });

@@ -19,7 +19,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from typing import Any, TypeGuard
+from typing import Any, Protocol, TypeGuard
 
 SCHEMA_VERSION = 1
 DEFAULT_WORKSPACE_DIR = "/workspace"
@@ -188,6 +188,20 @@ def _is_ignored(rel_posix: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+class _HashSink(Protocol):
+    def update(self, data: bytes, /) -> None: ...
+
+
+def _hash_part(hasher: _HashSink, label: str, data: bytes) -> None:
+    encoded_label = label.encode("utf-8")
+    hasher.update(f"{len(encoded_label)}:".encode("ascii"))
+    hasher.update(encoded_label)
+    hasher.update(b":")
+    hasher.update(f"{len(data)}:".encode("ascii"))
+    hasher.update(data)
+    hasher.update(b"\x00")
+
+
 def _sha256_tree(
     root: Path,
     *,
@@ -195,8 +209,11 @@ def _sha256_tree(
     exclude_relpaths: frozenset[str] = frozenset(),
 ) -> str:
     hasher = hashlib.sha256()
+    _hash_part(hasher, "domain", b"eval-tree/v1")
     if not root.is_dir():
+        _hash_part(hasher, "state", b"missing")
         return hasher.hexdigest()
+    _hash_part(hasher, "state", b"present")
     entries: list[tuple[str, Path]] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames.sort()
@@ -217,10 +234,7 @@ def _sha256_tree(
             if file_path.is_file() and not file_path.is_symlink():
                 entries.append((rel_file, file_path))
     for rel_file, file_path in sorted(entries, key=lambda item: item[0]):
-        hasher.update(rel_file.encode("utf-8"))
-        hasher.update(b"\x00")
-        hasher.update(file_path.read_bytes())
-        hasher.update(b"\x00")
+        _hash_part(hasher, f"file:{rel_file}", file_path.read_bytes())
     return hasher.hexdigest()
 
 
@@ -842,21 +856,27 @@ def compute_assembly_fingerprint(
         context_sha256 = context_sha256_override
     else:
         context_hasher = hashlib.sha256()
+        _hash_part(context_hasher, "domain", b"eval-context/v1")
         for rel in ("task.toml", "instruction.md"):
             candidate = root / rel
             if candidate.is_file():
-                context_hasher.update(rel.encode("utf-8"))
-                context_hasher.update(b"\x00")
-                context_hasher.update(candidate.read_bytes())
-                context_hasher.update(b"\x00")
+                _hash_part(context_hasher, f"file:{rel}", candidate.read_bytes())
+            else:
+                _hash_part(context_hasher, f"missing:{rel}", b"")
         steps_dir = root / "steps"
         if steps_dir.is_dir():
-            context_hasher.update(_sha256_tree(steps_dir).encode("ascii"))
+            _hash_part(context_hasher, "tree:steps", _sha256_tree(steps_dir).encode("ascii"))
+        else:
+            _hash_part(context_hasher, "missing:steps", b"")
         env_dir = root / "environment"
         if env_dir.is_dir():
-            context_hasher.update(
-                _sha256_tree(env_dir, exclude_relpaths=frozenset({"Dockerfile"})).encode("ascii")
+            _hash_part(
+                context_hasher,
+                "tree:environment",
+                _sha256_tree(env_dir, exclude_relpaths=frozenset({"Dockerfile"})).encode("ascii"),
             )
+        else:
+            _hash_part(context_hasher, "missing:environment", b"")
         context_sha256 = context_hasher.hexdigest()
 
     if tools_sha256_override is not None:
@@ -865,14 +885,17 @@ def compute_assembly_fingerprint(
         solution_dir = root / "solution"
         ignore_patterns = _load_ignore_patterns(solution_dir / ".evalignore")
         tools_hasher = hashlib.sha256()
-        tools_hasher.update(
+        _hash_part(tools_hasher, "domain", b"eval-tools/v1")
+        _hash_part(
+            tools_hasher,
+            "tree:solution",
             _sha256_tree(
                 solution_dir,
                 ignore_patterns=ignore_patterns,
                 exclude_relpaths=frozenset({".evalignore"}),
-            ).encode("ascii")
+            ).encode("ascii"),
         )
-        tools_hasher.update(f":variant={solution_variant}".encode("utf-8"))
+        _hash_part(tools_hasher, "variant", solution_variant.encode("utf-8"))
         tools_sha256 = tools_hasher.hexdigest()
 
     return {

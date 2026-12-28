@@ -429,6 +429,9 @@ def test_correlate_sibling_seed_threads_prevents_over_30d_transitive_chaining() 
     )
 
     report = correlate_sibling_seed_threads(bundle)
+    assert len(report.threads) == 1
+    assert len(report.threads[0].seeds) == 2
+    assert report.threads[0].days_span == 20
     assert all(thread.days_span <= 30 for thread in report.threads)
 
 
@@ -1076,3 +1079,56 @@ def test_freshness_advisory_boundaries_vintage_timestamp_and_prior_workspace_han
     assert prior_advisory.matches[0].basis is ConnectionBasis.SHARED_INDICATOR
     assert prior_advisory.matches[0].shared_terms == ("170.39.226.219",)
     assert prior_advisory.matches[0].days_after_report == 13
+
+
+def test_correlate_sibling_seed_threads_precomputes_extractors_linearly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.core.reporting_connections as rc
+
+    anchor_calls = 0
+    ioc_calls = 0
+    orig_anchors = rc._extract_distinctive_anchors
+    orig_iocs = rc.extract_operational_indicators
+
+    def counting_anchors(*args: Any, **kwargs: Any):
+        nonlocal anchor_calls
+        anchor_calls += 1
+        return orig_anchors(*args, **kwargs)
+
+    def counting_iocs(*args: Any, **kwargs: Any):
+        nonlocal ioc_calls
+        ioc_calls += 1
+        return orig_iocs(*args, **kwargs)
+
+    monkeypatch.setattr(rc, "_extract_distinctive_anchors", counting_anchors)
+    monkeypatch.setattr(rc, "extract_operational_indicators", counting_iocs)
+
+    from src.core.workspace_types import SiblingProducer, SiblingSeed
+
+    seed_count = 40
+    seeds = []
+    for idx in range(seed_count):
+        day = 1 + (idx % 15)
+        group = idx % 4
+        url = f"https://intel-{idx}.org/advisory/{idx}"
+        seeds.append(
+            SiblingSeed(
+                producer=(
+                    SiblingProducer.SENTRYDIGEST if idx % 2 == 0 else SiblingProducer.SENTRYINSIGHT
+                ),
+                source_url=url,
+                match_key=f"intel-{idx}.org/advisory/{idx}",
+                title=f"Campaign-{group} CVE-2026-500{group:02d} update {idx}",
+                summary=f"Observed traffic from 198.18.0.{group + 1} during incident {group}.",
+                cve_ids=(f"CVE-2026-500{group:02d}",),
+                published_at=f"2026-11-{day:02d}T{idx % 24:02d}:00:00Z",
+            )
+        )
+
+    report = correlate_sibling_seed_threads(seeds)
+
+    assert len(report.threads) == 4
+    assert sum(len(thread.seeds) for thread in report.threads) == seed_count
+    assert anchor_calls <= seed_count
+    assert ioc_calls <= seed_count

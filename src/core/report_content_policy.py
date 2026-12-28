@@ -307,7 +307,7 @@ def _assert_threat_data_allowed(report: dict[str, Any]) -> None:
             )
 
 
-def _assert_public_fields_allowed(report: dict[str, Any]) -> None:
+def assert_public_fields_allowed(report: dict[str, Any]) -> None:
     """Read-only validation matching ``public_report_content`` without copying."""
 
     _assert_threat_data_allowed(report)
@@ -333,6 +333,9 @@ def _assert_public_fields_allowed(report: dict[str, Any]) -> None:
             continue
         if contains_virtual_event_promotion(value):
             raise ContentPolicyExclusion("Report contains an excluded virtual-event promotion")
+
+
+_assert_public_fields_allowed = assert_public_fields_allowed
 
 
 def reader_safe_threat_data(report: dict[str, Any]) -> dict[str, Any] | None:

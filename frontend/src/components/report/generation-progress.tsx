@@ -40,7 +40,7 @@ export function GenerationProgress({ toolName, stage, elapsedSeconds }: Generati
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-6 text-zinc-600">{currentStage.detail}</p>
         </div>
-        <span className="shrink-0 rounded-md bg-zinc-100 px-3 py-1.5 font-mono text-sm text-zinc-700">
+        <span className="shrink-0 rounded-md bg-zinc-100 px-3 py-1.5 font-mono text-sm tabular-nums text-zinc-700">
           {formatElapsed(elapsedSeconds)} elapsed
         </span>
       </div>

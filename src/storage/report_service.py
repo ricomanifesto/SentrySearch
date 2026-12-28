@@ -34,6 +34,7 @@ from src.domain.report_idempotency import (
     INTERNAL_IDEMPOTENCY_KEY,
     IdempotencyConflictError,
     PendingReportReservation,
+    derive_idempotent_disposition_id,
     derive_idempotent_report_id,
     extract_stored_idempotency_fingerprint,
     normalize_idempotency_key,
@@ -1372,13 +1373,17 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
 
         assert_no_virtual_event_promotions(threat_data, markdown_content, quality_assessment)
         with self.db_manager.get_session() as session:
-            if self._evaluation_report(session, report_id, evaluation_lease) is None:
+            locked = self._evaluation_report(session, report_id, evaluation_lease)
+            if locked is None:
                 return False
+            canonical_report_id = str(locked.id)
 
         sources = (threat_data.get("webSearchSources") or {}).get("primarySources") or []
         assert_source_ledger_consistent(threat_data, sources)
         assert_markdown_source_ledger_consistent(markdown_content, sources)
-        markdown_s3_key = self.s3_manager.upload_markdown_report(report_id, markdown_content)
+        markdown_s3_key = self.s3_manager.upload_markdown_report(
+            canonical_report_id, markdown_content
+        )
         with self.db_manager.get_session() as session:
             report = (
                 self._evaluation_report(
@@ -1571,10 +1576,13 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         note: str | None,
         reviewer_user_id: str,
         owner_user_id: str | ReportAccessScope,
-    ) -> Dict[str, Any] | None:
+        idempotency_key: str | None = None,
+        return_replayed: bool = False,
+    ) -> Any:
         """Append an analyst judgment without overwriting earlier review history."""
 
         validate_disposition_input(disposition, note)
+        normalized_key = normalize_idempotency_key(idempotency_key)
 
         with self.db_manager.get_session() as session:
             query = session.query(Report).filter(Report.id == report_id)
@@ -1602,13 +1610,43 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 evaluation_attempts=report.evaluation_attempts,
             )
 
-            event = ReportDispositionEvent(
-                report_id=report.id,
-                reviewer_user_id=reviewer_user_id,
-                disposition=plan.disposition.value,
-                note=plan.note,
-                evaluation_attempt=plan.evaluation_attempt,
-            )
+            event_id: uuid.UUID | None = None
+            if normalized_key is not None:
+                event_id = derive_idempotent_disposition_id(
+                    str(report.id),
+                    reviewer_user_id,
+                    normalized_key,
+                )
+                existing = (
+                    session.query(ReportDispositionEvent)
+                    .filter(
+                        ReportDispositionEvent.id == event_id,
+                        ReportDispositionEvent.report_id == report.id,
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    if (
+                        existing.disposition != plan.disposition.value
+                        or existing.note != plan.note
+                        or existing.reviewer_user_id != reviewer_user_id
+                    ):
+                        raise IdempotencyConflictError(
+                            "Idempotency-Key was already used with a different disposition payload"
+                        )
+                    payload = existing.to_dict(current_evaluation_attempt=plan.evaluation_attempt)
+                    return (payload, True) if return_replayed else payload
+
+            event_kwargs: dict[str, Any] = {
+                "report_id": report.id,
+                "reviewer_user_id": reviewer_user_id,
+                "disposition": plan.disposition.value,
+                "note": plan.note,
+                "evaluation_attempt": plan.evaluation_attempt,
+            }
+            if event_id is not None:
+                event_kwargs["id"] = event_id
+            event = ReportDispositionEvent(**event_kwargs)
             session.add(event)
             # The new judgment changes handoff eligibility in this transaction.
             self._refresh_review_status(report, analyst_disposition=plan.disposition)
@@ -1616,32 +1654,40 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             session.refresh(event)
             payload = event.to_dict(current_evaluation_attempt=plan.evaluation_attempt)
             session.commit()
-            return payload
+            return (payload, False) if return_replayed else payload
 
     def delete_report(self, report_id: str, *, owner_user_id: str | ReportAccessScope) -> bool:
-        """Delete a report and its associated files"""
+        """Delete a report and its associated files without holding DB locks across S3 I/O."""
         try:
-            with self.db_manager.get_session() as session:
+            owner = require_report_owner(owner_user_id)
+            with self._read_session() as session:
                 query = session.query(Report).filter(Report.id == report_id)
-                owner = require_report_owner(owner_user_id)
+                if owner is not None:
+                    query = query.filter(Report.user_id == owner)
+                existing = query.first()
+                if not existing:
+                    return False
+                canonical_report_id = str(existing.id)
+
+            # Perform S3 cleanup outside any DB session or row lock; retain the DB
+            # row on cleanup failure so an authorized owner can safely retry.
+            self.s3_manager.delete_report_files(canonical_report_id)
+
+            with self.db_manager.get_session() as session:
+                query = session.query(Report).filter(Report.id == canonical_report_id)
                 if owner is not None:
                     query = query.filter(Report.user_id == owner)
                 report = query.with_for_update().first()
-
                 if not report:
                     return False
 
-                # Retain the row on cleanup failure so an owner can safely retry.
-                self.s3_manager.delete_report_files(report_id)
-
-                # Delete database record
                 session.query(ReportDispositionEvent).filter(
                     ReportDispositionEvent.report_id == report.id
                 ).delete(synchronize_session=False)
                 session.delete(report)
                 session.commit()
 
-                logger.info(f"Report deleted successfully: {report_id}")
+                logger.info("Report deleted successfully: %s", canonical_report_id)
                 return True
 
         except Exception as e:

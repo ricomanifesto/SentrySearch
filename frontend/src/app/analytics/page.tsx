@@ -69,7 +69,7 @@ function AnalyticsReviewWorkspace() {
     error,
   } = useQuery({
     queryKey: ['analytics', timeRange],
-    queryFn: () => api.getAnalytics(timeRange),
+    queryFn: ({ signal }) => api.getAnalytics(timeRange, { signal }),
     placeholderData: keepPreviousData,
   });
 
@@ -273,8 +273,8 @@ function AnalyticsReviewWorkspace() {
           {metricSignals.map((metric) => (
             <div key={metric.label} className="min-w-0">
               <dt className="text-sm text-zinc-500">{metric.label}</dt>
-              <dd className="mt-1 text-2xl font-semibold text-zinc-950">{metric.value}</dd>
-              <dd className="mt-0.5 text-sm leading-6 text-zinc-500">{metric.detail}</dd>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950">{metric.value}</dd>
+              <dd className="mt-0.5 text-sm leading-6 tabular-nums text-zinc-500">{metric.detail}</dd>
             </div>
           ))}
         </dl>
@@ -292,14 +292,14 @@ function AnalyticsReviewWorkspace() {
             </div>
             {calibratedCount > 0 && calibration?.agreement_rate != null ? (
               <div className="shrink-0 sm:text-right">
-                <p className="text-lg font-semibold text-zinc-950">
+                <p className="text-lg font-semibold tabular-nums text-zinc-950">
                   {Math.round(calibration.agreement_rate * 100)}%
                   {calibration.agreement_half_width != null
                     ? ` ± ${Math.round(calibration.agreement_half_width * 100)}%`
                     : ''}{' '}
                   agreement
                 </p>
-                <p className="text-sm text-zinc-500">
+                <p className="text-sm tabular-nums text-zinc-500">
                   {calibratedCount} calibrated · {uncalibratedCount} awaiting disposition
                   {calibration.false_pass_rate != null
                     ? ` · ${Math.round(calibration.false_pass_rate * 100)}% false-pass rate`

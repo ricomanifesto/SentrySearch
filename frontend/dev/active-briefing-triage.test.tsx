@@ -29,6 +29,7 @@ import {
   loadActiveBriefingTriage,
   loadPublicBriefingFeeds,
   MAX_GENERATE_TARGET_LENGTH,
+  MAX_PUBLIC_BRIEFING_BYTES,
   parseDigestSignalsEnvelope,
   parseInsightFindingsEnvelope,
   parseSafeGenerateMethodology,
@@ -939,5 +940,48 @@ test('Dashboard keeps authenticated workspace queries behind AuthGuard, recovers
     assert.match(userBHtml, />Not yet profiled</);
   } finally {
     sharedClient.clear();
+  }
+});
+
+test('defaultFetchPublicJsonGateway cancels chunked streams exceeding 1 MiB before EOF', async () => {
+  const originalFetch = globalThis.fetch;
+  let pulledChunks = 0;
+  let canceled = false;
+  const chunkSize = 256 * 1024;
+  const maxChunks = 20;
+
+  globalThis.fetch = (async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        if (pulledChunks > maxChunks) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(chunkSize).fill(0x61));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const result = await defaultFetchPublicJsonGateway(SENTRYDIGEST_CVE_SIGNALS_URL);
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.reason, 'invalid_json');
+    }
+    assert.equal(canceled, true);
+    assert.ok(
+      pulledChunks <= Math.ceil(MAX_PUBLIC_BRIEFING_BYTES / chunkSize) + 2,
+      `Expected stream to stop early, pulled ${pulledChunks} chunks`,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

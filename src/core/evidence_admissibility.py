@@ -9,7 +9,8 @@ from hashlib import sha256
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 import re
 from typing import Any, Iterable, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+import posixpath
 
 from src.core.evidence_grounding import _EXACT_TECH_TOKENS, _ORDINARY_PROSE_WORDS
 from src.core.generation_failures import (
@@ -266,8 +267,14 @@ def _classify_source(source: SourceRow) -> SourceRow:
 
     url = source.url.strip()
     title = (source.title or "Unknown source").strip()
-    hostname = (urlsplit(url).hostname or "").casefold()
+    parts = urlsplit(url)
+    hostname = (parts.hostname or "").casefold()
+    decoded_path = unquote(parts.path or "/")
+    normalized_path = posixpath.normpath(decoded_path)
+    if decoded_path.endswith("/") and normalized_path != "/":
+        normalized_path = f"{normalized_path}/"
     url_text = url.casefold()
+    canonical_url_text = f"{hostname}{normalized_path}".casefold()
     title_text = title.casefold()
     snapshot_status = (source.snapshot_status or "unavailable").strip()
     snapshot_text = source.snapshot_text.casefold()
@@ -285,14 +292,14 @@ def _classify_source(source: SourceRow) -> SourceRow:
         disposition = EvidenceDisposition.EXCLUDED
         rule_id = "source.reserved-example-host"
         reason = "Reserved example infrastructure cannot support operational intelligence."
-    elif any(marker in url_text for marker in _TRAINING_URL_MARKERS) or any(
-        marker in f"{title_text} {snapshot_text}" for marker in _TRAINING_TEXT_MARKERS
-    ):
+    elif any(
+        marker in url_text or marker in canonical_url_text for marker in _TRAINING_URL_MARKERS
+    ) or any(marker in f"{title_text} {snapshot_text}" for marker in _TRAINING_TEXT_MARKERS):
         purpose = SourcePurpose.EXCLUDED_NON_OPERATIONAL
         disposition = EvidenceDisposition.EXCLUDED
         rule_id = "source.training-scenario"
         reason = "Training, tabletop, or fictional scenario material is not operational evidence."
-    elif any(marker in url_text for marker in _CONTEXT_URL_MARKERS):
+    elif any(marker in url_text or marker in canonical_url_text for marker in _CONTEXT_URL_MARKERS):
         purpose = SourcePurpose.CONTEXT_ONLY
         disposition = EvidenceDisposition.CONTEXT_REQUIRED
         rule_id = "source.special-use-reference"

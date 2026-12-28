@@ -756,3 +756,51 @@ def test_same_version_cannot_hide_conflicting_support_from_another_source():
     )
     with pytest.raises(EvidenceAdmissibilityError):
         assess_profile_evidence(profile, [source, other])
+
+
+def test_classify_sources_canonicalizes_percent_encoded_and_dot_segment_paths():
+    from src.core.evidence_admissibility import classify_sources
+
+    operational_text = (
+        "Observed malware intrusion campaign with forensic telemetry and C2 detection indicators."
+    )
+    sources = [
+        {
+            "sourceId": "S1",
+            "url": "https://vendor.org/%74raining/exercise-1",
+            "title": "Security analysis",
+            "contentSnapshot": {
+                "status": "captured",
+                "text": operational_text,
+                "sha256": "a" * 64,
+            },
+        },
+        {
+            "sourceId": "S2",
+            "url": "https://vendor.org/a/../tabletop/drill",
+            "title": "Security analysis",
+            "contentSnapshot": {
+                "status": "captured",
+                "text": operational_text,
+                "sha256": "b" * 64,
+            },
+        },
+        {
+            "sourceId": "S3",
+            "url": "https://rfc-editor.org/rfc/%72fc5737",
+            "title": "Address blocks",
+            "contentSnapshot": {
+                "status": "captured",
+                "text": operational_text,
+                "sha256": "c" * 64,
+            },
+        },
+    ]
+
+    classified = classify_sources(sources)
+    assert classified[0].rule_id == "source.training-scenario"
+    assert classified[0].disposition == "excluded"
+    assert classified[1].rule_id == "source.training-scenario"
+    assert classified[1].disposition == "excluded"
+    assert classified[2].rule_id == "source.special-use-reference"
+    assert classified[2].disposition == "context_required"

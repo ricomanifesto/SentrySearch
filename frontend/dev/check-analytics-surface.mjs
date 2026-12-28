@@ -22,7 +22,7 @@ const expectations = [
   },
   {
     name: 'preserves the analytics read model query',
-    pattern: /api\.getAnalytics\(timeRange\)/,
+    pattern: /api\.getAnalytics\(timeRange,\s*\{\s*signal\s*\}\)/,
   },
   {
     name: 'frames the page as an operations review surface',

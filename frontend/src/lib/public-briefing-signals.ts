@@ -203,6 +203,70 @@ export type FetchPublicJsonGateway = (
   options?: { timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<PublicJsonFetchResult>;
 
+export const MAX_PUBLIC_BRIEFING_BYTES = 1024 * 1024;
+
+async function readBoundedStreamBytes(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel('Public briefing payload exceeded size limit').catch(() => {});
+        throw new Error('Public briefing payload exceeded size limit');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
+  const headerLength = response.headers?.get?.('content-length');
+  if (headerLength !== null && headerLength !== undefined) {
+    const parsedLength = Number(headerLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error('Public briefing payload exceeded size limit');
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const combined = await readBoundedStreamBytes(response.body, maxBytes);
+    const text = new TextDecoder('utf-8').decode(combined);
+    return JSON.parse(text) as unknown;
+  }
+
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error('Public briefing payload exceeded size limit');
+    }
+    return JSON.parse(text) as unknown;
+  }
+
+  return response.json();
+}
+
 export const defaultFetchPublicJsonGateway: FetchPublicJsonGateway = async (
   url,
   options = {},
@@ -242,7 +306,7 @@ export const defaultFetchPublicJsonGateway: FetchPublicJsonGateway = async (
     }
 
     try {
-      const data: unknown = await response.json();
+      const data: unknown = await readBoundedResponseJson(response, MAX_PUBLIC_BRIEFING_BYTES);
       return { ok: true, data };
     } catch {
       return { ok: false, reason: timedOut ? 'timeout' : 'invalid_json' };

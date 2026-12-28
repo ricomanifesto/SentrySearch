@@ -392,3 +392,186 @@ def test_http_create_and_lookup_support_keyed_replay_conflict_and_unkeyed_compat
         asyncio.run(exercise())
     finally:
         api_main.app.dependency_overrides.pop(verify_jwt_token, None)
+
+
+def test_disposition_idempotency_key_replays_identical_payload_and_rejects_mismatch(
+    monkeypatch,
+):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    import uuid
+    import httpx
+    from src.domain.report_idempotency import (
+        IdempotencyConflictError,
+        derive_idempotent_disposition_id,
+    )
+    from src.storage.models import Report, ReportDispositionEvent
+    from src.storage.report_service import ReportStorageService
+
+    rid = str(uuid.uuid4())
+    key = "disp-idem-key-0123456789"
+    assert derive_idempotent_disposition_id(rid, "analyst-1", key) == (
+        derive_idempotent_disposition_id(rid.upper(), "analyst-1", key)
+    )
+    assert derive_idempotent_disposition_id(rid, "analyst-1", key) != (
+        derive_idempotent_disposition_id(rid, "analyst-2", key)
+    )
+
+    stored_events: dict[uuid.UUID, ReportDispositionEvent] = {}
+    report_row = Report(
+        id=uuid.UUID(rid),
+        tool_name="Example Tool",
+        category="malware",
+        threat_type="rat",
+        user_id="analyst-1",
+        status="completed",
+        evaluation_status="completed",
+        evaluation_attempts=1,
+        quality_score=4.5,
+        evidence_admissibility_status="passed",
+        review_status="reviewable",
+        search_tags=[],
+    )
+
+    class _FakeQuery:
+        def __init__(self, model):
+            self.model = model
+            self._event_id = None
+
+        def filter(self, *expressions):
+            for expr in expressions:
+                right = getattr(expr, "right", None)
+                left = getattr(expr, "left", None)
+                right_value = getattr(right, "value", None)
+                if getattr(left, "name", None) == "id" and isinstance(right_value, uuid.UUID):
+                    self._event_id = right_value
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def first(self):
+            if self.model is Report:
+                return report_row
+            if self.model is ReportDispositionEvent and self._event_id is not None:
+                return stored_events.get(self._event_id)
+            return None
+
+    class _FakeSession:
+        def query(self, model):
+            return _FakeQuery(model)
+
+        def add(self, obj):
+            if isinstance(obj, ReportDispositionEvent):
+                if obj.created_at is None:
+                    obj.created_at = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+                stored_events[obj.id] = obj
+
+        def flush(self):
+            pass
+
+        def refresh(self, _obj):
+            pass
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def fake_session():
+        yield _FakeSession()
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = type("DB", (), {"get_session": staticmethod(fake_session)})()
+    service._quality_assessment = lambda _r: None
+    service._refresh_review_status = lambda _r, **_kw: None
+
+    first_event, replayed_1 = service.append_report_disposition(
+        rid,
+        disposition="accepted",
+        note="verified",
+        reviewer_user_id="analyst-1",
+        owner_user_id="analyst-1",
+        idempotency_key=key,
+        return_replayed=True,
+    )
+    second_event, replayed_2 = service.append_report_disposition(
+        rid,
+        disposition="accepted",
+        note="verified",
+        reviewer_user_id="analyst-1",
+        owner_user_id="analyst-1",
+        idempotency_key=key,
+        return_replayed=True,
+    )
+    assert replayed_1 is False
+    assert replayed_2 is True
+    assert first_event["id"] == second_event["id"]
+    assert len(stored_events) == 1
+
+    with pytest.raises(IdempotencyConflictError):
+        service.append_report_disposition(
+            rid,
+            disposition="rejected",
+            note="changed",
+            reviewer_user_id="analyst-1",
+            owner_user_id="analyst-1",
+            idempotency_key=key,
+            return_replayed=True,
+        )
+    assert len(stored_events) == 1
+
+    # Also exercise HTTP route headers & status codes through ASGI.
+    stored_events.clear()
+    user = AuthenticatedUser("analyst-1", "a@example.com")
+    api_main.app.dependency_overrides[verify_jwt_token] = lambda: user
+    monkeypatch.setattr(
+        api_main.report_service,
+        "get_report",
+        lambda *_a, **_kw: {
+            "id": rid,
+            "user_id": "analyst-1",
+            "tool_name": "Example Tool",
+            "status": "completed",
+            "threat_data": {},
+        },
+    )
+    monkeypatch.setattr(
+        api_main.report_service,
+        "append_report_disposition",
+        service.append_report_disposition,
+    )
+
+    async def exercise_http():
+        transport = httpx.ASGITransport(app=api_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r1 = await client.post(
+                f"/api/reports/{rid}/dispositions",
+                json={"disposition": "accepted", "note": "verified"},
+                headers={"Idempotency-Key": key},
+            )
+            assert r1.status_code == 200
+            assert r1.headers.get("x-idempotency-supported") == "1"
+            assert r1.headers.get("idempotency-replayed") == "false"
+
+            r2 = await client.post(
+                f"/api/reports/{rid}/dispositions",
+                json={"disposition": "accepted", "note": "verified"},
+                headers={"Idempotency-Key": key},
+            )
+            assert r2.status_code == 200
+            assert r2.headers.get("idempotency-replayed") == "true"
+            assert r2.json()["id"] == r1.json()["id"]
+            assert len(stored_events) == 1
+
+            r3 = await client.post(
+                f"/api/reports/{rid}/dispositions",
+                json={"disposition": "rejected", "note": "changed"},
+                headers={"Idempotency-Key": key},
+            )
+            assert r3.status_code == 409
+            assert len(stored_events) == 1
+
+    try:
+        asyncio.run(exercise_http())
+    finally:
+        api_main.app.dependency_overrides.pop(verify_jwt_token, None)

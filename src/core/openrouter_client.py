@@ -8,6 +8,7 @@ telemetry, and safe provider-error mapping without an intermediary model SDK.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field as data_field
 from decimal import Decimal, InvalidOperation
 import json
@@ -511,6 +512,8 @@ class ModelClient:
         timeout: float = 180.0,
         api_key: str | None = None,
         transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         key = (api_key or os.getenv(OPENROUTER_API_KEY_ENV_VAR, "")).strip()
         if not key:
@@ -524,6 +527,8 @@ class ModelClient:
         ).rstrip("/")
         self.timeout = timeout
         self.transport = transport
+        self._clock = clock
+        self._sleep = sleep
         self._api_key = key
         self._http_client_lock = Lock()
         self._http_client: httpx.Client | None = None
@@ -678,10 +683,14 @@ class ModelClient:
         return request
 
     def create_message(
-        self, *, access_denied: Event | None = None, **kwargs: Any
+        self,
+        *,
+        access_denied: Event | None = None,
+        deadline: float | None = None,
+        **kwargs: Any,
     ) -> SimpleNamespace:
         """Generate a message through OpenRouter's Chat Completions API."""
-        return self._dispatch(kwargs, access_denied=access_denied)
+        return self._dispatch(kwargs, access_denied=access_denied, deadline=deadline)
 
     def recover_research(
         self,
@@ -752,6 +761,7 @@ class ModelClient:
         *,
         access_denied: Event | None,
         rejections: tuple[ModelRetryableError, ...] = (),
+        deadline: float | None = None,
     ) -> SimpleNamespace:
         run = self._run
         route_purpose = (
@@ -800,11 +810,15 @@ class ModelClient:
                 attempt_request["max_tokens"] = state.max_tokens
                 if state.attempt > 0 and not attempt_request.get("session_id"):
                     attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
-                started_at = time.time()
+                started_at = self._clock()
                 body: dict[str, Any] = {}
                 cost_usd = None
                 try:
-                    response = self._post(attempt_request, reject_duplicates=bool(alternate))
+                    response = self._post(
+                        attempt_request,
+                        reject_duplicates=bool(alternate),
+                        deadline=deadline,
+                    )
                     body = self._response_body(
                         response,
                         reject_duplicates=bool(alternate),
@@ -829,7 +843,15 @@ class ModelClient:
                             f"OpenRouter response was incomplete: {finish_reason or 'unknown'}"
                         )
                         next_max_tokens = min(state.max_tokens * 2, MAX_COMPLETION_TOKENS)
-                        if state.attempt + 1 < attempt_limit and next_max_tokens > state.max_tokens:
+                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (state.attempt + 1)
+                        within_deadline = (
+                            deadline is None or (deadline - self._clock()) > retry_delay
+                        )
+                        if (
+                            state.attempt + 1 < attempt_limit
+                            and next_max_tokens > state.max_tokens
+                            and within_deadline
+                        ):
                             self._record_failed_attempt(
                                 run,
                                 route_purpose,
@@ -838,10 +860,11 @@ class ModelClient:
                                 provider=attempt_request.get("provider"),
                                 error=length_error,
                                 started_at=started_at,
+                                ended_at=self._clock(),
                             )
                             state.max_tokens = next_max_tokens
                             state.attempt += 1
-                            time.sleep(EMPTY_RESPONSE_RETRY_DELAY * state.attempt)
+                            self._sleep(retry_delay)
                             continue
                         raise length_error
 
@@ -850,7 +873,11 @@ class ModelClient:
                         empty_error = ModelOutputError(
                             "OpenRouter response did not include text output"
                         )
-                        if state.attempt + 1 < attempt_limit:
+                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (state.attempt + 1)
+                        within_deadline = (
+                            deadline is None or (deadline - self._clock()) > retry_delay
+                        )
+                        if state.attempt + 1 < attempt_limit and within_deadline:
                             self._record_failed_attempt(
                                 run,
                                 route_purpose,
@@ -859,9 +886,10 @@ class ModelClient:
                                 provider=attempt_request.get("provider"),
                                 error=empty_error,
                                 started_at=started_at,
+                                ended_at=self._clock(),
                             )
                             state.attempt += 1
-                            time.sleep(EMPTY_RESPONSE_RETRY_DELAY * state.attempt)
+                            self._sleep(retry_delay)
                             continue
                         raise empty_error
 
@@ -886,6 +914,7 @@ class ModelClient:
                         provider=attempt_request.get("provider"),
                         error=error,
                         started_at=started_at,
+                        ended_at=self._clock(),
                         cost_usd=cost_usd,
                         actual_model=str(body.get("model") or "") if alternate else "",
                         actual_provider=str(body.get("provider") or "") if alternate else "",
@@ -930,7 +959,7 @@ class ModelClient:
                     selected_model=state.selected_model,
                     outcome=ModelRouteAttemptOutcome.SUCCEEDED,
                     started_at=started_at,
-                    ended_at=time.time(),
+                    ended_at=self._clock(),
                     actual_model=actual_model,
                     provider=provider_name,
                     requested_providers=requested_providers,
@@ -1022,6 +1051,7 @@ class ModelClient:
         provider: object,
         error: ModelClientError,
         started_at: float,
+        ended_at: float | None = None,
         actual_model: str = "",
         actual_provider: str = "",
         cost_usd: float | None = None,
@@ -1040,7 +1070,7 @@ class ModelClient:
                 outcome=ModelRouteAttemptOutcome.FAILED,
                 actual_model=actual_model,
                 started_at=started_at,
-                ended_at=time.time(),
+                ended_at=time.monotonic() if ended_at is None else ended_at,
                 provider=actual_provider or provider_name,
                 error_code=str(error.generation_error_code),
                 retryable=bool(error.retryable),
@@ -1064,12 +1094,26 @@ class ModelClient:
             requested_providers=requested_providers,
         )
 
-    def _post(self, request: dict[str, Any], *, reject_duplicates: bool) -> httpx.Response:
+    def _post(
+        self,
+        request: dict[str, Any],
+        *,
+        reject_duplicates: bool,
+        deadline: float | None = None,
+    ) -> httpx.Response:
+        post_kwargs: dict[str, Any] = {
+            "json": request,
+            "headers": self._headers(),
+        }
+        if deadline is not None:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise ModelTimeoutError("OpenRouter request exceeded deadline")
+            post_kwargs["timeout"] = min(self.timeout, remaining)
         try:
             response = self._get_http_client().post(
                 "/chat/completions",
-                json=request,
-                headers=self._headers(),
+                **post_kwargs,
             )
         except httpx.TimeoutException as error:
             raise ModelTimeoutError("OpenRouter request timed out") from error

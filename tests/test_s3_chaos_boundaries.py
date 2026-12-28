@@ -419,3 +419,244 @@ def test_delete_report_fails_closed_on_page_2_fault_and_preserves_row_until_retr
         session.delete.assert_called_once_with(report)
         session.commit.assert_called_once()
         stubber.assert_no_pending_responses()
+
+
+def test_delete_report_releases_db_session_before_s3_cleanup_and_canonicalizes_uuid():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    report_id = str(uuid.uuid4())
+    report = _pending_report(report_id)
+    active_sessions = 0
+    sessions_lock = threading.Lock()
+    s3_entered = threading.Event()
+    s3_release = threading.Event()
+    observed_active_during_s3: list[int] = []
+    deleted_prefixes: list[str] = []
+
+    class TrackingQuery:
+        def filter(self, *_args: Any):
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def first(self):
+            return report
+
+        def delete(self, **_kwargs: Any):
+            return 0
+
+    @contextmanager
+    def tracked_session():
+        nonlocal active_sessions
+        with sessions_lock:
+            active_sessions += 1
+        try:
+            yield Mock(
+                query=Mock(return_value=TrackingQuery()),
+                delete=Mock(),
+                commit=Mock(),
+            )
+        finally:
+            with sessions_lock:
+                active_sessions -= 1
+
+    def blocking_s3_delete(rid: str) -> None:
+        deleted_prefixes.append(rid)
+        with sessions_lock:
+            observed_active_during_s3.append(active_sessions)
+        s3_entered.set()
+        assert s3_release.wait(timeout=5.0)
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(
+        Any,
+        type(
+            "DB",
+            (),
+            {
+                "get_session": staticmethod(tracked_session),
+                "get_read_session": staticmethod(tracked_session),
+            },
+        )(),
+    )
+    service.s3_manager = cast(
+        Any, type("S3", (), {"delete_report_files": staticmethod(blocking_s3_delete)})()
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(service.delete_report, report_id.upper(), owner_user_id="owner")
+        assert s3_entered.wait(timeout=5.0)
+        assert observed_active_during_s3 == [0]
+        # Concurrent DB work proceeds immediately while S3 cleanup is paused.
+        with tracked_session():
+            assert active_sessions == 1
+        s3_release.set()
+        assert future.result(timeout=5.0) is True
+
+    assert deleted_prefixes == [report_id]
+
+
+def test_complete_report_evaluation_uploads_markdown_under_canonical_uuid():
+    from datetime import datetime, timedelta, timezone
+
+    report_id = str(uuid.uuid4())
+    report = _pending_report(report_id)
+    cast(Any, report).evaluation_lease_id = uuid.uuid4()
+    cast(Any, report).evaluation_lease_expires_at = datetime.now(timezone.utc) + timedelta(
+        minutes=5
+    )
+    uploaded_ids: list[str] = []
+
+    @contextmanager
+    def get_session():
+        session = Mock()
+        yield session
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, type("DB", (), {"get_session": staticmethod(get_session)})())
+    service.s3_manager = cast(
+        Any,
+        type(
+            "S3",
+            (),
+            {
+                "upload_markdown_report": staticmethod(
+                    lambda rid, _content: uploaded_ids.append(rid) or f"reports/{rid}/report.md"
+                )
+            },
+        )(),
+    )
+    cast(Any, service)._evaluation_report = lambda _session, _rid, _lease, **_kw: report
+    cast(Any, service)._refresh_review_status = lambda _report: None
+    cast(Any, service)._write_profile_rows = lambda _report, _rows: None
+    cast(Any, service)._record_artifact_policy = lambda *_args, **_kwargs: None
+
+    payload = _valid_finalize_payload(report_id)
+    assert (
+        service.complete_report_evaluation(
+            report_id.upper(),
+            evaluation_lease=str(report.evaluation_lease_id),
+            quality_assessment={"overall_score": 4.2},
+            evaluation_route={"requested_models": ["m"]},
+            threat_data=payload["threat_data"],
+            markdown_content=payload["markdown_content"],
+        )
+        is True
+    )
+    assert uploaded_ids == [report_id]
+
+
+def test_retained_content_reader_coalesces_singleflight_sheds_load_and_bounds_s3_body():
+    import asyncio
+    import threading
+    import time
+    from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
+
+    reader = RetainedContentReader(max_workers=2, timeout_seconds=5.0, max_waiters=2)
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+    calls_lock = threading.Lock()
+
+    class BoundLoader:
+        def load(self, key: str) -> str:
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            started.set()
+            assert release.wait(timeout=5.0)
+            return f"body:{key}"
+
+    loader = BoundLoader()
+
+    async def run_coalesce() -> list[dict[str, str]]:
+        # Pass fresh bound method lookups to verify cross-request coalescing works on bound methods.
+        tasks = [
+            asyncio.create_task(reader.read_many(["reports/r1/artifacts/abc.md"], loader.load))
+            for _ in range(5)
+        ]
+        await asyncio.to_thread(started.wait, 5.0)
+        await asyncio.sleep(0.05)
+        release.set()
+        return await asyncio.gather(*tasks)
+
+    try:
+        results = asyncio.run(run_coalesce())
+        assert calls == 1
+        assert results == [{"reports/r1/artifacts/abc.md": "body:reports/r1/artifacts/abc.md"}] * 5
+
+        # Failures must evict from _inflight so retries are never poisoned.
+        fail_calls = 0
+
+        def flaky(key: str) -> str:
+            nonlocal fail_calls
+            fail_calls += 1
+            if fail_calls == 1:
+                raise RuntimeError("transient read failure")
+            return f"recovered:{key}"
+
+        with pytest.raises(RuntimeError, match="transient read failure"):
+            asyncio.run(reader.read_many(["reports/r2/artifacts/def.md"], flaky))
+        recovered = asyncio.run(reader.read_many(["reports/r2/artifacts/def.md"], flaky))
+        assert recovered == {"reports/r2/artifacts/def.md": "recovered:reports/r2/artifacts/def.md"}
+        assert fail_calls == 2
+    finally:
+        reader.close()
+
+    # Fast-fail load shedding when waiter queue reaches max_waiters.
+    shed_reader = RetainedContentReader(max_workers=1, max_waiters=1, timeout_seconds=5.0)
+    gate_started = threading.Event()
+    gate_release = threading.Event()
+
+    def slow_load(key: str) -> str:
+        gate_started.set()
+        gate_release.wait(timeout=5.0)
+        return key
+
+    async def run_shed() -> float:
+        t1 = asyncio.create_task(shed_reader.read_many(["k1"], slow_load))
+        await asyncio.to_thread(gate_started.wait, 5.0)
+        t2 = asyncio.create_task(shed_reader.read_many(["k2"], slow_load))
+        await asyncio.sleep(0.05)
+        t0 = time.monotonic()
+        with pytest.raises(RetainedContentUnavailable):
+            await shed_reader.read_many(["k3"], slow_load)
+        elapsed = time.monotonic() - t0
+        gate_release.set()
+        await asyncio.gather(t1, t2)
+        return elapsed
+
+    try:
+        shed_elapsed = asyncio.run(run_shed())
+        assert shed_elapsed < 0.5
+    finally:
+        shed_reader.close()
+
+    # Bounded S3 download rejects oversized objects and closes the stream.
+    store, stubber = _stubbed_storage()
+    closed = False
+    bytes_read = 0
+
+    class TrackingOversizedBody:
+        def read(self, amt: int | None = None) -> bytes:
+            nonlocal bytes_read
+            chunk = b"a" * (amt if amt is not None else 4096)
+            bytes_read += len(chunk)
+            return chunk
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    with stubber:
+        stubber.add_response(
+            "get_object",
+            {"Body": TrackingOversizedBody()},
+            expected_params={"Bucket": store.bucket_name, "Key": "reports/r1/huge.md"},
+        )
+        with pytest.raises(ValueError, match="exceeded maximum retained size"):
+            store.download_content("reports/r1/huge.md", max_bytes=1024)
+    assert closed is True
+    assert bytes_read <= 2048

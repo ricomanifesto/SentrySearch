@@ -209,7 +209,6 @@ function ReportsWorkspace() {
 
   const {
     data: reportsData,
-    dataUpdatedAt,
     isLoading,
     isFetching,
     isPlaceholderData,
@@ -217,18 +216,19 @@ function ReportsWorkspace() {
     refetch: refetchReports,
   } = useQuery({
     queryKey: ['reports', 'list', currentPage, filters],
-    queryFn: () => api.searchReports(
+    queryFn: ({ signal }) => api.searchReports(
       toSearchFilters(filters),
       currentPage,
       20,
       toReportSort(filters),
+      { signal },
     ),
     placeholderData: keepPreviousData,
   });
 
   const { data: filterOptions } = useQuery({
     queryKey: ['search', 'filters'],
-    queryFn: () => api.getSearchFilters(),
+    queryFn: ({ signal }) => api.getSearchFilters({ signal }),
   });
 
   const {
@@ -237,7 +237,7 @@ function ReportsWorkspace() {
     isError: libraryCountError,
   } = useQuery({
     queryKey: ['reports', 'library-count'],
-    queryFn: () => api.listReports(1, 1),
+    queryFn: ({ signal }) => api.listReports(1, 1, undefined, { signal }),
     enabled: isUnnarrowedActionableQueue && reportsData?.pagination.total === 0,
   });
 
@@ -318,6 +318,10 @@ function ReportsWorkspace() {
   const completedRecords = useMemo(
     () => reportsData?.reports.filter((report) => report.status !== 'failed') ?? [],
     [reportsData?.reports],
+  );
+  const comparisonKey = useMemo(
+    () => JSON.stringify([searchParams.toString(), completedRecords.map((report) => report.id)]),
+    [searchParams, completedRecords],
   );
 
   return (
@@ -456,11 +460,15 @@ function ReportsWorkspace() {
             )}
           </section>
 
-          {!isPlaceholderData && !error && !isFetching && reportsData && (
-            <ReportComparison key={JSON.stringify([searchParams.toString(), dataUpdatedAt])} reports={completedRecords} />
+          {reportsData && !error && (
+            <ReportComparison
+              key={comparisonKey}
+              reports={completedRecords}
+              disabled={isPlaceholderData || isFetching}
+            />
           )}
           {reportsData && (
-            <p className="mt-3 text-sm text-zinc-500">
+            <p className="mt-3 text-sm tabular-nums text-zinc-500">
               {totalReports === 0
                 ? isClearDefaultQueue || isLibraryCountUnavailable || isLibraryCountPending
                   ? 'No reports currently need action'
@@ -574,7 +582,7 @@ function ReportsWorkspace() {
             )}
             {!isLoading && !error && reportsData && reportsData.pagination.pages > 1 && (
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <span className="text-sm text-zinc-600">
+                <span className="text-sm tabular-nums text-zinc-600">
                   Page {reportsData.pagination.page} of {reportsData.pagination.pages}
                 </span>
                 <div className="flex gap-2">

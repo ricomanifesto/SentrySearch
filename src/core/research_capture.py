@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from itertools import islice
 import re
 from typing import Any
@@ -173,15 +173,16 @@ def _question_signals(
     return counts, used_entity, signals
 
 
-def _currency(source: Source) -> int:
+def _currency(source: Source, *, today: date | None = None) -> int:
     try:
         published = date.fromisoformat(str(source.get("page_age"))[:10])
     except ValueError:
         return 0
-    return published.toordinal() if published <= date.today() else 0
+    cutoff = today if today is not None else datetime.now(timezone.utc).date()
+    return published.toordinal() if published <= cutoff else 0
 
 
-def _priority(source: Source, target: str) -> tuple[bool, int, int]:
+def _priority(source: Source, target: str, *, today: date | None = None) -> tuple[bool, int, int]:
     description = f"{source.get('title', '')} {source['url']}".casefold()
     relevant = target.casefold() in description
     # These are ranking hints only. Admission still requires the actual snapshot.
@@ -193,7 +194,7 @@ def _priority(source: Source, target: str) -> tuple[bool, int, int]:
         authority = 1
     else:
         authority = 0
-    return relevant, authority, _currency(source)
+    return relevant, authority, _currency(source, today=today)
 
 
 def _select(
@@ -202,12 +203,14 @@ def _select(
     target: str,
     admitted: list[Source],
     targeted: dict[str, int] | None = None,
+    *,
+    today: date | None = None,
 ) -> list[Source]:
     """Balance the three searches, then favor targeted, independent, original reporting."""
     focuses = Counter(i for item in admitted for i in item.get("focusIndexes", []))
     hosts = Counter(_host(item) for item in admitted)
     selected: list[Source] = []
-    priorities = {item["sourceId"]: _priority(item, target) for item in candidates}
+    priorities = {item["sourceId"]: _priority(item, target, today=today) for item in candidates}
 
     def rank(item: Source) -> tuple:
         relevant, authority, currency = priorities[item["sourceId"]]
@@ -275,9 +278,9 @@ def _focus_hosts(admitted: list[Source], index: int) -> set[str]:
     return {_host(item) for item in _distinct_snapshots(matches)}
 
 
-def _lead_words(item: Source, target: str) -> set[str]:
+def _lead_words(item: Source, target: str, *, today: date | None = None) -> set[str]:
     """Use search metadata to choose what to inspect, never to establish coverage."""
-    if _priority(item, target)[1] < 0:
+    if _priority(item, target, today=today)[1] < 0:
         return set()
     description = f"{item.get('title', '')} {unquote(urlsplit(item['url']).path)}".casefold()
     description = re.sub(r"[-_/]+", " ", description)
@@ -293,8 +296,10 @@ def _lead_words(item: Source, target: str) -> set[str]:
     return words
 
 
-def _gap_priority(item: Source, target: str, weak: SignalSupport) -> int:
-    if not weak or not (words := _lead_words(item, target)):
+def _gap_priority(
+    item: Source, target: str, weak: SignalSupport, *, today: date | None = None
+) -> int:
+    if not weak or not (words := _lead_words(item, target, today=today)):
         return 0
     # An explicit cue for a missing field outranks a general hit from the same search.
     host = _host(item)
@@ -335,12 +340,14 @@ def capture_evidence(
     classify: Batch,
     corroborate: bool = False,
     method: Method = DEFAULT_RESEARCH.method,
+    today: date | None = None,
 ) -> tuple[list[Source], dict[str, Any]]:
     """Spend up to two batches on untried URLs. Unavailable snapshots count as attempts."""
     if not 1 <= limit <= MAX_SNAPSHOT_SOURCES:
         raise ValueError("Capture limit outside snapshot budget")
+    effective_today = today if today is not None else datetime.now(timezone.utc).date()
     untried = [item for item in sources if not contains_virtual_event_promotion(item)]
-    initial = _select(untried, limit - limit // 3, target, [])
+    initial = _select(untried, limit - limit // 3, target, [], today=effective_today)
     captured: dict[str, Source] = {}
 
     def inspect(batch: list[Source]) -> tuple[list[Source], list[Source]]:
@@ -369,12 +376,14 @@ def capture_evidence(
                 or (len(by_focus[i]) < minimum and host not in by_focus[i])
                 for i in item.get("focusIndexes", [])
             )
-            priority = _gap_priority(item, target, weak)
+            priority = _gap_priority(item, target, weak, today=effective_today)
             if not (priority or focus_gap or (len(hosts) < 2 and host not in hosts)):
                 continue
             targeted[item["sourceId"]] = priority
             useful.append(item)
-        followup = _select(useful, limit - len(initial), target, admitted, targeted)
+        followup = _select(
+            useful, limit - len(initial), target, admitted, targeted, today=effective_today
+        )
         # Only spend a spare attempt after the ordinary coverage checks are satisfied.
         if not followup and not weak and not coverage["remainingGaps"] and len(initial) < limit:
             tried_hosts = {_host(item) for item in [*initial, *captured.values()]}
@@ -390,10 +399,10 @@ def capture_evidence(
                 for item in untried
                 if item["sourceId"] in pending
                 and _host(item) not in tried_hosts
-                and cues.intersection(_lead_words(item, target))
+                and cues.intersection(_lead_words(item, target, today=effective_today))
             ]
             if leads and not _has_detection_candidate(catalog):
-                followup = _select(leads, 1, target, admitted)
+                followup = _select(leads, 1, target, admitted, today=effective_today)
         if followup:
             catalog, admitted = inspect(followup)
             coverage, _ = _coverage(admitted, corroborate, target, method)

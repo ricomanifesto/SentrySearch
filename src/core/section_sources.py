@@ -2,7 +2,7 @@
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List
 
 logger = logging.getLogger(__name__)
@@ -36,8 +36,7 @@ class SectionSources:
             List of source dictionaries with metadata
         """
         sources = []
-
-        logger.debug(f"Extracting sources for {section_name}")
+        accessed_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
         sdk_sources = getattr(response, "web_search_sources", None) or []
         if sdk_sources:
@@ -53,7 +52,7 @@ class SectionSources:
                         "domain": self._extract_domain(url),
                         "snippet": "",
                         "publishedDate": self._parse_page_age(result.get("page_age", "unknown")),
-                        "accessedDate": datetime.now().strftime("%Y-%m-%d"),
+                        "accessedDate": accessed_date,
                         "relevanceToSection": section_name,
                         "toolContext": tool_name,
                         "searchPhase": "enhancement",
@@ -62,39 +61,39 @@ class SectionSources:
                         "evidenceOrigin": result.get("origin", "web_search_call"),
                     }
                 )
-            logger.debug(f"Extracted {len(sources)} OpenRouter web search sources")
+            logger.debug(
+                "Extracted %d OpenRouter web search sources for %s",
+                len(sources),
+                section_name,
+            )
             return sources
 
+        blocks_seen = 0
+        tool_result_blocks = 0
+        search_results_seen = 0
         if hasattr(response, "content") and response.content:
-            logger.debug(f"Found {len(response.content)} content blocks")
-
-            for i, content_block in enumerate(response.content):
+            blocks_seen = len(response.content)
+            for content_block in response.content:
                 block_type = getattr(content_block, "type", "unknown")
-                logger.debug(f"Content block {i} type: {block_type}")
 
                 # Look for web_search_tool_result blocks (official API format)
                 if block_type == "web_search_tool_result":
-                    logger.debug("Found web_search_tool_result block")
+                    tool_result_blocks += 1
 
                     # Extract content array from the tool result
                     if hasattr(content_block, "content"):
                         search_content = content_block.content
-                        logger.debug(f"Tool result content type: {type(search_content)}")
 
                         if isinstance(search_content, list):
-                            logger.debug(f"Found {len(search_content)} search results")
-
-                            for j, result in enumerate(search_content):
+                            search_results_seen += len(search_content)
+                            for result in search_content:
                                 result_type = getattr(result, "type", "unknown")
-                                logger.debug(f"Search result {j} type: {result_type}")
 
                                 # Look for web_search_result items
                                 if result_type == "web_search_result":
                                     url = getattr(result, "url", "")
                                     title = getattr(result, "title", "")
                                     page_age = getattr(result, "page_age", "unknown")
-
-                                    logger.debug("Found a web search result candidate")
 
                                     if url and title:
                                         source = {
@@ -103,7 +102,7 @@ class SectionSources:
                                             "domain": self._extract_domain(url),
                                             "snippet": "",  # No snippet in basic format, will try to extract from content
                                             "publishedDate": self._parse_page_age(page_age),
-                                            "accessedDate": datetime.now().strftime("%Y-%m-%d"),
+                                            "accessedDate": accessed_date,
                                             "relevanceToSection": section_name,
                                             "toolContext": tool_name,
                                             "searchPhase": "enhancement",
@@ -111,16 +110,15 @@ class SectionSources:
                                             "pageAge": page_age,
                                         }
                                         sources.append(source)
-                                        logger.debug("Added an attested web source")
 
-                # Also check for server_tool_use blocks that might contain search queries
-                elif block_type == "server_tool_use":
-                    tool_name_attr = getattr(content_block, "name", "")
-                    if tool_name_attr == "web_search":
-                        if hasattr(content_block, "input"):
-                            logger.debug("Found web search query metadata")
-
-        logger.debug(f"Total sources extracted for {section_name}: {len(sources)}")
+        logger.debug(
+            "Extracted %d web search sources from %d blocks (%d tool result blocks, %d results) for %s",
+            len(sources),
+            blocks_seen,
+            tool_result_blocks,
+            search_results_seen,
+            section_name,
+        )
         return sources
 
     def _extract_domain(self, url: str) -> str:
@@ -350,7 +348,7 @@ class SectionSources:
                     "validationPhases": "Sources collected during automated section enhancement and validation processes",
                 },
             },
-            "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             "captureMethod": "Automated Web Search During Validation",
         }
 

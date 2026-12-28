@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    inspect,
     text,
 )
 from sqlalchemy.orm import declarative_base, relationship
@@ -249,7 +250,9 @@ class Report(Base):
             "evidence_admissibility": self.evidence_admissibility,
             "threat_data": self.threat_data,
             "content_preview": _content_preview(self.content_preview, self.threat_data),
-            "ml_techniques": self.ml_techniques,
+            "ml_techniques": (
+                None if "ml_techniques" in inspect(self).unloaded else self.ml_techniques
+            ),
             "user_id": self.user_id,
             "is_flagged": self.is_flagged,
             "is_favorite": self.is_favorite,

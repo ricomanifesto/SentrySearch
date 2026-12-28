@@ -70,7 +70,7 @@ CALLS = [
 
 def _clock(monkeypatch, module, values):
     ticks = iter(values)
-    monkeypatch.setattr(module.time, "time", lambda: next(ticks))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(ticks))
 
 
 def test_usage_totals_count_successful_generation_calls_only():
@@ -200,7 +200,11 @@ def _stateful_trace(monkeypatch, export_dir, *, failed: bool) -> dict:
     exporter = TraceExporter(str(export_dir))
     with monkeypatch.context() as patch:
         _FixedDatetime.moments = list(MOMENTS)
+        mono_values = iter([0.0, 1.0, 2.0, 3.0, 40.0, 41.0, 70.0, 75.0])
+        if failed:
+            mono_values = iter([0.0, 1.0, 2.0, 3.0, 75.0])
         patch.setattr(trace_exporter, "datetime", _FixedDatetime)
+        patch.setattr(trace_exporter.time, "monotonic", lambda: next(mono_values))
         patch.setattr(trace_exporter.uuid, "uuid4", lambda: "trace-1")
         exporter.start_trace("Example Threat")
         exporter.log_stage_start("initialization")
@@ -334,3 +338,60 @@ def test_metrics_price_each_generation_route_and_keep_hosted_search_fees():
     assert metrics.cache_read_cost == pytest.approx(0.000015)
     assert metrics.web_search_cost == pytest.approx(0.021)
     assert metrics.total_cost == pytest.approx(0.023815)
+
+
+def test_monotonic_clocks_ignore_backward_wall_clock_jumps(tmp_path):
+    wall_values = [
+        datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),  # -300s backward NTP step
+        datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),
+    ]
+    wall_iter = iter(wall_values)
+    mono_values = iter([100.0, 100.0, 100.0, 102.5, 102.5])
+
+    run = GenerationRun(
+        tool_name="ClockTest",
+        model="google/gemini-3.5-flash-lite",
+        wall_clock=lambda: next(wall_iter),
+        monotonic_clock=lambda: next(mono_values),
+    )
+    run.start_metrics()
+    run.start_stage("web_search")
+    run.end_stage("web_search")
+    run.complete(profile=True)
+
+    metrics = project_metrics(run, CALLS)
+    trace = project_trace(run)
+
+    assert metrics.latency_ms == 2500
+    assert run.stages["web_search"].duration_ms() == 2500
+    assert trace["stages"]["web_search"]["duration_ms"] == 2500
+    assert trace["processing_time_ms"] == 2500
+    assert "_start_mono" not in trace
+    assert "_start_mono" not in trace["stages"]["web_search"]
+    assert "_end_mono" not in trace["stages"]["web_search"]
+
+    # Stateful TraceExporter must also stay immune to backward wall-clock steps.
+    exp_wall = iter(
+        [
+            datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),
+        ]
+    )
+    exp_mono = iter([200.0, 200.0, 202.5, 202.5])
+    exporter = TraceExporter(
+        str(tmp_path / "mono_traces"),
+        monotonic_clock=lambda: next(exp_mono),
+        wall_clock=lambda: next(exp_wall),
+    )
+    exporter.start_trace("ClockTest")
+    exporter.log_stage_start("web_search")
+    exporter.log_stage_end("web_search")
+    path = exporter.complete_trace()
+    exported = json.loads(open(path, encoding="utf-8").read())
+    assert exported["stages"]["web_search"]["duration_ms"] == 2500
+    assert exported["processing_time_ms"] == 2500

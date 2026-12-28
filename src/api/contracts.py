@@ -33,6 +33,7 @@ ReportSortKey = Literal[
     "created_at", "quality_score", "evaluation_verdict", "tool_name", "processing_time_ms"
 ]
 SortDirection = Literal["asc", "desc"]
+AnalyticsTimeRange = Literal["7d", "30d", "90d"]
 
 
 ExploitationSignalTierLiteral = Literal[

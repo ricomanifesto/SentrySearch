@@ -76,13 +76,66 @@ export class SandboxDispositionError extends Error {
   }
 }
 
+export const SANDBOX_OVERLAY_SCHEMA_VERSION = 1 as const;
+
+const VALID_STORED_DISPOSITIONS = new Set<string>(['accepted', 'needs_revision', 'rejected']);
+
 interface SandboxDispositionOverlay {
+  schemaVersion?: number;
   report_id: string;
   analyst_disposition: StoredAnalystDisposition;
   current_disposition: AnalystDispositionEvent;
   disposition_history: AnalystDispositionEvent[];
   eligible_for_handoff: boolean;
   updated_at: string;
+}
+
+function isValidDispositionEvent(value: unknown): value is AnalystDispositionEvent {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.id === 'string'
+    && candidate.id.length > 0
+    && typeof candidate.disposition === 'string'
+    && VALID_STORED_DISPOSITIONS.has(candidate.disposition)
+    && (candidate.note === null || candidate.note === undefined || typeof candidate.note === 'string')
+    && typeof candidate.created_at === 'string';
+}
+
+export function isValidSandboxOverlay(value: unknown): value is SandboxDispositionOverlay {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (
+    candidate.schemaVersion !== undefined
+    && candidate.schemaVersion !== SANDBOX_OVERLAY_SCHEMA_VERSION
+  ) {
+    return false;
+  }
+  if (typeof candidate.report_id !== 'string' || candidate.report_id.length === 0) {
+    return false;
+  }
+  if (
+    typeof candidate.analyst_disposition !== 'string'
+    || !VALID_STORED_DISPOSITIONS.has(candidate.analyst_disposition)
+  ) {
+    return false;
+  }
+  if (
+    !isValidDispositionEvent(candidate.current_disposition)
+    || candidate.current_disposition.disposition !== candidate.analyst_disposition
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(candidate.disposition_history)
+    || !candidate.disposition_history.every(isValidDispositionEvent)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const memoryOverlays = new Map<string, SandboxDispositionOverlay>();
@@ -1313,7 +1366,7 @@ function hydrateReportWithOverlay(
   seed: ReportDetail,
   overlay: SandboxDispositionOverlay | undefined,
 ): ReportDetail {
-  if (!overlay || !seed.eligible_for_judgment) {
+  if (!overlay || !isValidSandboxOverlay(overlay) || !seed.eligible_for_judgment) {
     return seed;
   }
 
@@ -1345,10 +1398,12 @@ function hydrateReportWithOverlay(
   };
 }
 
-function hydrateReports(overlays: Iterable<SandboxDispositionOverlay>): ReportDetail[] {
+function hydrateReports(overlays: Iterable<unknown>): ReportDetail[] {
   const overlayMap = new Map<string, SandboxDispositionOverlay>();
   for (const overlay of overlays) {
-    overlayMap.set(overlay.report_id, overlay);
+    if (isValidSandboxOverlay(overlay)) {
+      overlayMap.set(overlay.report_id, overlay);
+    }
   }
   return createSandboxSeedReports().map((seed) =>
     hydrateReportWithOverlay(seed, overlayMap.get(seed.id)),
@@ -1387,6 +1442,7 @@ export async function recordSandboxDisposition(
 
   const updated = applySandboxDisposition(target, disposition, note, options.nowIso);
   const overlay: SandboxDispositionOverlay = {
+    schemaVersion: SANDBOX_OVERLAY_SCHEMA_VERSION,
     report_id: updated.id,
     analyst_disposition: disposition,
     current_disposition: updated.current_disposition!,

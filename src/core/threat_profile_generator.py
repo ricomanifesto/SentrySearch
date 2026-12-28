@@ -30,8 +30,7 @@ from src.core.model_retry import RetryPolicy, RetryingModelRequests
 from src.core.prompt_boundaries import TARGET_DATA_BOUNDARY
 from src.core.synthesis_prompt import synthesis_prompt as synthesis_prompt
 from typing import Dict, Any, Callable
-from datetime import datetime
-import time
+from datetime import datetime, timezone
 from pydantic import ValidationError
 from src.core.parallel_section_validator import ParallelSectionValidator
 from src.core.section_validator import apply_recommendation_integrity_gate
@@ -603,7 +602,7 @@ def _materialize_and_validate_evidence(
         if coverage_error is not None:
             raise coverage_error
         tables = attribute_claim_text(tables)
-        tables = cite_sources(tables, access_date=datetime.now().strftime("%Y-%m-%d"))
+        tables = cite_sources(tables, access_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         tables = attest_sources(tables)
     finally:
         write_back(profile, render(tables))
@@ -891,7 +890,7 @@ class ThreatProfileGenerator(RetryingModelRequests):
     ) -> SimpleNamespace:
         """Collect independent evidence areas concurrently through OpenRouter web search."""
 
-        today = datetime.now().strftime("%B %d, %Y")
+        today = datetime.now(timezone.utc).strftime("%B %d, %Y")
         orientation_suffix = f"\n\n{orientation_block}" if orientation_block else ""
         prompts = [
             f"""Research the target identified below as a threat intelligence analyst.
@@ -1395,7 +1394,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             logger.debug("Sending isolated web research request to OpenRouter...")
 
             run.start_stage("web_search")
-            run.api_started_clock = time.time()
+            run.api_started_clock = run.monotonic_clock()
             research_kwargs: dict[str, Any] = {}
             if orientation_block:
                 research_kwargs["orientation_block"] = orientation_block
@@ -1554,7 +1553,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     ),
                 )
 
-            run.api_ended_clock = time.time()
+            run.api_ended_clock = run.monotonic_clock()
             run.source_count = len(response.web_search_sources or [])
 
             # Extract initial web search sources from the main response

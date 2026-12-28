@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query as ORMQuery, Session, defer
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
@@ -552,6 +552,8 @@ class ReportQueries:
         offset: int,
     ) -> List[Dict[str, Any]]:
         query = session.query(Report)
+        if isinstance(query, ORMQuery):
+            query = query.options(defer(cast(Any, Report.ml_techniques)))
         query = query.filter(*self._report_filter_expressions(filters))
 
         # Dynamic sorting

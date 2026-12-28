@@ -24,6 +24,7 @@ from src.storage.report_service import (
 from src.storage.database import db_manager
 from src.storage.retained_content import retained_content_reader
 from src.core.report_content_policy import (
+    assert_public_fields_allowed,
     public_report_content,
     reader_safe_threat_data,
 )
@@ -54,6 +55,7 @@ from src.core.workspace_context import (
 )
 from src.auth.supabase_auth import AuthenticatedUser, verify_jwt_token
 from src.api.contracts import (
+    AnalyticsTimeRange,
     AnalystDispositionCreate,
     AnalystDispositionEvent,
     PaginationParams,
@@ -301,7 +303,7 @@ async def checked_report_snapshot(report: Dict[str, Any]) -> Dict[str, Any]:
 def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
     """Project one stored row through the same lifecycle contract on every surface."""
 
-    public_report_content(report)
+    assert_public_fields_allowed(report)
     return report_response_fields_from_checked(report, source_parser=get_report_sources)
 
 
@@ -867,15 +869,55 @@ async def append_report_disposition(
     report_id: str,
     request: AnalystDispositionCreate,
     user: AuthenticatedUser = Depends(verify_jwt_token),
+    idempotency_key: Optional[str] = Header(default=None, alias=IDEMPOTENCY_HEADER),
+    response: Optional[Response] = Depends(_optional_response),
 ):
     """Append a judgment to the current evaluation vintage."""
+
+    raw_idempotency_key = idempotency_key if isinstance(idempotency_key, str) else None
+    try:
+        normalized_key = normalize_idempotency_key(raw_idempotency_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    def _apply_headers(replayed: bool) -> None:
+        if not isinstance(response, Response):
+            return
+        response.headers[IDEMPOTENCY_SUPPORTED_HEADER] = "1"
+        if normalized_key is not None:
+            response.headers[IDEMPOTENCY_REPLAYED_HEADER] = "true" if replayed else "false"
+
+    def _call_append_disposition() -> tuple[Dict[str, Any] | None, bool]:
+        if normalized_key is not None:
+            raw_result = report_service.append_report_disposition(
+                report_id,
+                disposition=request.disposition,
+                note=request.note,
+                reviewer_user_id=user.id,
+                owner_user_id=access_scope,
+                idempotency_key=normalized_key,
+                return_replayed=True,
+            )
+            if raw_result is None:
+                return None, False
+            if isinstance(raw_result, tuple):
+                return raw_result
+            return raw_result, False
+        raw_result = report_service.append_report_disposition(
+            report_id,
+            disposition=request.disposition,
+            note=request.note,
+            reviewer_user_id=user.id,
+            owner_user_id=access_scope,
+        )
+        return raw_result, False
 
     try:
         access_scope = get_report_access_scope(user)
         restrict_owner = get_report_user_id(user) is not None
 
         def _prepare_or_append() -> (
-            tuple[Dict[str, Any], Dict[str, Any], AnalystDispositionEvent | None]
+            tuple[Dict[str, Any], Dict[str, Any] | None, AnalystDispositionEvent | None, bool]
         ):
             report = report_service.get_report(
                 report_id,
@@ -890,44 +932,39 @@ async def append_report_disposition(
                 raise HTTPException(
                     status_code=422, detail="Disposition note contains excluded content"
                 ) from error
-            public = public_report_content(report)
             if needs_retained_markdown(report):
-                return report, public, None
-            event = report_service.append_report_disposition(
-                report_id,
-                disposition=request.disposition,
-                note=request.note,
-                reviewer_user_id=user.id,
-                owner_user_id=access_scope,
-            )
+                public = public_report_content(report)
+                return report, public, None, False
+            assert_public_fields_allowed(report)
+            event, replayed = _call_append_disposition()
             if event is None:
                 raise HTTPException(status_code=404, detail="Report not found")
-            return report, public, AnalystDispositionEvent(**event)
+            return report, None, AnalystDispositionEvent(**event), replayed
 
-        report, public_content, result = await run_in_threadpool(_prepare_or_append)
+        report, public_content, result, replayed = await run_in_threadpool(_prepare_or_append)
         if result is not None:
+            _apply_headers(replayed)
             return result
 
         [snapshot] = await load_retained_contents([report])
 
-        def _validate_and_append() -> AnalystDispositionEvent:
+        def _validate_and_append() -> tuple[AnalystDispositionEvent, bool]:
+            assert public_content is not None
             validate_retained_markdown(snapshot, public_content)
-            event = report_service.append_report_disposition(
-                report_id,
-                disposition=request.disposition,
-                note=request.note,
-                reviewer_user_id=user.id,
-                owner_user_id=access_scope,
-            )
+            event, was_replayed = _call_append_disposition()
             if event is None:
                 raise HTTPException(status_code=404, detail="Report not found")
-            return AnalystDispositionEvent(**event)
+            return AnalystDispositionEvent(**event), was_replayed
 
-        return await run_in_threadpool(_validate_and_append)
+        event_model, was_replayed = await run_in_threadpool(_validate_and_append)
+        _apply_headers(was_replayed)
+        return event_model
     except ContentPolicyExclusion as error:
         raise HTTPException(
             status_code=404, detail="Report unavailable under content policy"
         ) from error
+    except IdempotencyConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except HTTPException:
@@ -1590,7 +1627,7 @@ async def update_categorizations(user: AuthenticatedUser = Depends(verify_jwt_to
 
 @app.get("/api/analytics")
 async def get_analytics(
-    time_range: str = "30d",
+    time_range: AnalyticsTimeRange = "30d",
     user: AuthenticatedUser = Depends(verify_jwt_token),
 ):
     """Get comprehensive analytics data"""

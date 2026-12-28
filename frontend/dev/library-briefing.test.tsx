@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthContext } from '../src/contexts/auth-context';
 import type { ReportDetail } from '../src/lib/api-contracts';
 import { buildReportBriefing } from '../src/lib/report-briefing';
 import { loadBriefings } from '../src/lib/library-briefing';
 import { briefingDocument } from '../src/lib/briefing-document';
 import { ExecutiveBriefing } from '../src/components/report/executive-briefing';
-import { Comparison } from '../src/components/report/report-comparison';
+import { Comparison, ReportComparison } from '../src/components/report/report-comparison';
 import { briefingClaim, briefingFixture } from './briefing-fixture';
 
 function saved(id: string, days = 13): ReportDetail {
@@ -362,4 +365,49 @@ test('reopening a saved schema summary shows the quoted fields and excludes adde
     }
   }
   assert.deepEqual(report, original);
+});
+
+test('ReportComparison stays mounted with disabled submit during background refetch and KPI strips use tabular-nums', () => {
+  const reportsPageSource = readFileSync(
+    new URL('../src/app/reports/page.tsx', import.meta.url),
+    'utf8',
+  );
+  // Must stay mounted on background refetch (no !isFetching guard, no dataUpdatedAt key).
+  assert.doesNotMatch(reportsPageSource, /!isFetching\s*&&[\s\S]*?<ReportComparison/);
+  assert.doesNotMatch(reportsPageSource, /dataUpdatedAt/);
+  assert.match(reportsPageSource, /<ReportComparison[\s\S]*disabled=\{isPlaceholderData \|\| isFetching\}/);
+
+  // ReportComparison disables Compare selection while disabled={true}.
+  const qc = new QueryClient();
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <AuthContext.Provider
+        value={{
+          user: { id: 'u1' } as never,
+          loading: false,
+          signUp: async () => ({ error: null }),
+          signIn: async () => ({ error: null }),
+          requestPasswordReset: async () => ({ error: null }),
+          updatePassword: async () => ({ error: null }),
+          signOut: async () => ({ error: null }),
+        }}
+      >
+        <ReportComparison reports={[saved('first'), saved('second')]} disabled={true} />
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  );
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Compare selection<\/button>/);
+
+  // Verify tabular-nums on updated live KPI / counter surfaces.
+  for (const relPath of [
+    '../src/app/analytics/page.tsx',
+    '../src/components/dashboard-briefing-signals.tsx',
+    '../src/app/reports/page.tsx',
+    '../src/components/active-briefing-triage.tsx',
+    '../src/app/reports/[id]/page.tsx',
+    '../src/components/report/generation-progress.tsx',
+  ]) {
+    const src = readFileSync(new URL(relPath, import.meta.url), 'utf8');
+    assert.match(src, /tabular-nums/, `Expected tabular-nums in ${relPath}`);
+  }
 });

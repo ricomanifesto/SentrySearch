@@ -1732,6 +1732,11 @@
             "required": false,
             "schema": {
               "default": "30d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d"
+              ],
               "title": "Time Range",
               "type": "string"
             }
@@ -2510,6 +2515,22 @@
             "schema": {
               "title": "Report Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           },
           {

@@ -74,8 +74,8 @@ export function DashboardBriefingSignals({
       {signals.map((signal) => (
         <div key={signal.label}>
           <dt className="text-sm text-zinc-500">{signal.label}</dt>
-          <dd className="mt-1 text-2xl font-semibold text-zinc-950">{signal.value}</dd>
-          <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
+          <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950">{signal.value}</dd>
+          <dd className="mt-0.5 text-sm tabular-nums text-zinc-500">{signal.detail}</dd>
         </div>
       ))}
     </dl>

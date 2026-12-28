@@ -497,7 +497,9 @@ class ReportAnalytics:
 
     def overview(self, *, user_id: str | None, time_range: str) -> Dict[str, Any]:
         days_map = {"7d": 7, "30d": 30, "90d": 90}
-        days = days_map.get(time_range, 30)
+        if time_range not in days_map:
+            raise ValueError(f"Unsupported analytics time_range: {time_range!r}")
+        days = days_map[time_range]
         now = datetime.now(timezone.utc)
         start_date = now - timedelta(days=days)
         yesterday = now - timedelta(days=1)

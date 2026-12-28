@@ -404,3 +404,35 @@ def test_harness_cli_subcommands(tmp_path: Path) -> None:
     )
     assert harness_main(["regrade", str(FP_TRAPS_TASK), str(out_1)]) == 0
     assert harness_main(["ablation", str(out_1), str(out_2)]) == 0
+
+
+def test_assembly_fingerprint_domain_separates_directories_and_length_frames_files(
+    tmp_path: Path,
+) -> None:
+    from evals.task_harness import _sha256_tree, compute_assembly_fingerprint
+
+    task_a = tmp_path / "task-a"
+    task_b = tmp_path / "task-b"
+    for root in (task_a, task_b):
+        (root / "solution").mkdir(parents=True)
+        (root / "solution" / "solve.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "task.toml").write_text('name = "demo"\n', encoding="utf-8")
+        (root / "instruction.md").write_text("Demo\n", encoding="utf-8")
+
+    (task_a / "steps").mkdir()
+    (task_a / "steps" / "doc.txt").write_text("hello", encoding="utf-8")
+    (task_b / "environment").mkdir()
+    (task_b / "environment" / "doc.txt").write_text("hello", encoding="utf-8")
+
+    fp_a = compute_assembly_fingerprint(task_a)
+    fp_b = compute_assembly_fingerprint(task_b)
+    assert fp_a["context_sha256"] != fp_b["context_sha256"]
+
+    tree_a = tmp_path / "tree-a"
+    tree_b = tmp_path / "tree-b"
+    tree_a.mkdir()
+    tree_b.mkdir()
+    (tree_a / "a").write_bytes(b"x\x00b\x00y")
+    (tree_b / "a").write_bytes(b"x")
+    (tree_b / "b").write_bytes(b"y")
+    assert _sha256_tree(tree_a) != _sha256_tree(tree_b)

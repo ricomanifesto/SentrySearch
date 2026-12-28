@@ -14,6 +14,8 @@ import hashlib
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
+MAX_RETAINED_OBJECT_BYTES = 10 * 1024 * 1024
+_DOWNLOAD_CHUNK_BYTES = 65_536
 
 # Try to load environment variables if available
 try:
@@ -126,15 +128,50 @@ class S3StorageManager:
             logger.error(f"Error uploading trace data: {e}")
             raise
 
-    def download_content(self, s3_key: str) -> str:
-        """Download content from S3"""
+    def download_content(self, s3_key: str, *, max_bytes: int = MAX_RETAINED_OBJECT_BYTES) -> str:
+        """Download bounded UTF-8 content from S3 and close the response stream."""
         self._ensure_initialized()
         assert self.s3_client is not None
 
         try:
             response = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
-            content = response["Body"].read().decode("utf-8")
-            logger.info(f"Downloaded content: {s3_key}")
+            body = response["Body"]
+            try:
+                content_length = response.get("ContentLength")
+                if isinstance(content_length, int) and content_length > max_bytes:
+                    raise ValueError(
+                        f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
+                    )
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    remaining_limit = (max_bytes + 1) - total
+                    read_size = min(_DOWNLOAD_CHUNK_BYTES, remaining_limit)
+                    try:
+                        chunk = body.read(read_size)
+                    except TypeError:
+                        chunk = body.read()
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ValueError(
+                                f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
+                            )
+                        chunks.append(chunk)
+                        break
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(
+                            f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
+                        )
+                    chunks.append(chunk)
+            finally:
+                close = getattr(body, "close", None)
+                if callable(close):
+                    close()
+            content = b"".join(chunks).decode("utf-8")
+            logger.info("Downloaded content: %s", s3_key)
             return content
         except ClientError as e:
             logger.error(f"Error downloading content: {e}")

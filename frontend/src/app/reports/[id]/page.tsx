@@ -616,7 +616,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
   const { data: fetchedReport, isLoading, error } = useQuery({
     queryKey: ['report', reportId],
-    queryFn: () => api.getReport(reportId, true),
+    queryFn: ({ signal }) => api.getReport(reportId, true, { signal }),
     enabled: !!reportId && !fixtureReport,
     // Poll while a background generation is still running.
     refetchInterval: (query) => (
@@ -1089,8 +1089,8 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           {recordSummarySignals.map((signal) => (
             <div key={signal.label} className="min-w-0">
               <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className="mt-1 truncate text-base font-semibold text-zinc-950">{signal.value}</dd>
-              <dd className="mt-0.5 text-sm text-zinc-500">{signal.detail}</dd>
+              <dd className="mt-1 truncate text-base font-semibold tabular-nums text-zinc-950">{signal.value}</dd>
+              <dd className="mt-0.5 text-sm tabular-nums text-zinc-500">{signal.detail}</dd>
             </div>
           ))}
         </dl>

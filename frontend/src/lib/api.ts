@@ -275,7 +275,25 @@ export type SentrySearchAPIOptions = {
   supabaseFactory?: () => ReturnType<typeof createClient>;
   adapter?: AxiosAdapter;
   replica?: LocalReportCache;
+  monotonicNow?: () => number;
 };
+
+export type RequestSignalOptions = {
+  signal?: AbortSignal;
+};
+
+export type AppendDispositionOptions = {
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+};
+
+function generateDispositionIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `disp-${globalThis.crypto.randomUUID()}`;
+  }
+  const randomPart = Math.random().toString(36).slice(2, 12).padEnd(10, '0');
+  return `disp-${Date.now().toString(36)}-${randomPart}`;
+}
 
 export class SentrySearchAPI {
   private client: AxiosInstance;
@@ -283,12 +301,14 @@ export class SentrySearchAPI {
   private supabaseFactory: () => ReturnType<typeof createClient>;
   private inflightSessionPromise: Promise<string | null> | null = null;
   private replica: LocalReportCache;
+  private monotonicNow: () => number;
   private activeUserId: string | null = null;
   private session = new AbortController();
 
   constructor(options: SentrySearchAPIOptions = {}) {
     this.supabaseFactory = options.supabaseFactory ?? createClient;
     this.replica = options.replica ?? localReportCache;
+    this.monotonicNow = options.monotonicNow ?? (() => performance.now());
     this.client = axios.create({
       baseURL: API_BASE_URL,
       signal: this.session.signal,
@@ -416,13 +436,18 @@ export class SentrySearchAPI {
     return response.data;
   }
 
+  private linkSignal(callerSignal?: AbortSignal): AbortSignal {
+    return callerSignal ? AbortSignal.any([this.session.signal, callerSignal]) : this.session.signal;
+  }
+
   // Report Management
   async listReports(
     page: number = 1,
     limit: number = 20,
-    filters?: ListReportFilters
+    filters?: ListReportFilters,
+    options?: RequestSignalOptions,
   ): Promise<PaginatedResponse<Report>> {
-    const { signal } = this.session;
+    const signal = this.linkSignal(options?.signal);
     const params = new URLSearchParams();
     params.append('page', page.toString());
     params.append('limit', limit.toString());
@@ -439,14 +464,21 @@ export class SentrySearchAPI {
     if (filters?.sort_by) params.append('sort_by', filters.sort_by);
     if (filters?.sort_order) params.append('sort_order', filters.sort_order);
 
-    const response = await this.client.get(`/api/reports?${params.toString()}`);
+    const response = await this.client.get(`/api/reports?${params.toString()}`, { signal });
     return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>, signal);
   }
 
-  async getReport(reportId: string, includeContent: boolean = true): Promise<ReportDetail> {
-    const { signal } = this.session;
+  async getReport(
+    reportId: string,
+    includeContent: boolean = true,
+    options?: RequestSignalOptions,
+  ): Promise<ReportDetail> {
+    const signal = this.linkSignal(options?.signal);
     try {
-      const response = await this.client.get(`/api/reports/${reportId}?include_content=${includeContent}`);
+      const response = await this.client.get(
+        `/api/reports/${reportId}?include_content=${includeContent}`,
+        { signal },
+      );
       signal.throwIfAborted();
       const detail = normalizeReportDetail(response.data as ReportDetail);
       if (this.activeUserId) {
@@ -552,7 +584,7 @@ export class SentrySearchAPI {
     const endpoint = idempotencyKey
       ? `/api/reports/idempotency/${encodeURIComponent(idempotencyKey)}`
       : '/api/reports';
-    const startedAt = Date.now();
+    const startedAt = this.monotonicNow();
     try {
       const response = await this.client.post(endpoint, request, { signal });
       signal.throwIfAborted();
@@ -584,7 +616,7 @@ export class SentrySearchAPI {
           category,
           code: rawCode,
           ...(sessionReason ? { sessionReason } : {}),
-          elapsedMs: Math.max(0, Date.now() - startedAt),
+          elapsedMs: Math.max(0, Math.round(this.monotonicNow() - startedAt)),
         });
       }
       throw error;
@@ -616,12 +648,23 @@ export class SentrySearchAPI {
     reportId: string,
     disposition: StoredAnalystDisposition,
     note?: string,
+    options?: AppendDispositionOptions,
   ) {
-    const { signal } = this.session;
-    const response = await this.client.post(`/api/reports/${reportId}/dispositions`, {
-      disposition,
-      note: note?.trim() || null,
-    });
+    const signal = this.linkSignal(options?.signal);
+    const idempotencyKey = options?.idempotencyKey?.trim() || generateDispositionIdempotencyKey();
+    const response = await this.client.post(
+      `/api/reports/${reportId}/dispositions`,
+      {
+        disposition,
+        note: note?.trim() || null,
+      },
+      {
+        signal,
+        headers: {
+          'Idempotency-Key': idempotencyKey,
+        },
+      },
+    );
     return this.afterReportMutation(signal, reportId, response.data);
   }
 
@@ -630,32 +673,39 @@ export class SentrySearchAPI {
     filters: SearchFilters,
     page: number = 1,
     limit: number = 20,
-    sort?: ReportSort
+    sort?: ReportSort,
+    options?: RequestSignalOptions,
   ): Promise<PaginatedResponse<Report>> {
-    const { signal } = this.session;
+    const signal = this.linkSignal(options?.signal);
     const params = new URLSearchParams();
     params.append('page', page.toString());
     params.append('limit', limit.toString());
     if (sort?.sort_by) params.append('sort_by', sort.sort_by);
     if (sort?.sort_order) params.append('sort_order', sort.sort_order);
 
-    const response = await this.client.post(`/api/search?${params.toString()}`, filters);
+    const response = await this.client.post(`/api/search?${params.toString()}`, filters, { signal });
     return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>, signal);
   }
 
-  async getSearchFilters(): Promise<SearchFilterOptions> {
-    const response = await this.client.get('/api/search/filters');
+  async getSearchFilters(options?: RequestSignalOptions): Promise<SearchFilterOptions> {
+    const signal = this.linkSignal(options?.signal);
+    const response = await this.client.get('/api/search/filters', { signal });
     return response.data;
   }
 
   // Analytics
-  async getDashboardAnalytics(): Promise<AnalyticsDashboard> {
-    const response = await this.client.get('/api/analytics/dashboard');
+  async getDashboardAnalytics(options?: RequestSignalOptions): Promise<AnalyticsDashboard> {
+    const signal = this.linkSignal(options?.signal);
+    const response = await this.client.get('/api/analytics/dashboard', { signal });
     return response.data;
   }
 
-  async getAnalytics(timeRange: string = '30d'): Promise<AnalyticsData> {
-    const response = await this.client.get(`/api/analytics?time_range=${timeRange}`);
+  async getAnalytics(
+    timeRange: string = '30d',
+    options?: RequestSignalOptions,
+  ): Promise<AnalyticsData> {
+    const signal = this.linkSignal(options?.signal);
+    const response = await this.client.get(`/api/analytics?time_range=${timeRange}`, { signal });
     return response.data;
   }
 

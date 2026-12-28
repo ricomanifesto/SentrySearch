@@ -1964,3 +1964,31 @@ def test_paid_failure_distinguishes_known_charges_from_missing_receipts(case):
     assert client.call_log[-1].cost_usd == expected
     assert metrics.reported_inference_cost == metrics.total_cost == expected
     assert PerformanceTracker().generate_evaluation_summary([metrics])["total_cost_usd"] == expected
+
+
+def test_model_client_stops_empty_retry_without_sleeping_past_monotonic_deadline():
+    from src.core.openrouter_client import ModelOutputError
+
+    clock = [100.0]
+    sleeps: list[float] = []
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        clock[0] += 9.5
+        return httpx.Response(200, json=chat_response(""))
+
+    with ModelClient(
+        api_key="test-key",
+        transport=httpx.MockTransport(respond),
+        clock=lambda: clock[0],
+        sleep=sleeps.append,
+    ) as client:
+        with pytest.raises(ModelOutputError, match="did not include text output"):
+            client.messages.create(
+                messages=[{"role": "user", "content": "hello"}],
+                deadline=110.0,
+            )
+
+    assert len(requests) == 1
+    assert sleeps == []

@@ -245,6 +245,7 @@ test('negated findings must preserve the exact case of paths and quoted identifi
   ];
   const result = buildReportBriefing(report);
   assert.equal(result.conflicts.length, 0);
+  assert.equal(result.findings.length, 4);
   assert.ok(result.findings.every((item) => item.confidence === 'limited'));
 });
 
@@ -1759,5 +1760,110 @@ test('addressed inventory instructions require a clear target', () => {
   assert.equal(
     buildReportBriefing(report).judgments[0].headline,
     'Suggested check · ' + instruction,
+  );
+});
+
+test('buildReportBriefing indexes sources and observations linearly without per-claim scans', () => {
+  const sourceCount = 40;
+  const claimCount = 50;
+  const indicatorCount = 30;
+  const sha = 'a'.repeat(64);
+
+  const report = briefingFixture();
+  report.web_sources = Array.from({ length: sourceCount }, (_, idx) => {
+    const id = `S${idx + 1}`;
+    const url = `https://vendor-${idx + 1}.example.test/advisory/${idx + 1}`;
+    return {
+      source_id: id,
+      url,
+      title: `Advisory ${idx + 1}`,
+      domain: `vendor-${idx + 1}.example.test`,
+      access_date: '2026-12-01',
+      relevance_score: 'high',
+      content_type: 'advisory',
+      key_findings: `Observed indicator ${idx + 1}.`,
+      evidence_purpose: 'operational',
+      evidence_disposition: 'admitted',
+      evidence_snapshot_status: 'captured',
+      evidence_snapshot_sha256: sha,
+      evidence_snapshot_final_url: url,
+      evidence_snapshot_captured_at: '2026-12-01T12:00:00Z',
+    };
+  });
+  report.evidence_admissibility!.source_observations = report.web_sources.map((src) => ({
+    source_id: src.source_id!,
+    title: src.title,
+    url: src.url,
+    domain: new URL(src.url).hostname,
+    purpose: 'operational',
+    disposition: 'admitted',
+    reason: 'Captured.',
+    rule_id: 'source.captured-operational-content',
+    snapshot_status: 'captured',
+    snapshot_sha256: sha,
+    snapshot_captured_at: src.evidence_snapshot_captured_at ?? null,
+    snapshot_final_url: src.url,
+  }));
+  report.evidence_admissibility!.indicator_observations = Array.from(
+    { length: indicatorCount },
+    (_, idx) => ({
+      value: `192.0.2.${idx + 1}`,
+      kind: 'ip',
+      disposition: 'excluded',
+      rule_id: 'indicator.documentation-ip',
+      reason: 'Documentation address',
+      claim_field: 'iocs',
+      claim_index: idx,
+    }),
+  );
+  report.claim_attributions = Array.from({ length: claimCount }, (_, idx) => {
+    const firstId = `S${(idx % sourceCount) + 1}`;
+    const secondId = `S${((idx + 1) % sourceCount) + 1}`;
+    const claim = `Beacon ${idx} establishes outbound TLS sessions.`;
+    return {
+      claim,
+      claim_class: 'threat_activity',
+      claim_field: 'toolOverview.description',
+      claim_index: idx,
+      evidence_role: 'direct_evidence',
+      source_ids: [firstId, secondId],
+      supporting_evidence: [
+        { source_id: firstId, excerpt: `Observed ${claim}`, snapshot_sha256: sha },
+        { source_id: secondId, excerpt: `Confirmed ${claim}`, snapshot_sha256: sha },
+      ],
+    };
+  });
+
+  let webSourceReads = 0;
+  let obsReads = 0;
+  const countReads = <T extends object>(arr: T[], onRead: () => void): T[] =>
+    new Proxy(arr, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          onRead();
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+  report.web_sources = countReads(report.web_sources, () => {
+    webSourceReads += 1;
+  });
+  report.evidence_admissibility!.source_observations = countReads(
+    report.evidence_admissibility!.source_observations,
+    () => {
+      obsReads += 1;
+    },
+  );
+
+  const result = buildReportBriefing(report);
+  assert.equal(result.findings.length, claimCount);
+  assert.ok(
+    webSourceReads <= sourceCount * 2,
+    `Expected <= ${sourceCount * 2} web_sources reads, got ${webSourceReads}`,
+  );
+  assert.ok(
+    obsReads <= sourceCount * 2,
+    `Expected <= ${sourceCount * 2} source_observations reads, got ${obsReads}`,
   );
 });

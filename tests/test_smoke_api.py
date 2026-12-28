@@ -1358,6 +1358,7 @@ def test_analytics_filters_report_reads_by_authenticated_non_admin(monkeypatch, 
     response = asyncio.run(api_main.get_analytics("30d", user))
 
     assert response["overview"]["total_reports"] == stored_count
+    assert len(captured_count_kwargs) >= 1
     assert all(kwargs["user_id"] == "analyst-user" for kwargs in captured_count_kwargs)
     assert captured_analytics_kwargs["user_id"] == "analyst-user"
     assert "created_after" in captured_analytics_kwargs
@@ -1617,6 +1618,7 @@ def test_dashboard_analytics_filters_report_reads_by_authenticated_non_admin(
 
     assert response["summary"]["total_reports"] == stored_count
     assert response["summary"]["avg_quality_score"] is None
+    assert len(captured_count_kwargs) >= 1
     assert all(kwargs["user_id"] == "analyst-user" for kwargs in captured_count_kwargs)
     assert captured_quality_kwargs["user_id"] == "analyst-user"
     assert captured_threat_kwargs["user_id"] == "analyst-user"
@@ -1980,3 +1982,36 @@ def test_analytics_and_dashboard_expose_v2_verdicts_and_judge_calibration(monkey
     assert dashboard["recent_activity"][0]["checks_passed"] == 16
     assert dashboard["recent_activity"][0]["checks_total"] == 16
     assert dashboard["recent_activity"][0]["blocking_failures"] == 0
+
+
+def test_analytics_time_range_rejects_unsupported_values_with_422(monkeypatch):
+    import httpx
+    from src.api.analytics import ReportAnalytics
+
+    user = supabase_auth.AuthenticatedUser(
+        user_id="analyst-user",
+        email="analyst@example.com",
+        metadata={"role": "analyst"},
+    )
+    monkeypatch.setattr(api_main.report_service, "count_reports", lambda **_kwargs: 0)
+    monkeypatch.setattr(api_main.report_service, "list_analytics_records", lambda **_kwargs: [])
+    monkeypatch.setattr(api_main.report_service, "list_reports", lambda **_kwargs: [])
+    api_main.app.dependency_overrides[supabase_auth.verify_jwt_token] = lambda: user
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=api_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            invalid = await client.get("/api/analytics", params={"time_range": "365d"})
+            assert invalid.status_code == 422
+            for valid_range in ("7d", "30d", "90d"):
+                ok = await client.get("/api/analytics", params={"time_range": valid_range})
+                assert ok.status_code == 200
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        api_main.app.dependency_overrides.pop(supabase_auth.verify_jwt_token, None)
+
+    analytics = ReportAnalytics(api_main.report_service, api_main._project_report_collection)
+    with pytest.raises(ValueError, match="Unsupported analytics time_range"):
+        analytics.overview(user_id="analyst-user", time_range="365d")

@@ -10,6 +10,7 @@ from typing import Any, Mapping
 import uuid
 
 IDEMPOTENCY_NAMESPACE = uuid.UUID("c4b7f8d2-9c31-5e6a-a7b2-1f4e8d9c0a3b")
+DISPOSITION_IDEMPOTENCY_NAMESPACE = uuid.UUID("7f3e2c1a-4b8d-59e0-9a1c-6d2f8e0b5c4a")
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed"
 IDEMPOTENCY_SUPPORTED_HEADER = "X-Idempotency-Supported"
@@ -56,6 +57,32 @@ def derive_idempotent_report_id(user_id: str, idempotency_key: str) -> str:
     if normalized_key is None:
         raise ValueError("Idempotency-Key is required to derive a submission report ID")
     return str(uuid.uuid5(IDEMPOTENCY_NAMESPACE, f"{normalized_user}\0{normalized_key}"))
+
+
+def derive_idempotent_disposition_id(
+    report_id: str,
+    reviewer_user_id: str,
+    idempotency_key: str,
+) -> uuid.UUID:
+    """Derive a deterministic UUIDv5 disposition event ID bound to report, reviewer, and key."""
+
+    raw_report = report_id.strip() if isinstance(report_id, str) else ""
+    if not raw_report:
+        raise ValueError("Disposition recording requires a report ID")
+    try:
+        canonical_report = str(uuid.UUID(raw_report))
+    except ValueError:
+        canonical_report = raw_report
+    normalized_reviewer = reviewer_user_id.strip() if isinstance(reviewer_user_id, str) else ""
+    if not normalized_reviewer:
+        raise ValueError("Disposition recording requires an authenticated reviewer")
+    normalized_key = normalize_idempotency_key(idempotency_key)
+    if normalized_key is None:
+        raise ValueError("Idempotency-Key is required to derive a disposition event ID")
+    return uuid.uuid5(
+        DISPOSITION_IDEMPOTENCY_NAMESPACE,
+        f"{canonical_report}\0{normalized_reviewer}\0{normalized_key}",
+    )
 
 
 def compute_create_request_fingerprint(

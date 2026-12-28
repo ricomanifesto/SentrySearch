@@ -393,45 +393,117 @@ def _item_timestamp(item: Mapping[str, Any]) -> datetime | None:
     return _parse_timestamp(_item_field(item, "issue_date"))
 
 
-def evaluate_reporting_connection(
-    source: Mapping[str, Any],
-    target: Mapping[str, Any],
+@dataclass(slots=True)
+class _PreparedConnectionRecord:
+    """Precomputed indicators and anchors for O(N) pairwise seed correlation."""
+
+    norm_url: str | None
+    match_key: str | None
+    timestamp: datetime | None
+    title: str
+    summary: str
+    cves: frozenset[str]
+    referenced_match_keys: Mapping[str, str]
+    reporting_fragment: str | None
+    referenced_fragments: frozenset[str]
+    operational_indicators: frozenset[str]
+    anchors: Mapping[str, str]
+    title_keys: frozenset[str]
+    aliases: Mapping[str, frozenset[str]]
+    _corroborating_terms: frozenset[str] | None = None
+
+    def corroborating_terms(self) -> frozenset[str]:
+        if self._corroborating_terms is None:
+            self._corroborating_terms = _extract_corroborating_terms(self.title, self.summary)
+        return self._corroborating_terms
+
+
+def _prepare_connection_record(
+    item: Mapping[str, Any],
+    *,
+    include_indicators: bool = True,
+) -> _PreparedConnectionRecord:
+    url_raw = _item_field(item, "source_url", "url")
+    norm_url = normalize_reporting_url(url_raw)
+    match_key = reporting_url_match_key(norm_url)
+    timestamp = _item_timestamp(item)
+    title = str(_item_field(item, "title") or "")
+    summary = str(_item_field(item, "summary") or "")
+    cves = frozenset(
+        extract_cve_ids(
+            title,
+            summary,
+            explicit_cves=_item_field(item, "cve_ids", "cves") or (),
+        )
+    )
+    referenced_match_keys = _extract_referenced_match_keys(
+        referenced_urls=_item_field(item, "referenced_urls") or (),
+        texts=(title, summary),
+        own_match_key=match_key,
+    )
+    raw_fragment = _item_field(item, "reporting_fragment")
+    reporting_fragment = (
+        raw_fragment.strip().lstrip("#")
+        if isinstance(raw_fragment, str) and raw_fragment.strip()
+        else None
+    )
+    referenced_fragments = _extract_referenced_fragments(
+        texts=(title, summary),
+        own_fragment=reporting_fragment,
+    )
+    operational_indicators = (
+        frozenset(
+            extract_operational_indicators(
+                title,
+                summary,
+                source_url=norm_url,
+                explicit_indicators=_item_field(item, "operational_indicators", "indicators") or (),
+            )
+        )
+        if include_indicators
+        else frozenset()
+    )
+    anchors, title_keys, aliases = _extract_distinctive_anchors(title, summary)
+    return _PreparedConnectionRecord(
+        norm_url=norm_url,
+        match_key=match_key,
+        timestamp=timestamp,
+        title=title,
+        summary=summary,
+        cves=cves,
+        referenced_match_keys=referenced_match_keys,
+        reporting_fragment=reporting_fragment,
+        referenced_fragments=referenced_fragments,
+        operational_indicators=operational_indicators,
+        anchors=anchors,
+        title_keys=title_keys,
+        aliases=aliases,
+    )
+
+
+def _evaluate_prepared_connection(
+    source: _PreparedConnectionRecord,
+    target: _PreparedConnectionRecord,
     *,
     window_days: int = CONNECTION_WINDOW_DAYS,
     min_days_apart: int = CONTRACT_MIN_DAYS_APART,
     corpus_stats: Mapping[str, Any] | None = None,
     allow_shared_indicator: bool = True,
 ) -> ReportingConnectionEvaluation:
-    """Evaluate whether ``source`` connects backward to ``target`` within ``window_days``."""
-
-    if window_days <= 0:
-        raise ValueError("window_days must be positive.")
-    if min_days_apart < 0:
-        raise ValueError("min_days_apart must be non-negative.")
-
-    source_url_raw = _item_field(source, "source_url", "url")
-    target_url_raw = _item_field(target, "source_url", "url")
-    source_norm_url = normalize_reporting_url(source_url_raw)
-    target_norm_url = normalize_reporting_url(target_url_raw)
-    source_match_key = reporting_url_match_key(source_norm_url)
-    target_match_key = reporting_url_match_key(target_norm_url)
-
-    if source_match_key and target_match_key and source_match_key == target_match_key:
+    if source.match_key and target.match_key and source.match_key == target.match_key:
         return ReportingConnectionEvaluation(
             connected=False,
             abstention_reason=ConnectionAbstentionReason.SAME_SOURCE,
         )
 
-    source_dt = _item_timestamp(source)
-    target_dt = _item_timestamp(target)
-    if source_dt is None or target_dt is None:
+    if source.timestamp is None or target.timestamp is None:
         return ReportingConnectionEvaluation(
             connected=False,
             abstention_reason=ConnectionAbstentionReason.MISSING_TIMESTAMP,
         )
 
-    days_apart = (source_dt.date() - target_dt.date()).days
-    if days_apart < min_days_apart or (days_apart == 0 and source_dt < target_dt):
+    days_apart = (source.timestamp.date() - target.timestamp.date()).days
+    if days_apart < min_days_apart or (days_apart == 0 and source.timestamp < target.timestamp):
         return ReportingConnectionEvaluation(
             connected=False,
             days_apart=days_apart,
@@ -444,73 +516,30 @@ def evaluate_reporting_connection(
             abstention_reason=ConnectionAbstentionReason.OUTSIDE_30D_WINDOW,
         )
 
-    source_title = str(_item_field(source, "title") or "")
-    source_summary = str(_item_field(source, "summary") or "")
-    target_title = str(_item_field(target, "title") or "")
-    target_summary = str(_item_field(target, "summary") or "")
-
-    source_cves = extract_cve_ids(
-        source_title,
-        source_summary,
-        explicit_cves=_item_field(source, "cve_ids", "cves") or (),
-    )
-    target_cves = extract_cve_ids(
-        target_title,
-        target_summary,
-        explicit_cves=_item_field(target, "cve_ids", "cves") or (),
-    )
-    shared_cves = tuple(sorted(set(source_cves) & set(target_cves)))
+    shared_cves = tuple(sorted(source.cves & target.cves))
 
     # Explicit citation / backlink check (URL or reporting_fragment)
-    source_refs = _extract_referenced_match_keys(
-        referenced_urls=_item_field(source, "referenced_urls") or (),
-        texts=(source_title, source_summary),
-        own_match_key=source_match_key,
-    )
     citation_terms: list[str] = []
-    if target_match_key and target_match_key in source_refs:
-        citation_terms.append(target_norm_url or source_refs[target_match_key])
-    target_fragment = _item_field(target, "reporting_fragment")
-    if isinstance(target_fragment, str) and target_fragment.strip():
-        clean_frag = target_fragment.strip().lstrip("#")
-        source_fragments = _extract_referenced_fragments(
-            texts=(source_title, source_summary),
-            own_fragment=str(_item_field(source, "reporting_fragment") or "").lstrip("#") or None,
-        )
-        if clean_frag in source_fragments:
-            citation_terms.append(clean_frag)
+    if target.match_key and target.match_key in source.referenced_match_keys:
+        citation_terms.append(target.norm_url or source.referenced_match_keys[target.match_key])
+    if target.reporting_fragment and target.reporting_fragment in source.referenced_fragments:
+        citation_terms.append(target.reporting_fragment)
     shared_citations = tuple(dict.fromkeys(citation_terms))
 
     # Shared operational indicator check
     shared_indicators: tuple[str, ...] = ()
     if allow_shared_indicator:
-        source_iocs = extract_operational_indicators(
-            source_title,
-            source_summary,
-            source_url=source_norm_url,
-            explicit_indicators=_item_field(source, "operational_indicators", "indicators") or (),
+        shared_indicators = tuple(
+            sorted(source.operational_indicators & target.operational_indicators)
         )
-        target_iocs = extract_operational_indicators(
-            target_title,
-            target_summary,
-            source_url=target_norm_url,
-            explicit_indicators=_item_field(target, "operational_indicators", "indicators") or (),
-        )
-        shared_indicators = tuple(sorted(set(source_iocs) & set(target_iocs)))
 
     # Bounded 30-day entity correlation (inferred_30d_thread)
-    source_anchors, source_title_keys, source_aliases = _extract_distinctive_anchors(
-        source_title, source_summary
-    )
-    target_anchors, target_title_keys, target_aliases = _extract_distinctive_anchors(
-        target_title, target_summary
-    )
-    candidate_shared_keys = sorted(set(source_anchors) & set(target_anchors))
+    candidate_shared_keys = sorted(set(source.anchors) & set(target.anchors))
 
     bounded_keys: list[str] = []
     exceeded_frequency = False
     for key in candidate_shared_keys:
-        combined_aliases = source_aliases.get(key, frozenset()) | target_aliases.get(
+        combined_aliases = source.aliases.get(key, frozenset()) | target.aliases.get(
             key, frozenset()
         )
         if _anchor_exceeds_corpus_bound(key, combined_aliases, corpus_stats):
@@ -524,17 +553,17 @@ def evaluate_reporting_connection(
 
     if bounded_keys:
         in_both_titles = [
-            key for key in bounded_keys if key in source_title_keys and key in target_title_keys
+            key for key in bounded_keys if key in source.title_keys and key in target.title_keys
         ]
         in_either_title = [
-            key for key in bounded_keys if key in source_title_keys or key in target_title_keys
+            key for key in bounded_keys if key in source.title_keys or key in target.title_keys
         ]
-        source_corrob = _extract_corroborating_terms(source_title, source_summary)
-        target_corrob = _extract_corroborating_terms(target_title, target_summary)
+        source_corrob = source.corroborating_terms()
+        target_corrob = target.corroborating_terms()
         anchor_exclusions = set(bounded_keys)
         for key in bounded_keys:
-            anchor_exclusions.update(source_aliases.get(key, frozenset()))
-            anchor_exclusions.update(target_aliases.get(key, frozenset()))
+            anchor_exclusions.update(source.aliases.get(key, frozenset()))
+            anchor_exclusions.update(target.aliases.get(key, frozenset()))
         shared_corrob = tuple(sorted((source_corrob & target_corrob) - anchor_exclusions))
 
         meets_multi_anchor = len(
@@ -547,7 +576,7 @@ def evaluate_reporting_connection(
 
         if meets_multi_anchor or meets_single_title_anchor:
             display_terms = [
-                _prefer_display_form(source_anchors[key], target_anchors[key])
+                _prefer_display_form(source.anchors[key], target.anchors[key])
                 for key in bounded_keys
             ]
             inferred_shared_terms = tuple(sorted(set(display_terms)))
@@ -583,6 +612,65 @@ def evaluate_reporting_connection(
         days_apart=days_apart,
         shared_terms=primary_terms,
         corroborating_terms=corroborating_terms,
+    )
+
+
+def evaluate_reporting_connection(
+    source: Mapping[str, Any],
+    target: Mapping[str, Any],
+    *,
+    window_days: int = CONNECTION_WINDOW_DAYS,
+    min_days_apart: int = CONTRACT_MIN_DAYS_APART,
+    corpus_stats: Mapping[str, Any] | None = None,
+    allow_shared_indicator: bool = True,
+) -> ReportingConnectionEvaluation:
+    """Evaluate whether ``source`` connects backward to ``target`` within ``window_days``."""
+
+    if window_days <= 0:
+        raise ValueError("window_days must be positive.")
+    if min_days_apart < 0:
+        raise ValueError("min_days_apart must be non-negative.")
+
+    source_norm_url = normalize_reporting_url(_item_field(source, "source_url", "url"))
+    target_norm_url = normalize_reporting_url(_item_field(target, "source_url", "url"))
+    source_match_key = reporting_url_match_key(source_norm_url)
+    target_match_key = reporting_url_match_key(target_norm_url)
+
+    if source_match_key and target_match_key and source_match_key == target_match_key:
+        return ReportingConnectionEvaluation(
+            connected=False,
+            abstention_reason=ConnectionAbstentionReason.SAME_SOURCE,
+        )
+
+    source_dt = _item_timestamp(source)
+    target_dt = _item_timestamp(target)
+    if source_dt is None or target_dt is None:
+        return ReportingConnectionEvaluation(
+            connected=False,
+            abstention_reason=ConnectionAbstentionReason.MISSING_TIMESTAMP,
+        )
+
+    days_apart = (source_dt.date() - target_dt.date()).days
+    if days_apart < min_days_apart or (days_apart == 0 and source_dt < target_dt):
+        return ReportingConnectionEvaluation(
+            connected=False,
+            days_apart=days_apart,
+            abstention_reason=ConnectionAbstentionReason.NOT_STRICTLY_EARLIER,
+        )
+    if days_apart > window_days:
+        return ReportingConnectionEvaluation(
+            connected=False,
+            days_apart=days_apart,
+            abstention_reason=ConnectionAbstentionReason.OUTSIDE_30D_WINDOW,
+        )
+
+    return _evaluate_prepared_connection(
+        _prepare_connection_record(source, include_indicators=allow_shared_indicator),
+        _prepare_connection_record(target, include_indicators=allow_shared_indicator),
+        window_days=window_days,
+        min_days_apart=min_days_apart,
+        corpus_stats=corpus_stats,
+        allow_shared_indicator=allow_shared_indicator,
     )
 
 
@@ -650,7 +738,7 @@ def correlate_sibling_seed_threads(
         )
     )
 
-    records = [_seed_to_eval_record(seed) for _, seed in dated]
+    prepared = [_prepare_connection_record(_seed_to_eval_record(seed)) for _, seed in dated]
     edges: list[SeedConnectionEdge] = []
     edge_pairs: list[tuple[int, int, SeedConnectionEdge]] = []
 
@@ -662,9 +750,9 @@ def correlate_sibling_seed_threads(
             if days_apart > window_days:
                 break
 
-            evaluation = evaluate_reporting_connection(
-                records[newer_idx],
-                records[earlier_idx],
+            evaluation = _evaluate_prepared_connection(
+                prepared[newer_idx],
+                prepared[earlier_idx],
                 window_days=window_days,
                 min_days_apart=0,
                 corpus_stats=corpus_stats,
@@ -675,9 +763,9 @@ def correlate_sibling_seed_threads(
 
             # For exact-same-timestamp seeds, also check reverse citation direction.
             if not evaluation.connected and newer_dt == earlier_dt:
-                reverse_eval = evaluate_reporting_connection(
-                    records[earlier_idx],
-                    records[newer_idx],
+                reverse_eval = _evaluate_prepared_connection(
+                    prepared[earlier_idx],
+                    prepared[newer_idx],
                     window_days=window_days,
                     min_days_apart=0,
                     corpus_stats=corpus_stats,

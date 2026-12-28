@@ -103,7 +103,44 @@ def test_report_id_operations_include_the_requested_owner_in_the_query(operation
     assert any("reports.user_id =" in expr for expr in compiled)
     assert any("owner" in expr.compile().params.values() for expr in filters)
     if operation == "delete_report":
-        assert locks == [True]
+        # Phase 1 verifies ownership without locking when the row is absent.
+        assert locks == []
+        # When an owned row exists, Phase 3 locks FOR UPDATE under the same owner predicate.
+        existing_filters = []
+        existing_locks = []
+        deleted_rows = []
+        existing_report = SimpleNamespace(id="report-id", user_id="owner")
+
+        class ExistingQuery:
+            def filter(self, *expressions):
+                existing_filters.extend(expressions)
+                return self
+
+            def with_for_update(self):
+                existing_locks.append(True)
+                return self
+
+            def first(self):
+                return existing_report
+
+            def delete(self, **_kwargs):
+                return 0
+
+        @contextmanager
+        def existing_session():
+            yield SimpleNamespace(
+                query=lambda _: ExistingQuery(),
+                delete=lambda row: deleted_rows.append(row),
+                commit=lambda: None,
+            )
+
+        s3_calls = []
+        service.db_manager = SimpleNamespace(get_session=existing_session)
+        service.s3_manager = SimpleNamespace(delete_report_files=lambda rid: s3_calls.append(rid))
+        assert service.delete_report("REPORT-ID", owner_user_id="owner") is True
+        assert existing_locks == [True]
+        assert s3_calls == ["report-id"]
+        assert deleted_rows == [existing_report]
 
 
 def test_get_reports_batch_includes_requested_owner_and_id_list_in_query():

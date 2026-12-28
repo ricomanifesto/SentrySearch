@@ -1,5 +1,6 @@
 """Offline source selection and adaptive capture checks."""
 
+from datetime import date, datetime, timezone
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -42,6 +43,7 @@ def run_capture(
     corroborate=True,
     target="Atlas",
     method=DEFAULT_RESEARCH.method,
+    today=date(2026, 6, 15),
 ):
     from src.core.research_capture import capture_evidence
 
@@ -59,6 +61,7 @@ def run_capture(
         limit=limit,
         corroborate=corroborate,
         method=method,
+        today=today,
     )
     return batches, catalog, coverage
 
@@ -105,8 +108,49 @@ def test_relevance_primary_source_and_publisher_currency_break_ties():
         candidate(4, title="Atlas security advisory", date="2026-04-11"),
         candidate(5, host="news.org", title="Atlas incident report", date="malformed"),
     ]
-    batches, _, _ = run_capture(items)
+    batches, _, _ = run_capture(items, today=date(2026, 6, 15))
     assert batches[0][:2] == ["S4", "S5"]
+
+
+def test_currency_uses_utc_date_independent_of_local_timezone(monkeypatch):
+    import os
+    import time
+    import src.core.research_capture as rc
+
+    utc_instant = datetime(2026, 6, 15, 2, 0, 0, tzinfo=timezone.utc)
+
+    class _FrozenUTC(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return utc_instant.astimezone().replace(tzinfo=None)
+            return utc_instant.astimezone(tz)
+
+    class _FrozenLocalDate(date):
+        @classmethod
+        def today(cls):
+            return utc_instant.astimezone().date()
+
+    monkeypatch.setattr(rc, "datetime", _FrozenUTC)
+    monkeypatch.setattr(rc, "date", _FrozenLocalDate)
+    advisory = candidate(1, title="Atlas security advisory", date="2026-06-15")
+    scores = []
+    orig_tz = os.environ.get("TZ")
+    try:
+        for tz_name in ("Pacific/Honolulu", "Pacific/Kiritimati"):
+            monkeypatch.setenv("TZ", tz_name)
+            if hasattr(time, "tzset"):
+                time.tzset()
+            scores.append(rc._currency(advisory))
+    finally:
+        if orig_tz is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", orig_tz)
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+    assert scores == [date(2026, 6, 15).toordinal(), date(2026, 6, 15).toordinal()]
 
 
 def test_followup_targets_gap_after_classification_even_if_other_focus_has_more_candidates():

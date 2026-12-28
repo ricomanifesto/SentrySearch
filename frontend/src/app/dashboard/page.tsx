@@ -72,7 +72,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
   const isAuthenticated = Boolean(userId);
   const { data: analytics, isLoading: analyticsLoading, error: analyticsError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
-    queryFn: () => api.getDashboardAnalytics(),
+    queryFn: ({ signal }) => api.getDashboardAnalytics({ signal }),
     enabled: isAuthenticated,
   });
 
@@ -83,15 +83,15 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
     refetch: refetchReports,
   } = useQuery({
     queryKey: ['reports', 'recent', userId],
-    queryFn: () => api.listReports(1, 5, {
+    queryFn: ({ signal }) => api.listReports(1, 5, {
       requires_action: true,
-    }),
+    }, { signal }),
     enabled: isAuthenticated,
   });
 
   const { data: workspaceReports } = useQuery({
     queryKey: ['reports', 'workspace-signal-index', userId],
-    queryFn: () => api.listReports(1, 100),
+    queryFn: ({ signal }) => api.listReports(1, 100, undefined, { signal }),
     enabled: isAuthenticated,
   });
 

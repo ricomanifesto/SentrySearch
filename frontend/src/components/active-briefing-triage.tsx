@@ -141,7 +141,7 @@ export function ActiveBriefingTriageView({
         ) : (
           <div data-triage-status="ok">
             {triage.totalActiveCount > triage.items.length ? (
-              <p className="mb-3 text-sm text-zinc-500">
+              <p className="mb-3 text-sm tabular-nums text-zinc-500">
                 Showing top {triage.items.length} of {triage.totalActiveCount} active exploitation
                 signals.
               </p>
@@ -204,7 +204,7 @@ export function ActiveBriefingTriageView({
                     ) : null}
 
                     {item.telemetryCues.length > 0 ? (
-                      <p className="mt-1 text-sm text-zinc-500">
+                      <p className="mt-1 text-sm tabular-nums text-zinc-500">
                         {item.telemetryCues.join(' · ')}
                       </p>
                     ) : null}
