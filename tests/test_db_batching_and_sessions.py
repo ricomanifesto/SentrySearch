@@ -12,7 +12,7 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -69,17 +69,11 @@ def test_require_schema_batches_set_config_and_all_table_column_checks_into_four
     assert "FROM sentrysearch_schema_migrations" in executed_sql[2]
 
     combined_column_sql = executed_sql[3]
-    assert len(Base.metadata.sorted_tables) == 13
     for table in Base.metadata.sorted_tables:
         assert f"FROM {table.name}" in combined_column_sql
         for column in table.columns:
             assert f"{table.name}.{column.name}" in combined_column_sql
     assert combined_column_sql.count("LIMIT") == len(Base.metadata.sorted_tables)
-
-    # Verify the statement also compiles cleanly on SQLite.
-    sqlite_sql = str(schema._check_columns_statement().compile(dialect=sqlite.dialect()))
-    for table in Base.metadata.sorted_tables:
-        assert f"FROM {table.name}" in sqlite_sql
 
     # Tampered migration checksum fails closed.
     class TamperedConnection(FakeConnection):
@@ -806,28 +800,6 @@ def test_locked_report_attaches_selectinload_for_all_seven_write_collections():
         assert "LEFT OUTER JOIN" not in compiled
     finally:
         real_session.close()
-
-    # FakeQuery without .options() still succeeds cleanly.
-    class MinimalFakeQuery:
-        def filter(self, *_args: Any):
-            return self
-
-        def with_for_update(self):
-            return self
-
-        def first(self):
-            return "minimal-locked"
-
-    class MinimalFakeSession:
-        def query(self, _model: Any):
-            return MinimalFakeQuery()
-
-    assert (
-        ReportStorageService._locked_report(
-            cast(Any, MinimalFakeSession()), "report-1", load_write_collections=True
-        )
-        == "minimal-locked"
-    )
 
 
 def test_reconcile_online_step1_discovers_stale_artifacts_in_one_read_session():

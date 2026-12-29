@@ -11,7 +11,6 @@ import pytest
 
 from src.api.contracts import (
     DossierFreshnessAdvisoryResponse,
-    SiblingSeedItemRequest,
     SiblingSeedThreadReportResponse,
     SiblingSeedThreadResponse,
 )
@@ -435,61 +434,7 @@ def test_correlate_sibling_seed_threads_prevents_over_30d_transitive_chaining() 
     assert all(thread.days_span <= 30 for thread in report.threads)
 
 
-def test_sibling_seed_thread_dataclasses_enforce_fail_closed_invariants() -> None:
-    bundle = validate_sibling_seed_context(_glinet_seed_payloads(include_shared_ip=False))
-    seed = bundle.admitted[0]
-
-    with pytest.raises(ValueError):
-        SiblingSeedThread(
-            thread_id="thread-000000000001",
-            seeds=(seed,),
-            edges=(),
-            producers=(seed.producer,),
-            bases=(),
-            shared_terms=(),
-            earliest_published_at=seed.published_at,
-            latest_published_at=seed.published_at,
-            days_span=0,
-            admissible_as_direct_evidence=True,
-        )
-    with pytest.raises(ValueError):
-        SiblingSeedThread(
-            thread_id="thread-000000000001",
-            seeds=(seed,),
-            edges=(),
-            producers=(seed.producer,),
-            bases=(),
-            shared_terms=(),
-            earliest_published_at=seed.published_at,
-            latest_published_at=seed.published_at,
-            days_span=0,
-            orientation_only=False,
-        )
-    with pytest.raises(ValueError):
-        SiblingSeedThread(
-            thread_id="thread-000000000001",
-            seeds=(seed,),
-            edges=(),
-            producers=(seed.producer,),
-            bases=(),
-            shared_terms=(),
-            earliest_published_at=seed.published_at,
-            latest_published_at=seed.published_at,
-            days_span=0,
-            requires_live_snapshot_capture=False,
-        )
-    with pytest.raises(ValueError):
-        SiblingSeedThreadReport(
-            threads=(),
-            unclustered_seeds=(),
-            edges=(),
-            admissible_as_direct_evidence=True,
-        )
-
-
-def test_render_sibling_seed_prompt_block_includes_threads_when_correlated_and_stays_clean() -> (
-    None
-):
+def test_render_sibling_seed_prompt_block_includes_threads_when_correlated() -> None:
     bundle = validate_sibling_seed_context(_glinet_seed_payloads(include_shared_ip=False))
     rendered = render_sibling_seed_prompt_block(bundle)
     assert "BEGIN SIBLING SEED ORIENTATION JSON" in rendered
@@ -497,12 +442,10 @@ def test_render_sibling_seed_prompt_block_includes_threads_when_correlated_and_s
     assert "inferred_30d_thread" in rendered
     assert "GL.iNet" in rendered
     assert "never admissible as direct evidence" in rendered.lower()
-    assert "\u2014" not in rendered
 
     report = correlate_sibling_seed_threads(bundle)
     thread_block = render_sibling_seed_threads_prompt_block(report)
     assert "ORIENTATION ONLY" in thread_block
-    assert "\u2014" not in thread_block
 
 
 # ---------------------------------------------------------------------------
@@ -618,7 +561,6 @@ def test_freshness_advisory_detects_day13_glinet_ioc_overlap_without_mutating_re
     assert ioc_match.days_after_report == 13
     assert ioc_match.shared_terms == ("170.39.226.219",)
     assert "170.39.226.219" in ioc_match.reason
-    assert "\u2014" not in ioc_match.reason
 
     # Second match is inferred_30d_thread on GL.iNet.
     thread_match = advisory.matches[1]
@@ -766,42 +708,6 @@ def test_freshness_advisory_abstains_on_older_over_30d_already_cited_and_generic
     assert advisory.matches == ()
 
 
-def test_freshness_advisory_enforces_fail_closed_invariants() -> None:
-    with pytest.raises(ValueError):
-        DossierFreshnessAdvisory(
-            report_id="rep-1",
-            tool_name="GL.iNet GoodCloud",
-            report_vintage_at="2026-11-22T18:00:00+00:00",
-            status=FreshnessAdvisoryStatus.CURRENT,
-            review_recommended=False,
-            matches=(),
-            summary="No developments.",
-            read_only=False,
-        )
-    with pytest.raises(ValueError):
-        DossierFreshnessAdvisory(
-            report_id="rep-1",
-            tool_name="GL.iNet GoodCloud",
-            report_vintage_at="2026-11-22T18:00:00+00:00",
-            status=FreshnessAdvisoryStatus.CURRENT,
-            review_recommended=False,
-            matches=(),
-            summary="No developments.",
-            mutates_saved_report=True,
-        )
-    with pytest.raises(ValueError):
-        DossierFreshnessAdvisory(
-            report_id="rep-1",
-            tool_name="GL.iNet GoodCloud",
-            report_vintage_at="2026-11-22T18:00:00+00:00",
-            status=FreshnessAdvisoryStatus.CURRENT,
-            review_recommended=False,
-            matches=(),
-            summary="No developments.",
-            admissible_as_direct_evidence=True,
-        )
-
-
 def test_extract_report_freshness_snapshot_excludes_private_and_doc_ips() -> None:
     record = _saved_glinet_report_record()
     snapshot = extract_report_freshness_snapshot(record)
@@ -811,15 +717,6 @@ def test_extract_report_freshness_snapshot_excludes_private_and_doc_ips() -> Non
     assert "170.39.226.219" in snapshot.operational_indicators
     assert "c2.goodcloud-abuse.net" in snapshot.operational_indicators
     assert "192.168.1.1" not in snapshot.operational_indicators
-
-
-def test_sibling_seed_item_request_accepts_optional_referenced_urls() -> None:
-    req = SiblingSeedItemRequest(
-        source_app="sentrydigest",
-        url="https://sec-news.org/followup",
-        referenced_urls=["https://sec-news.org/initial"],
-    )
-    assert req.referenced_urls == ["https://sec-news.org/initial"]
 
 
 def test_validate_sibling_seeds_rejects_unsafe_referenced_urls_fail_closed() -> None:

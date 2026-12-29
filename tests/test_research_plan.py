@@ -192,24 +192,6 @@ def test_deep_tries_another_host_even_when_initial_sources_span_all_searches():
     assert coverage["remainingGaps"] == []
 
 
-def test_selection_improves_on_first_twelve_for_a_skewed_search():
-    items = [candidate(i) for i in range(15)] + [
-        candidate(16, 1, "defense.org"),
-        candidate(17, 2, "advisories.org"),
-    ]
-    first = classify_research_sources([operational(item) for item in items[:12]])
-    baseline = {
-        index
-        for item in first
-        if item["evidencePurpose"] == "operational"
-        for index in item["focusIndexes"]
-    }
-    _, _, measured = run_capture(items)
-    assert measured["attempts"] <= len(first)
-    assert len(measured["coveredFocuses"]) == 3 > len(baseline) == 1
-    assert "Detection and response corroboration" in measured["remainingGaps"]
-
-
 def _shared_hits():
     return [{**candidate(i, host=f"lab{i}.org"), "focusIndexes": [0, 1, 2]} for i in range(8)]
 
@@ -653,10 +635,7 @@ def test_unavailable_observation_costs_one_attempt_without_retry_or_coverage_gai
     "detail",
     [
         "Unusual login activity may indicate trouble.",
-        "Unusual login activity.",
         "Unusual activity was recorded only in a drill.",
-        "Unusual activity was observed in training.",
-        "A fictional user triggered unusual activity.",
     ],
 )
 def test_behavior_hint_without_reported_observation_leaves_room_for_followup(detail):

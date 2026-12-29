@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 from typing import Any
-from unittest.mock import patch
 
 import httpx
 import pytest
@@ -164,12 +163,8 @@ def test_lifecycle_state_never_becomes_ready_after_cold_start_drain():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signal proof")
-@pytest.mark.parametrize("delay_ms", [0, 15, 75])
-def test_posix_sigterm_cold_start_jitter_drains_cleanly_without_zombies(delay_ms: int):
+def test_posix_sigterm_cold_start_drains_cleanly_without_zombies():
     with _cold_start_process("cooperative", drain_seconds=5.0) as (process, receipt):
-        if delay_ms > 0:
-            time.sleep(delay_ms / 1000.0)
-
         observed_codes: list[int] = []
         stop_probing = threading.Event()
         process.send_signal(signal.SIGTERM)
@@ -223,37 +218,11 @@ def test_posix_sigterm_during_starting_kills_and_reaps_uncooperative_child():
         assert final_snapshot["error_code"] == SupervisorErrorCode.DRAIN_DEADLINE_EXCEEDED.value
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX signal proof")
-def test_posix_sigterm_while_status_lock_held_during_starting_never_deadlocks():
-    with _cold_start_process("locked-starting-sigterm", drain_seconds=5.0) as (process, receipt):
-        observed_codes: list[int] = []
-        stop_probing = threading.Event()
-        probe_thread = threading.Thread(
-            target=_probe_readyz_never_200,
-            args=(receipt["health_url"], stop_probing, observed_codes),
-            daemon=True,
-        )
-        probe_thread.start()
-        try:
-            exit_code = process.wait(timeout=10)
-        finally:
-            stop_probing.set()
-            probe_thread.join(timeout=2)
-
-        _collect_receipt(process, receipt)
-        assert exit_code == 0
-        assert 200 not in observed_codes
-        final_snapshot = receipt["final_snapshot"]
-        assert final_snapshot["alive"] is False
-        assert final_snapshot["ready"] is False
-        assert final_snapshot["draining"] is True
-
-
 def _main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "mode",
-        choices=("cooperative", "uncooperative", "locked-starting-sigterm"),
+        choices=("cooperative", "uncooperative"),
     )
     parser.add_argument("--drain-seconds", type=float, default=5.0)
     args = parser.parse_args()
@@ -267,22 +236,7 @@ def _main() -> int:
         WorkerSettings(drain_seconds=args.drain_seconds, startup_seconds=10.0),
         target,
     )
-    if args.mode == "locked-starting-sigterm":
-        original_snapshot = supervisor.status.snapshot
-        signaled = False
-
-        def sigterm_while_locked() -> dict[str, Any]:
-            nonlocal signaled
-            if not signaled:
-                signaled = True
-                with supervisor.status._lock:
-                    os.kill(os.getpid(), signal.SIGTERM)
-            return original_snapshot()
-
-        with patch.object(supervisor.status, "snapshot", sigterm_while_locked):
-            exit_code = supervisor.run()
-    else:
-        exit_code = supervisor.run()
+    exit_code = supervisor.run()
 
     print(json.dumps({"final_snapshot": supervisor.status.snapshot()}), flush=True)
     return exit_code

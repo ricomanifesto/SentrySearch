@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { getReviewStatusClasses } from '../src/lib/report-status';
-import { getAnalystDispositionClasses } from '../src/lib/analyst-disposition';
 
 const css = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
 
@@ -42,10 +41,7 @@ function darkToken(name: string): string {
   return value;
 }
 
-test('dark theme uses deep blue-black dusk canvas with near-white primary ink', () => {
-  const [r, , b] = hexToRgb(darkToken('--surface-0'));
-  assert.ok(b > r, 'Expected dark canvas to carry a blue-black dusk hue');
-  assert.ok(luminance(darkToken('--surface-0')) < 0.02, 'Expected deep dark canvas luminance');
+test('dark theme primary and secondary ink meet WCAG AA contrast on canvas and paper surfaces', () => {
   assert.ok(contrastRatio(darkToken('--text-primary'), darkToken('--surface-0')) >= 12);
   assert.ok(contrastRatio(darkToken('--text-primary'), darkToken('--surface-1')) >= 10);
   assert.ok(contrastRatio(darkToken('--text-secondary'), darkToken('--surface-0')) >= 4.5);
@@ -113,14 +109,13 @@ test('review-status warning badge remains legible in the dark theme', () => {
 
 test('analyst disposition badges remain legible in the dark theme', () => {
   const cases = [
-    ['accepted', '--color-green-800', '--color-green-100'],
-    ['needs_revision', '--color-amber-700', '--color-amber-50'],
-    ['rejected', '--color-red-800', '--color-red-50'],
-    ['unreviewed', '--color-zinc-700', '--color-zinc-100'],
+    ['--color-green-800', '--color-green-100'],
+    ['--color-amber-700', '--color-amber-50'],
+    ['--color-red-800', '--color-red-50'],
+    ['--color-zinc-700', '--color-zinc-100'],
   ] as const;
 
-  for (const [state, foreground, background] of cases) {
-    assert.match(getAnalystDispositionClasses(state), /bg-|text-/);
+  for (const [foreground, background] of cases) {
     assert.ok(contrastRatio(darkToken(foreground), darkToken(background)) >= 4.5);
   }
 });

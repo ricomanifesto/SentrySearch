@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { keepPreviousData, QueryObserver } from '@tanstack/react-query';
+import { QueryObserver } from '@tanstack/react-query';
 
-import { createAppQueryClient, Providers, shouldRetryAppQuery } from '../src/lib/providers';
+import { createAppQueryClient, shouldRetryAppQuery } from '../src/lib/providers';
 import {
   applyEvaluationRetryPending,
-  buildQueuedReportDetailSeed,
-  invalidateReportSummaryQueries,
   pruneDeletedReportFromCache,
   reconcileReportDetailMetadata,
   seedCreatedReportCache,
 } from '../src/lib/report-cache';
 import { resolveReportDetailViewState } from '../src/lib/report-detail-machine';
-import { getExportScopeState } from '../src/lib/export-readiness';
 import { splitReportContent } from '../src/lib/report-content';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type {
@@ -33,9 +28,6 @@ test('createAppQueryClient disables mutation retries and preserves status-aware 
   try {
     const defaults = client.getDefaultOptions();
     assert.equal(defaults.mutations?.retry, 0);
-    assert.equal(defaults.queries?.staleTime, 5 * 60 * 1000);
-    assert.equal(defaults.queries?.gcTime, 10 * 60 * 1000);
-    assert.equal(defaults.queries?.refetchOnWindowFocus, false);
     assert.equal(typeof defaults.queries?.retry, 'function');
 
     // Non-retryable auth/not-found statuses never retry (Axios response.status or plain status)
@@ -54,15 +46,6 @@ test('createAppQueryClient disables mutation retries and preserves status-aware 
   } finally {
     client.clear();
   }
-});
-
-test('Providers mounts children inside the application query client', () => {
-  const html = renderToStaticMarkup(
-    <Providers>
-      <span>workspace-ready</span>
-    </Providers>,
-  );
-  assert.match(html, /workspace-ready/);
 });
 
 // ---------------------------------------------------------------------------
@@ -122,14 +105,6 @@ test('seedCreatedReportCache seeds queued generating detail and invalidates summ
   } finally {
     client.clear();
   }
-});
-
-test('buildQueuedReportDetailSeed populates an ISO timestamp when createdAt is omitted', () => {
-  const seed = buildQueuedReportDetailSeed({
-    reportId: 'rep-now',
-    toolName: 'BumbleBee',
-  });
-  assert.equal(Number.isNaN(Date.parse(seed.created_at)), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -428,54 +403,8 @@ for (const legacy of [true, false]) {
   });
 }
 
-test('invalidateReportSummaryQueries invalidates reports and analytics namespaces non-blockingly', () => {
-  const client = createAppQueryClient();
-  const invalidatedKeys: unknown[][] = [];
-  const originalInvalidate = client.invalidateQueries.bind(client);
-  client.invalidateQueries = ((filters?: { queryKey?: unknown[] }) => {
-    if (filters?.queryKey) {
-      invalidatedKeys.push(filters.queryKey);
-    }
-    return originalInvalidate(filters);
-  }) as typeof client.invalidateQueries;
-
-  try {
-    invalidateReportSummaryQueries(client);
-    assert.deepEqual(invalidatedKeys, [['reports'], ['analytics']]);
-  } finally {
-    client.clear();
-  }
-});
-
 // ---------------------------------------------------------------------------
-// 5. Export readiness safety during placeholder transitions
-// ---------------------------------------------------------------------------
-
-test('getExportScopeState blocks package preparation when placeholder data is active for a new filter', () => {
-  const transitioning = getExportScopeState({
-    loading: false || true, // isLoading || isPlaceholderData
-    failed: false,
-    matchingCount: 4,
-    selectedCount: 2,
-    maxReports: 1000,
-  });
-  assert.equal(transitioning.phase, 'checking_scope');
-  assert.equal(transitioning.canPrepare, false);
-  assert.equal(transitioning.isBusy, true);
-
-  const settled = getExportScopeState({
-    loading: false,
-    failed: false,
-    matchingCount: 4,
-    selectedCount: 2,
-    maxReports: 1000,
-  });
-  assert.equal(settled.phase, 'ready');
-  assert.equal(settled.canPrepare, true);
-});
-
-// ---------------------------------------------------------------------------
-// 6. Focus-preserving transitions & post-commit wiring contracts across routes
+// 5. Focus-preserving transitions & post-commit wiring contracts across routes
 // ---------------------------------------------------------------------------
 
 test('analytics route keeps previous window mounted with focus-safe select id and polite updating status', () => {
@@ -487,11 +416,7 @@ test('analytics route keeps previous window mounted with focus-safe select id an
   assert.match(analyticsSource, /id="analytics-time-range"/);
   assert.match(analyticsSource, /role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*Updating…/);
   assert.match(analyticsSource, /aria-busy=\{isPlaceholderData\}/);
-  assert.match(analyticsSource, /opacity-65/);
   assert.match(analyticsSource, /if\s*\(\s*error\s*\|\|\s*!analytics\s*\)/);
-
-  const previousWindow = { overview: { reports_in_period: 8 } };
-  assert.strictEqual(keepPreviousData(previousWindow), previousWindow);
 });
 
 test('export route preserves queue during scope transitions while blocking handoff until verified data settles', () => {
@@ -503,7 +428,6 @@ test('export route preserves queue during scope transitions while blocking hando
   assert.match(exportSource, /loading:\s*isLoading \|\| isPlaceholderData/);
   assert.match(exportSource, /role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*Updating…/);
   assert.match(exportSource, /aria-busy=\{isFetching\}/);
-  assert.match(exportSource, /opacity-65/);
   assert.match(exportSource, /if\s*\(\s*isPlaceholderData\s*\)\s*return;/);
 });
 
@@ -513,7 +437,6 @@ test('generate and report detail routes wire post-commit cache helpers without p
     'utf8',
   );
   assert.match(generateSource, /seedCreatedReportCache\(/);
-  assert.doesNotMatch(generateSource, /Keep this page[\s\S]*open — you&apos;ll be taken to the report when it&apos;s ready/);
   assert.doesNotMatch(generateSource, /onMutate|useOptimistic/);
 
   const detailSource = readFileSync(

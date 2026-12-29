@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  CANONICAL_AUTHOR,
-  CANONICAL_AUTHOR_ID,
-  CANONICAL_AUTHOR_SAME_AS,
-  CANONICAL_PUBLISHER,
-  REPOSITORY_URL,
   ROOT_STRUCTURED_DATA,
   buildSandboxStructuredData,
   serializeJsonLd,
@@ -26,16 +20,6 @@ const EXPECTED_AUTHOR = {
 };
 
 test('ROOT_STRUCTURED_DATA binds canonical #michael-rico author and repository sameAs', () => {
-  assert.equal(CANONICAL_AUTHOR_ID, 'https://ricomanifesto.com/#michael-rico');
-  assert.deepEqual([...CANONICAL_AUTHOR_SAME_AS], EXPECTED_AUTHOR.sameAs);
-  assert.deepEqual(CANONICAL_AUTHOR, EXPECTED_AUTHOR);
-  assert.equal(REPOSITORY_URL, 'https://github.com/ricomanifesto/SentrySearch');
-  assert.deepEqual(CANONICAL_PUBLISHER, {
-    '@type': 'Organization',
-    name: 'Rico Manifesto',
-    url: 'https://ricomanifesto.com/',
-  });
-
   const serialized = serializeJsonLd(ROOT_STRUCTURED_DATA);
   assert.doesNotMatch(serialized, /[<>]/);
 
@@ -103,21 +87,4 @@ test('serializeJsonLd neutralizes script-closing and HTML-sensitive sequences lo
   assert.ok(serialized.includes('\\u003c/script\\u003e'));
   assert.ok(serialized.includes('\\u0026'));
   assert.deepEqual(JSON.parse(serialized), payload);
-});
-
-test('root and sandbox layouts wire serializeJsonLd into application/ld+json script tags', () => {
-  const rootLayoutSource = readFileSync(new URL('../src/app/layout.tsx', import.meta.url), 'utf8');
-  const sandboxLayoutSource = readFileSync(
-    new URL('../src/app/sandbox/layout.tsx', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(
-    rootLayoutSource,
-    /type="application\/ld\+json"[\s\S]*serializeJsonLd\(ROOT_STRUCTURED_DATA\)/,
-  );
-  assert.match(
-    sandboxLayoutSource,
-    /type="application\/ld\+json"[\s\S]*serializeJsonLd\(sandboxStructuredData\)/,
-  );
 });

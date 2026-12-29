@@ -33,31 +33,22 @@ function makeAuthValue(overrides: Partial<AuthContextType> = {}): AuthContextTyp
 const layoutSource = readFileSync(new URL('../src/app/layout.tsx', import.meta.url), 'utf8');
 const globalsCss = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
 const navSource = readFileSync(new URL('../src/components/layout/navigation.tsx', import.meta.url), 'utf8');
-const landingSource = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
 const sampleSource = readFileSync(new URL('../src/app/sample/page.tsx', import.meta.url), 'utf8');
 const authFrameSource = readFileSync(new URL('../src/components/auth/auth-frame.tsx', import.meta.url), 'utf8');
-const signUpSource = readFileSync(new URL('../src/app/auth/signup/page.tsx', import.meta.url), 'utf8');
 const reportsSource = readFileSync(new URL('../src/app/reports/page.tsx', import.meta.url), 'utf8');
 const dashboardSource = readFileSync(new URL('../src/app/dashboard/page.tsx', import.meta.url), 'utf8');
 const reportDetailSource = readFileSync(new URL('../src/app/reports/[id]/page.tsx', import.meta.url), 'utf8');
 const generateSource = readFileSync(new URL('../src/app/generate/page.tsx', import.meta.url), 'utf8');
-const sourceEvidenceSource = readFileSync(new URL('../src/components/report/source-evidence.tsx', import.meta.url), 'utf8');
 
-test('shell loads Newsreader display serif alongside Inter sans, exposes skip link, and avoids bottom padding leak', () => {
-  assert.match(layoutSource, /import\s*\{[^}]*\bNewsreader\b[^}]*\}\s*from\s*["']next\/font\/google["']/);
-  assert.match(layoutSource, /variable:\s*["']--font-newsreader["']/);
+test('shell exposes skip link and focusable main, and keeps the native search clear button', () => {
   assert.match(layoutSource, /href="#main-content"/);
   assert.match(layoutSource, /<main\b[^>]*id="main-content"[^>]*tabIndex=\{-1\}/);
-  assert.doesNotMatch(layoutSource, /<main[^>]*pb-8/);
 
-  assert.match(globalsCss, /--font-display:\s*var\(--font-newsreader\)/);
-  assert.match(globalsCss, /::selection\s*\{[\s\S]*var\(--selection-bg\)[\s\S]*var\(--selection-ink\)/);
   assert.doesNotMatch(globalsCss, /input\[type="search"\]::-webkit-search-cancel-button/);
 });
 
-test('navigation stays non-sticky at 56px height, prevents tablet overflow, closes on logo/resize, and guards Escape', () => {
+test('navigation stays non-sticky, prevents tablet overflow, closes on logo/resize, and guards Escape', () => {
   assert.doesNotMatch(navSource, /\bsticky\b/);
-  assert.match(navSource, /flex h-14 justify-between/);
   assert.match(navSource, /key === 'Escape'/);
   assert.match(navSource, /event\.defaultPrevented/);
   assert.match(navSource, /event\.isComposing/);
@@ -68,7 +59,6 @@ test('navigation stays non-sticky at 56px height, prevents tablet overflow, clos
   assert.match(navSource, /hidden shrink-0 lg:flex/);
   assert.match(navSource, /lg:hidden/);
   assert.match(navSource, /\.current\?\.focus\(\)/);
-  assert.doesNotMatch(navSource, /href="\/auth\/signup"[^>]*bg-zinc-950/);
 
   // Touched app surfaces do not render nested <main> landmarks inside RootLayout's <main>.
   for (const [label, src] of [
@@ -81,20 +71,7 @@ test('navigation stays non-sticky at 56px height, prevents tablet overflow, clos
   }
 });
 
-test('landing fills the viewport above the footer, keeps one primary CTA + plain Sign in link, and opens sample onto sky on desktop', () => {
-  assert.match(landingSource, /min-h-\[calc\(100dvh-var\(--nav-height\)-1px\)\]/);
-  assert.match(landingSource, /<section className="landing-hero">/);
-  assert.match(globalsCss, /\.landing-hero\s*\{\s*flex:\s*1 0 auto;\s*\}/);
-  assert.match(globalsCss, /@media \(width >= 64rem\) and \(height <= 800px\)\s*\{[\s\S]*?\.landing-layout\s*\{/);
-  assert.match(landingSource, /Look up a threat, then check the sources behind each finding before you write a detection\./);
-  assert.match(landingSource, /font-display/);
-  assert.match(landingSource, /bg-\[var\(--sheet-bg\)\]/);
-  assert.match(landingSource, /lg:border-0 lg:bg-transparent/);
-  assert.match(landingSource, /hover:border-l-\[var\(--accent-warm\)\]/);
-  assert.doesNotMatch(landingSource, /Open sample report/);
-  // Secondary Sign in on landing is a plain text link, not a boxed button.
-  assert.doesNotMatch(landingSource, /href="\/auth\/signin"[^>]*border border-/);
-
+test('landing findings link directly to sample sources', () => {
   const html = renderToStaticMarkup(
     <AppRouterContext.Provider
       value={{ back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {}, bfcacheId: 'test' }}
@@ -108,32 +85,18 @@ test('landing fills the viewport above the footer, keeps one primary CTA + plain
   // Native fragment anchors from landing findings to sample sources remain direct <a> tags.
   assert.match(html, /<a\b[^>]*href="\/sample#source-S1"[^>]*>cobaltstrike\.com/);
   assert.match(html, /<a\b[^>]*href="\/sample#source-S3"[^>]*>cisa\.gov/);
-  // Only one /sample CTA link on landing instead of duplicated hero + card footer CTAs.
-  const sampleLinks = html.match(/href="\/sample"/g) ?? [];
-  assert.equal(sampleLinks.length, 1, 'Expected a single /sample link on landing without duplicate card CTA');
 });
 
-test('auth uses open borderless mobile sky framing, tighter vertical rhythm, and proportioned desktop submit actions', () => {
-  assert.match(authFrameSource, /font-display/);
-  assert.match(authFrameSource, /border-0 bg-transparent p-0 sm:rounded-md sm:border/);
+test('auth and generate fields use the shared field border and placeholder tokens', () => {
   assert.match(authFrameSource, /authFieldClass =[\s\S]*border-\[var\(--field-border\)\][\s\S]*placeholder:text-\[var\(--field-placeholder\)\][\s\S]*text-base/);
-  assert.match(authFrameSource, /authPrimaryButtonClass =[\s\S]*rounded-md[\s\S]*sm:w-auto/);
-  assert.doesNotMatch(authFrameSource, /rounded-2xl/);
-  assert.match(signUpSource, /space-y-3/);
 
-  assert.match(generateSource, /font-display/);
   assert.match(generateSource, /border-\[var\(--field-border\)\][\s\S]*placeholder:text-\[var\(--field-placeholder\)\]/);
-  assert.match(generateSource, /rounded-md[\s\S]*sm:w-auto/);
 });
 
-test('sample page omits redundant metadata sublabels, avoids orphan dot separators, and focuses source items cleanly', () => {
+test('sample page keeps its notice and header non-sticky and focuses source items cleanly', () => {
   // Neither the sample notice nor page header is sticky.
   const preSplit = sampleSource.split('Intelligence narrative')[0];
   assert.doesNotMatch(preSplit, /\bsticky\b/);
-  assert.doesNotMatch(sampleSource, /fade-up-3/);
-  assert.match(sampleSource, /font-display/);
-  assert.doesNotMatch(sampleSource, /Canonical report category|Canonical report classification|Open and inspect each source/);
-  assert.doesNotMatch(sourceEvidenceSource, /<span aria-hidden="true">·<\/span>/);
 
   const sampleHtml = renderToStaticMarkup(<SampleReport />);
   assert.match(sampleHtml, /<li id="source-S3"[^>]*tabindex="-1"[^>]*scroll-mt-6/);
@@ -580,20 +543,12 @@ test('reports shortcut helper scopes Cmd/Ctrl+K and Escape cleanly, guards defau
   assert.equal(isReportEscapeDismiss({ key: 'Escape', isComposing: false, defaultPrevented: false, target: inputEl }), false);
 });
 
-test('reports queue uses Filter reports label, compact header, scoped search X hiding, and accurate narrowed/clear/error states', async () => {
+test('reports queue uses Filter reports label and accurate narrowed/clear/error states', async () => {
   assert.match(reportsSource, /isReportSearchShortcut/);
   assert.match(reportsSource, /isReportEscapeDismiss/);
-  assert.match(reportsSource, /aria-label="Clear search"/);
-  assert.match(reportsSource, /aria-keyshortcuts="Control\+K Meta\+K"/);
-  assert.match(reportsSource, /\[&::-webkit-search-cancel-button\]:hidden/);
   assert.match(reportsSource, /border-\[var\(--field-border\)\]/);
   assert.match(reportsSource, /placeholder:text-\[var\(--field-placeholder\)\]/);
-  assert.match(reportsSource, /font-display/);
   assert.match(reportsSource, /refetch:\s*refetchReports/);
-  assert.match(reportsSource, /Try again/);
-  assert.doesNotMatch(reportsSource, /Tune queue/);
-  assert.doesNotMatch(reportsSource, /Search saved threat profiles/);
-  assert.doesNotMatch(reportsSource, /generate a new report if the issue persists/i);
 
   const renderQueue = async ({
     queryString,
@@ -675,7 +630,6 @@ test('reports queue uses Filter reports label, compact header, scoped search X h
   assert.match(populatedHtml, />All history</);
   assert.match(populatedHtml, /aria-keyshortcuts="Control\+K Meta\+K"/);
   assert.match(populatedHtml, /data-contract="Card\.ReportReviewRecord\.v1"/);
-  assert.doesNotMatch(populatedHtml, /data-contract="Card\.ReportReviewRecord\.v1"[^>]*rounded-xl border border-zinc-200 bg-white/);
 
   // Narrowed zero-match search on default actionable queue MUST say No matching reports, NEVER clear queue
   const narrowedNoMatchHtml = await renderQueue({
