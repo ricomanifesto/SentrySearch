@@ -1,4 +1,4 @@
-.PHONY: setup check check-backend check-frontend check-terraform
+.PHONY: setup check check-backend check-frontend check-frontend-tests check-frontend-build check-terraform
 
 setup:
 	uv sync --locked
@@ -16,9 +16,13 @@ check-backend:
 	uv run --locked vulture evals/task_harness.py tests/test_task_evals.py --min-confidence 90
 	uv run --locked bandit -q -ll -r scripts/evaluate_rules.py evals
 
-check-frontend:
+check-frontend: check-frontend-tests check-frontend-build
+
+check-frontend-tests:
 	cd frontend && npm run check:surface-coverage
 	cd frontend && npm test
+
+check-frontend-build:
 	cd frontend && ./node_modules/.bin/eslint .
 	cd frontend && npm run format:check
 	cd frontend && ./node_modules/.bin/tsc --noEmit
