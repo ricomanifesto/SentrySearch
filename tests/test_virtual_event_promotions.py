@@ -111,7 +111,7 @@ def test_synthesis_never_receives_promotion_or_its_untagged_prose(monkeypatch, t
     for source in sources:
         snapshot = source["contentSnapshot"]
         snapshot["sha256"] = sha256(snapshot["text"].encode()).hexdigest()
-    generator._research_evidence = lambda _: SimpleNamespace(
+    cast(Any, generator)._research_evidence = lambda _: SimpleNamespace(
         content=[SimpleNamespace(type="text", text=dossier)], web_search_sources=sources
     )
     captured = []
@@ -139,7 +139,7 @@ def test_synthesis_never_receives_promotion_or_its_untagged_prose(monkeypatch, t
 def test_only_promotions_stop_before_capture_and_synthesis(monkeypatch):
     generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
     generator.enable_metrics = generator.enable_tracing = False
-    generator._research_evidence = lambda _: SimpleNamespace(
+    cast(Any, generator)._research_evidence = lambda _: SimpleNamespace(
         content=[SimpleNamespace(type="text", text="Register for the threat detection briefing")],
         web_search_sources=[{**OPERATIONAL_SOURCE, "title": "[Virtual Event] Threat detection"}],
     )
@@ -156,7 +156,7 @@ def test_only_promotions_stop_before_capture_and_synthesis(monkeypatch):
 def test_duplicate_source_cannot_hide_a_promotion_tag(monkeypatch):
     generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
     generator.enable_metrics = generator.enable_tracing = False
-    generator._research_evidence = lambda _: SimpleNamespace(
+    cast(Any, generator)._research_evidence = lambda _: SimpleNamespace(
         content=[SimpleNamespace(type="text", text="Join the threat detection briefing")],
         web_search_sources=[
             deepcopy(OPERATIONAL_SOURCE),

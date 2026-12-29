@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -59,7 +59,7 @@ class Workspace:
     during_evaluation: Callable[[], None] = lambda: None
 
     @contextmanager
-    def get_session(self) -> Iterator[Session]:
+    def get_session(self) -> Generator[Session, None, None]:
         if not self.database_up:
             raise OperationalError("SELECT 1", {}, Exception("server closed the connection"))
         with ClockSession(self.engine, expire_on_commit=False) as session:

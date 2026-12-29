@@ -103,16 +103,49 @@ def _source_special(_renderer: Any, tokens: Any, index: int, _options: Any, _env
     return escape(token.content, quote=False)
 
 
+def _description(tokens: Any, *, plain: bool) -> str:
+    """Return an image description, with or without the text that Markdown marks up."""
+
+    parts: list[str] = []
+    for token in tokens or []:
+        if token.type == "text" or (
+            not plain and token.type in {"text_special", "code_inline", "html_inline"}
+        ):
+            parts.append(token.content)
+        elif token.type == "image":
+            parts.append(_description(token.children, plain=plain))
+        elif token.type == "softbreak" or (token.type == "hardbreak" and not plain):
+            parts.append("\n")
+    return "".join(parts)
+
+
+def _image(renderer: Any, tokens: Any, index: int, options: Any, env: Any) -> str:
+    """Render an image so a marker is found in its description however it is read.
+
+    Readers see the whole description. Code, escapes, character references, tags and
+    hard line breaks can also split a marker, so it is repeated without them.
+    """
+
+    token = tokens[index]
+    token.attrSet("alt", _description(token.children, plain=False))
+    plain = escape(_description(token.children, plain=True))
+    return f'{renderer.renderToken(tokens, index, options, env)}<img alt="{plain}">'
+
+
 def _thread_parsers() -> tuple[MarkdownIt, MarkdownIt]:
     """Return thread-local MarkdownIt instances so concurrent readers never share mutable parser state."""
 
     parsers: tuple[MarkdownIt, MarkdownIt] | None = getattr(_THREAD_PARSERS, "parsers", None)
     if parsers is None:
-        markdown_parser = _parser()
+        # Joined text no longer tells which part of an image description was escaped.
+        markdown_parser = _parser().disable("text_join")
+        markdown_parser.add_render_rule("text_special", _literal_html)
         markdown_parser.add_render_rule("html_inline", _literal_html)
         markdown_parser.add_render_rule("html_block", _literal_html)
+        markdown_parser.add_render_rule("image", _image)
         authored_parser = _parser().disable("text_join")
         authored_parser.add_render_rule("text_special", _source_special)
+        authored_parser.add_render_rule("image", _image)
         parsers = (markdown_parser, authored_parser)
         _THREAD_PARSERS.parsers = parsers
     return parsers

@@ -4,6 +4,7 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -111,7 +112,7 @@ def test_existing_report_intent_rejects_a_different_run_before_generation(monkey
         yield session
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = SimpleNamespace(get_session=get_session)
+    service.db_manager = cast(Any, SimpleNamespace(get_session=get_session))
     monkeypatch.setattr(service, "_locked_report", lambda *_: SimpleNamespace(status="generating"))
     monkeypatch.setattr(service, "_locked_dispatch", lambda *_: dispatch)
     with pytest.raises(GenerationLeaseLost, match="does not match"):

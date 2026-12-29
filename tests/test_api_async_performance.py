@@ -6,7 +6,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 import threading
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 import uuid
 
@@ -381,8 +381,8 @@ def test_analytics_uses_count_report_windows_on_unpatched_storage_service(monkey
             AssertionError("count_reports must not run when count_report_windows is available")
         ),
     )
-    service.list_analytics_records = lambda **_: []  # type: ignore[method-assign]
-    service.list_reports = lambda **_: []  # type: ignore[method-assign]
+    cast(Any, service).list_analytics_records = lambda **_: []
+    cast(Any, service).list_reports = lambda **_: []
     monkeypatch.setattr(api_main, "report_service", service)
 
     result = asyncio.run(api_main.get_analytics("30d", ANALYST))
@@ -424,13 +424,13 @@ def test_dashboard_uses_count_report_windows_on_unpatched_storage_service(monkey
             AssertionError("count_reports must not run when count_report_windows is available")
         ),
     )
-    service.get_threat_type_stats = lambda **_: {}  # type: ignore[method-assign]
-    service.get_quality_score_distribution = lambda **_: {  # type: ignore[method-assign]
+    cast(Any, service).get_threat_type_stats = lambda **_: {}
+    cast(Any, service).get_quality_score_distribution = lambda **_: {
         "average": None,
         "distribution": [],
     }
-    service.list_analytics_records = lambda **_: []  # type: ignore[method-assign]
-    service.list_reports = lambda **_: []  # type: ignore[method-assign]
+    cast(Any, service).list_analytics_records = lambda **_: []
+    cast(Any, service).list_reports = lambda **_: []
     monkeypatch.setattr(api_main, "report_service", service)
 
     result = asyncio.run(api_main.get_dashboard_analytics(ANALYST))

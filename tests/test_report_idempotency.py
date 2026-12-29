@@ -485,9 +485,9 @@ def test_disposition_idempotency_key_replays_identical_payload_and_rejects_misma
         yield _FakeSession()
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = type("DB", (), {"get_session": staticmethod(fake_session)})()
-    service._quality_assessment = lambda _r: None
-    service._refresh_review_status = lambda _r, **_kw: None
+    service.db_manager = cast(Any, type("DB", (), {"get_session": staticmethod(fake_session)})())
+    cast(Any, service)._quality_assessment = lambda _r: None
+    cast(Any, service)._refresh_review_status = lambda _r, **_kw: None
 
     first_event, replayed_1 = service.append_report_disposition(
         rid,

@@ -372,6 +372,13 @@ def test_ordinary_words_do_not_render_markdown(monkeypatch, prose):
         pytest.param("![[v\u0131r`hidden`tual event]](https://a.test)", id="image-dotless-i"),
         pytest.param("![[vir[tual](https://b.test) event]](https://a.test)", id="image-link"),
         pytest.param("![[vir<b>tual</b> event]](https://a.test)", id="image-tag"),
+        pytest.param("![[vir  \ntual event]](https://a.test)", id="image-hard-break"),
+        # The same description also shows a marker written with those constructs.
+        pytest.param("![[virtual  \nevent]](https://a.test)", id="image-break-between-words"),
+        pytest.param("![\\[virtual event\\]](https://a.test)", id="image-escaped-brackets"),
+        pytest.param("![&#91;virtual event&#93;](https://a.test)", id="image-entity-brackets"),
+        pytest.param("![`[virtual event]`](https://a.test)", id="image-code-marker"),
+        pytest.param("![x ![\\[virtual event\\]](/a)](/b)", id="nested-image-brackets"),
         # Metadata and mixed inline markup.
         pytest.param("[x](https://a.test '[virtual event]')", id="link-title"),
         pytest.param("[~~vir~~*tu*__al__ `ev`ent]", id="inline-delimiters"),

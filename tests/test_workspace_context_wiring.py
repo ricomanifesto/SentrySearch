@@ -7,6 +7,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import httpx
@@ -178,9 +179,12 @@ def _make_generator_with_capture(monkeypatch, threat_profile_data: dict):
         bind_call_log=lambda _calls: None,
         close=lambda: None,
     )
-    generator.validator = SimpleNamespace(
-        _extract_web_search_sources_from_response=lambda *_args, **_kwargs: [],
-        web_search_sources=[],
+    generator.validator = cast(
+        Any,
+        SimpleNamespace(
+            _extract_web_search_sources_from_response=lambda *_args, **_kwargs: [],
+            web_search_sources=[],
+        ),
     )
     generator.enable_quality_control = False
     generator.enable_metrics = False

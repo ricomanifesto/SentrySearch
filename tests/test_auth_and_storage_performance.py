@@ -834,7 +834,7 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
         "count_report_windows",
         lambda self, **_: (_ for _ in ()).throw(AssertionError("should use dashboard aggregates")),
     )
-    api_service.list_reports = lambda **_: []  # type: ignore[method-assign]
+    cast(Any, api_service).list_reports = lambda **_: []
     monkeypatch.setattr(api_main, "report_service", api_service)
 
     dashboard = asyncio.run(api_main.get_dashboard_analytics(ANALYST))
