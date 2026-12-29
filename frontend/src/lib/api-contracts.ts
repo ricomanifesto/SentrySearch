@@ -556,5 +556,5 @@ export interface ActivityEvent {
   description: string;
   metadata: Record<string, unknown>;
   created_at: string;
-  severity: 'success' | 'warning' | 'info';
+  review_status: ReviewStatus;
 }

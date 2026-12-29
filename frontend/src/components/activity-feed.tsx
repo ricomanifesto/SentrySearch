@@ -20,6 +20,7 @@ import {
   type EvaluationVerdict,
 } from '@/lib/api';
 import { getEvaluationGatePresentation } from '@/lib/report-query';
+import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { formatRelativeTime } from '@/lib/utils';
 import { RecentActivityNotice } from '@/components/recent-activity-notice';
 
@@ -28,7 +29,7 @@ type ActivityTrailRow = {
   label: string;
   detail: string;
   timestamp: string;
-  severity: ActivityEvent['severity'];
+  reviewStatus: ActivityEvent['review_status'];
   Icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
   metadataSummary?: string;
 };
@@ -42,16 +43,6 @@ const getActivityIcon = (type: string) => {
     case 'user_login': return UserIcon;
     case 'system_error': return ExclamationTriangleIcon;
     default: return DocumentTextIcon;
-  }
-};
-
-const severityDotClass = (severity: string) => {
-  switch (severity) {
-    case 'success': return 'bg-green-500';
-    case 'warning': return 'bg-amber-500';
-    case 'error': return 'bg-red-500';
-    case 'info':
-    default: return 'bg-blue-500';
   }
 };
 
@@ -87,7 +78,7 @@ function buildActivityTrailRows(activities: ActivityEvent[]): ActivityTrailRow[]
     label: activity.description,
     detail: 'Workspace event',
     timestamp: formatRelativeTime(activity.created_at),
-    severity: activity.severity,
+    reviewStatus: activity.review_status,
     Icon: getActivityIcon(activity.type),
     metadataSummary: summarizeActivityMetadata(activity.metadata),
   }));
@@ -172,6 +163,9 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
                   <div className="min-w-0 flex-1">
                     <p className={`text-sm font-medium text-zinc-950 ${compact ? 'truncate' : ''}`}>{activity.label}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-zinc-500">
+                      <span className={`rounded-sm px-2 py-0.5 font-medium ${getReviewStatusClasses(activity.reviewStatus)}`}>
+                        {getReviewStatusLabel(activity.reviewStatus)}
+                      </span>
                       <span>{activity.detail}</span>
                       <span aria-hidden="true">&middot;</span>
                       <span>{activity.timestamp}</span>
@@ -183,10 +177,6 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
                       ) : null}
                     </div>
                   </div>
-                  <span
-                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${severityDotClass(activity.severity)}`}
-                    aria-label={activity.severity}
-                  />
                 </div>
               );
             })}

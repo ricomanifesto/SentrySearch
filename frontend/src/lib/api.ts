@@ -96,14 +96,9 @@ export function mapDashboardAnalyticsToActivities(
       checks_total: report.checks_total,
       blocking_failures: report.blocking_failures,
       quality_score: report.quality_score,
-      review_status: report.review_status,
     },
     created_at: report.created_at,
-    severity: report.review_status === 'reviewable'
-      ? 'success'
-      : report.review_status === 'generating' || report.review_status === 'evaluation_pending'
-        ? 'info'
-        : 'warning',
+    review_status: report.review_status,
   }));
   return { events, scanLimited: analytics.recent_activity_scan_limited === true };
 }
