@@ -619,7 +619,7 @@ def test_render_sibling_seed_prompt_block_emits_hunting_focus_for_high_priority_
     assert "CISA KEV" in rendered
     assert "ENISA EUVD exploited" in rendered
     assert "pre-auth network" in rendered
-    assert "EPSS 95.5%" in rendered
+    assert "EPSS percentile 95.5" in rendered
     assert "3 frontline MDR reports" in rendered
     assert "1 frontline MDR report" in rendered
     assert "weaponization_watch" in rendered

@@ -326,7 +326,7 @@ test('controller prioritizes going_wild + confirmed_exploited, enriches SentryIn
     'CISA KEV',
     'ENISA EUVD',
     'Pre-auth network',
-    'EPSS 76.9%',
+    'EPSS percentile 76.9',
     '3 publishers (7d)',
     'Emergency mitigation cue',
   ]);
@@ -379,7 +379,7 @@ test('controller prioritizes going_wild + confirmed_exploited, enriches SentryIn
   assert.match(generateHandoffHtml, /Going wild/);
   assert.match(generateHandoffHtml, /CISA KEV/);
   assert.match(generateHandoffHtml, /ENISA EUVD exploited/);
-  assert.match(generateHandoffHtml, /EPSS 76\.9%/);
+  assert.match(generateHandoffHtml, /EPSS percentile 76\.9/);
   assert.match(generateHandoffHtml, /2 MDR reports/);
   assert.match(
     generateHandoffHtml,

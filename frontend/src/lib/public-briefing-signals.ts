@@ -618,7 +618,7 @@ function buildTelemetryCues(signal: ParsedDigestSignal): string[] {
     cues.push('Pre-auth network');
   }
   if (signal.epssPercentile !== null) {
-    cues.push(`EPSS ${(signal.epssPercentile * 100).toFixed(1)}%`);
+    cues.push(`EPSS percentile ${(signal.epssPercentile * 100).toFixed(1)}`);
   }
   if (signal.distinctPublishers7d !== null && signal.distinctPublishers7d > 0) {
     const unit = signal.distinctPublishers7d === 1 ? 'publisher' : 'publishers';

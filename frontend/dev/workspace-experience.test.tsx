@@ -1432,7 +1432,7 @@ test('/generate renders active-exploitation orientation pills and non-evidential
   assert.match(html, /Going wild/);
   assert.match(html, /CISA KEV/);
   assert.match(html, /Pre-auth network/);
-  assert.match(html, /EPSS 95\.5%/);
+  assert.match(html, /EPSS percentile 95\.5/);
   assert.match(html, /3 MDR reports/);
   assert.match(html, /WAF \/ emergency mitigation cue/);
   assert.match(html, /Orientation signal only: claims still require captured operational sources\./);
