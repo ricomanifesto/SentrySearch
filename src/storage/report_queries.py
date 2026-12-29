@@ -2,7 +2,7 @@
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
@@ -19,13 +19,13 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
-    not_,
     null,
     or_,
     select,
     true,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
 from src.core.report_content_policy import (
@@ -272,53 +272,45 @@ class ReportQueries:
         return projected
 
     @staticmethod
-    def _evaluation_verdict_sql_parts():
-        """Build NULL-safe SQLAlchemy predicates partitioning reports by evaluation verdict."""
+    def _from_evaluation(read: Callable[[Any], Any]) -> Any:
+        """Build one value from several fields of the evaluation while decoding it once.
 
-        eval_effective = or_(
+        PostgreSQL decompresses a stored evaluation again for each ``->`` or ``->>``. Here
+        they read a decoded copy, and the OFFSET stops the planner from inlining it.
+        """
+
+        copy = func.jsonb_path_query_first(
+            Report.quality_assessment, literal_column("'$'"), type_=JSONB
+        )
+        decoded = select(copy.label("evaluation")).correlate(Report).offset(0).subquery()
+        return select(read(decoded.c.evaluation)).scalar_subquery()
+
+    @classmethod
+    def _evaluation_verdict_sql(cls) -> Any:
+        """Name each report's verdict. Use it once per row: each use decodes the evaluation."""
+
+        def recorded(evaluation: Any) -> Any:
+            verdict = evaluation["verdict"].astext
+            gate_verdicts = [
+                EvaluationVerdict.PASS.value,
+                EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+                EvaluationVerdict.FAIL.value,
+            ]
+            is_v2 = evaluation["evaluation_schema_version"].astext == "2"
+            return case((and_(is_v2, verdict.in_(gate_verdicts)), verdict))
+
+        without_gate_verdict = case(
+            (Report.quality_score.is_not(None), EvaluationVerdict.LEGACY_LIKERT.value),
+            else_=EvaluationVerdict.UNRECORDED.value,
+        )
+        finished = or_(
             Report.evaluation_status.is_(None),
             Report.evaluation_status == EvaluationStatus.COMPLETED.value,
         )
-        schema_version_text = func.coalesce(
-            Report.quality_assessment["evaluation_schema_version"].astext,
-            "",
+        return case(
+            (finished, func.coalesce(cls._from_evaluation(recorded), without_gate_verdict)),
+            else_=EvaluationVerdict.UNRECORDED.value,
         )
-        verdict_text = func.coalesce(
-            Report.quality_assessment["verdict"].astext,
-            "",
-        )
-        is_v2_pass = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.PASS.value,
-        )
-        is_v2_enhance = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.NEEDS_ENHANCEMENT.value,
-        )
-        is_v2_fail = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.FAIL.value,
-        )
-        is_v2_any = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text.in_(
-                [
-                    EvaluationVerdict.PASS.value,
-                    EvaluationVerdict.NEEDS_ENHANCEMENT.value,
-                    EvaluationVerdict.FAIL.value,
-                ]
-            ),
-        )
-        is_legacy_likert = and_(
-            eval_effective,
-            not_(is_v2_any),
-            Report.quality_score.isnot(None),
-        )
-        return is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert
 
     @classmethod
     def _report_sort_key(cls, sort_by: str) -> Any:
@@ -328,14 +320,14 @@ class ReportQueries:
             sort_field = ReportSortField.CREATED_AT
 
         if sort_field is ReportSortField.EVALUATION_VERDICT:
-            is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
-                cls._evaluation_verdict_sql_parts()
-            )
             return case(
-                (is_v2_pass, 4),
-                (is_v2_enhance, 3),
-                (is_v2_fail, 2),
-                (is_legacy_likert, 1),
+                {
+                    EvaluationVerdict.PASS.value: 4,
+                    EvaluationVerdict.NEEDS_ENHANCEMENT.value: 3,
+                    EvaluationVerdict.FAIL.value: 2,
+                    EvaluationVerdict.LEGACY_LIKERT.value: 1,
+                },
+                value=cls._evaluation_verdict_sql(),
                 else_=None,
             )
         return getattr(Report, sort_field.value)
@@ -412,20 +404,12 @@ class ReportQueries:
                 Report.review_status.in_([status.value for status in filters.review_statuses])
             )
         if filters.evaluation_verdicts:
-            is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert = (
-                cls._evaluation_verdict_sql_parts()
-            )
-            predicate_by_verdict = {
-                EvaluationVerdict.PASS: is_v2_pass,
-                EvaluationVerdict.NEEDS_ENHANCEMENT: is_v2_enhance,
-                EvaluationVerdict.FAIL: is_v2_fail,
-                EvaluationVerdict.LEGACY_LIKERT: is_legacy_likert,
-                EvaluationVerdict.UNRECORDED: and_(not_(is_v2_any), not_(is_legacy_likert)),
-            }
             requested_verdicts = dict.fromkeys(filters.evaluation_verdicts)
-            verdict_clauses = [predicate_by_verdict[verdict] for verdict in requested_verdicts]
+            if set(requested_verdicts) == {EvaluationVerdict.LEGACY_LIKERT}:
+                # Only scored reports qualify, so skip the others without decoding them.
+                expressions.append(Report.quality_score.is_not(None))
             expressions.append(
-                or_(*verdict_clauses) if len(verdict_clauses) > 1 else verdict_clauses[0]
+                cls._evaluation_verdict_sql().in_([verdict.value for verdict in requested_verdicts])
             )
         latest_disposition = cls._latest_disposition_expression()
         if filters.analyst_dispositions:
@@ -1130,13 +1114,11 @@ class ReportQueries:
 
     def _review_count_columns(
         self,
+        verdict: Any,
         *,
         label_prefix: str = "",
         extra_filter: Any = None,
     ) -> tuple[list[Any], Any]:
-        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
-            self._evaluation_verdict_sql_parts()
-        )
         unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
 
         def _filtered(predicate: Any) -> Any:
@@ -1167,16 +1149,16 @@ class ReportQueries:
             .filter(_filtered(unreconciled_predicate))
             .label(f"{label_prefix}unreconciled_count"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_pass))
+            .filter(_filtered(verdict == EvaluationVerdict.PASS.value))
             .label(f"{label_prefix}gate_passed_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_enhance))
+            .filter(_filtered(verdict == EvaluationVerdict.NEEDS_ENHANCEMENT.value))
             .label(f"{label_prefix}gate_needs_enhancement_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_fail))
+            .filter(_filtered(verdict == EvaluationVerdict.FAIL.value))
             .label(f"{label_prefix}gate_failed_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_legacy_likert))
+            .filter(_filtered(verdict == EvaluationVerdict.LEGACY_LIKERT.value))
             .label(f"{label_prefix}legacy_likert_reports"),
         ]
         return columns, unreconciled_predicate
@@ -1262,16 +1244,20 @@ class ReportQueries:
 
     @classmethod
     def _analytics_columns(cls) -> tuple[Any, ...]:
-        evaluation = Report.quality_assessment
-        verdict_fields = func.jsonb_build_object(
-            "evaluation_schema_version",
-            evaluation["evaluation_schema_version"],
-            "verdict",
-            evaluation["verdict"],
+        verdict_fields = cls._from_evaluation(
+            lambda evaluation: func.jsonb_build_object(
+                "evaluation_schema_version",
+                evaluation["evaluation_schema_version"],
+                "verdict",
+                evaluation["verdict"],
+                type_=JSONB,
+            )
         )
         # An evaluation is large, and a stored review status leaves only these two fields to read.
         # A missing or empty one is derived from the whole evaluation.
-        needed_evaluation = case((Report.review_status != "", verdict_fields), else_=evaluation)
+        needed_evaluation = case(
+            (Report.review_status != "", verdict_fields), else_=Report.quality_assessment
+        )
         return (
             Report.created_at,
             Report.quality_score,
@@ -1335,6 +1321,17 @@ class ReportQueries:
             ),
         )
 
+    @classmethod
+    def _verdicts(cls, where_clauses: Sequence[Any]) -> Any:
+        """List the matching reports' IDs and verdicts, so several counts share one read."""
+
+        return (
+            select(Report.id, cls._evaluation_verdict_sql().label("verdict"))
+            .where(*where_clauses)
+            .offset(0)
+            .subquery("verdicts")
+        )
+
     def get_dashboard_review_counts(self, *, user_id: str | None = None) -> dict[str, Any]:
         """Compute dashboard scored, attention, and v2 verdict totals via SQL aggregation."""
 
@@ -1342,8 +1339,9 @@ class ReportQueries:
         if user_id:
             where_clauses.append(Report.user_id == user_id)
 
-        review_columns, unreconciled_predicate = self._review_count_columns()
-        statement = select(*review_columns).select_from(Report).where(*where_clauses)
+        verdicts = self._verdicts(where_clauses)
+        review_columns, unreconciled_predicate = self._review_count_columns(verdicts.c.verdict)
+        statement = select(*review_columns).join_from(Report, verdicts, verdicts.c.id == Report.id)
         try:
             with self._read_session() as session:
                 counts = session.execute(statement).mappings().one()
@@ -1382,7 +1380,10 @@ class ReportQueries:
         review_extra_filter = (
             Report.user_id == user_id if (user_id is not None and not hoist_user) else None
         )
+        # The verdicts list only the allowed reports, and the join by ID keeps to those.
+        verdicts = self._verdicts(where_clauses)
         review_columns, unreconciled_predicate = self._review_count_columns(
+            verdicts.c.verdict,
             label_prefix="rev_",
             extra_filter=review_extra_filter,
         )
@@ -1391,8 +1392,7 @@ class ReportQueries:
         quality_columns = self._quality_score_columns(label_prefix="qual_") if share_quality else []
         totals = (
             select(*window_columns, *review_columns, *quality_columns)
-            .select_from(Report)
-            .where(*where_clauses)
+            .join_from(Report, verdicts, verdicts.c.id == Report.id)
             .subquery("totals")
         )
         # The totals are one row, repeated for each threat type and kept when there is none.

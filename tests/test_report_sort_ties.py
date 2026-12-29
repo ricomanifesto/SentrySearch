@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from src.domain.reports import ReportSortField, SortOrder
 from src.storage.models import Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
+from tests.test_analytics_assessment_fields import add_jsonb_functions
 
 PAGE_SIZE = 7
 OLDEST = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -85,6 +86,7 @@ def paged_ids(
 @pytest.fixture
 def engine() -> Iterator[Engine]:
     engine = create_engine("sqlite://")
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for model in (Report, ReportArtifact, ReportDispositionEvent):
             table = model.__table__
@@ -120,7 +122,7 @@ def test_paging_shows_each_tied_report_once(
     assert ids == expected_order(reports, field, direction)
     # SQLite happens to keep tied rows in insertion order. PostgreSQL does not, so check
     # that the query itself ends with a unique key.
-    ordering = executed[0].rpartition("ORDER BY")[2].partition("LIMIT")[0]
+    ordering = executed[0].rpartition("ORDER BY")[2].rpartition("LIMIT")[0]
     assert ordering.rstrip().endswith("reports.created_at DESC NULLS LAST, reports.id")
 
 

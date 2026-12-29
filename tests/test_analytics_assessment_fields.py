@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from src.api.analytics import ReportAnalytics, analytics_review_status
 from src.core.report_content_policy import ARTIFACT_POLICY_VERSION
-from src.domain.reports import ReportAnalyticsRecord
+from src.domain.reports import EvaluationVerdict, ReportAnalyticsRecord
 from src.storage.models import Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
 
@@ -211,20 +211,80 @@ def assert_analytics_answer(service: ReportStorageService) -> None:
     assert dashboard["needs_attention_reports"] == OVERVIEW["needs_attention_reports"]
 
 
-def add_jsonb_build_object(connection: Any, _record: Any) -> None:
-    """Give SQLite PostgreSQL's jsonb_build_object. JSON values arrive as text."""
+# PostgreSQL compares both fields as text and trusts only a finished evaluation, so its answer
+# differs from the one worked out in Python for a few malformed records. Every case not named
+# here is unrecorded.
+STORED_VERDICTS = {
+    "pass": "pass",
+    "enhance": "needs_enhancement",
+    "status-from-verdict": "fail",
+    "scored-before-verdicts": "legacy_likert",
+    "version-text": "pass",
+    "list": "legacy_likert",
+    "no-review-status": "pass",
+    "empty-review-status": "fail",
+}
+SORT_ORDER = ("pass", "needs_enhancement", "fail", "legacy_likert", "unrecorded")
+
+
+def _cases(verdict: str) -> set[str]:
+    return {case for case in CASES if STORED_VERDICTS.get(case, "unrecorded") == verdict}
+
+
+def assert_stored_verdicts(service: ReportStorageService) -> None:
+    """Check the counts, every filter and both sort directions against ``STORED_VERDICTS``."""
+
+    expected = {
+        "gate_passed_reports": len(_cases("pass")),
+        "gate_needs_enhancement_reports": len(_cases("needs_enhancement")),
+        "gate_failed_reports": len(_cases("fail")),
+        "legacy_likert_reports": len(_cases("legacy_likert")),
+    }
+    for counts in (
+        service.get_dashboard_review_counts(user_id="owner"),
+        service.get_dashboard_aggregates(user_id="owner", windows={"all": {}})["review_counts"],
+        service.get_dashboard_aggregates(
+            user_id="owner", windows={"all": {}, "other": {"user_id": "other"}}
+        )["review_counts"],
+        service.get_dashboard_aggregates(user_id=None, windows={"all": {}})["review_counts"],
+    ):
+        assert {name: counts[name] for name in expected} == expected
+
+    def listed(**search: Any) -> list[str]:
+        rows = service.list_reports(limit=100, user_id="owner", **search)
+        return [str(row["tool_name"]) for row in rows]
+
+    for verdict in EvaluationVerdict:
+        assert set(listed(evaluation_verdicts=[verdict])) == _cases(verdict.value)
+        assert service.count_reports(user_id="owner", evaluation_verdicts=[verdict]) == len(
+            _cases(verdict.value)
+        )
+    either = [EvaluationVerdict.FAIL, EvaluationVerdict.UNRECORDED]
+    assert set(listed(evaluation_verdicts=either)) == _cases("fail") | _cases("unrecorded")
+
+    for direction, ranks in (("desc", SORT_ORDER), ("asc", (*SORT_ORDER[3::-1], "unrecorded"))):
+        rows = listed(sort_by="evaluation_verdict", sort_order=direction)
+        shown = [STORED_VERDICTS.get(case, "unrecorded") for case in rows]
+        assert len(shown) == len(CASES)
+        assert shown == sorted(shown, key=ranks.index)
+
+
+def add_jsonb_functions(connection: Any, _record: Any) -> None:
+    """Give SQLite the PostgreSQL functions analytics uses. JSON values arrive as text."""
 
     def build(*parts: Any) -> str:
         pairs = zip(parts[::2], parts[1::2], strict=True)
         return json.dumps({key: json.loads(value or "null") for key, value in pairs})
 
     connection.create_function("jsonb_build_object", -1, build)
+    # The path is always "$", the value itself.
+    connection.create_function("jsonb_path_query_first", 2, lambda value, _path: value)
 
 
 @pytest.fixture
 def service() -> Iterator[ReportStorageService]:
     engine: Engine = create_engine("sqlite://", poolclass=StaticPool)
-    event.listen(engine, "connect", add_jsonb_build_object)
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for model in (Report, ReportArtifact, ReportDispositionEvent):
             table = model.__table__
@@ -248,6 +308,27 @@ def test_analytics_answer_covers_current_old_malformed_and_unscored_reports(
     service: ReportStorageService,
 ) -> None:
     assert_analytics_answer(service)
+
+
+def test_counts_filters_and_sorting_agree_on_every_stored_verdict(
+    service: ReportStorageService,
+) -> None:
+    def with_text_values(value: str | None, _path: str) -> str | None:
+        """PostgreSQL's ->> reads 2 as text, but SQLite's reads it as a number."""
+
+        evaluation = json.loads(value or "null")
+        if not isinstance(evaluation, dict):
+            return value
+        texts = {k: v if isinstance(v, str) else json.dumps(v) for k, v in evaluation.items()}
+        return json.dumps(texts)
+
+    with service.db_manager.get_read_session() as session:
+        connection = session.connection().connection
+        connection.create_function("jsonb_path_query_first", 2, with_text_values)
+        # The dashboard statement also asks for score buckets, which this test does not check.
+        connection.create_function("width_bucket", 4, lambda *_: 0)
+
+    assert_stored_verdicts(service)
 
 
 def test_unexpected_review_status_still_fails_the_read(service: ReportStorageService) -> None:

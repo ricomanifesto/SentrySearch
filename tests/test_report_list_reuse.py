@@ -28,6 +28,7 @@ from src.storage.checked_reports import CheckedReports, ReportVersion
 from src.storage.models import Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
 from tests.conftest import build_threat_profile_data
+from tests.test_analytics_assessment_fields import add_jsonb_functions
 
 ANALYST = AuthenticatedUser(user_id="analyst", email="analyst@example.com", metadata={})
 OTHER = AuthenticatedUser(user_id="other", email="other@example.com", metadata={})
@@ -181,6 +182,7 @@ def engine() -> Iterator[Engine]:
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for model in (Report, ReportArtifact, ReportDispositionEvent):
             table = model.__table__

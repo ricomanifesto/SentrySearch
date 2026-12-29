@@ -27,7 +27,7 @@ from src.storage import schema
 from src.storage.database import DatabaseManager
 from src.storage.models import Base, Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
-from tests.test_analytics_assessment_fields import add_jsonb_build_object
+from tests.test_analytics_assessment_fields import add_jsonb_functions
 
 ANALYST = AuthenticatedUser(
     user_id="analyst-batch",
@@ -287,7 +287,7 @@ def sqlite_manager():
             lambda value, low, high, count: int((value - low) / (high - low) * count) + 1,
         )
 
-    event.listen(engine, "connect", add_jsonb_build_object)
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for table in Base.metadata.sorted_tables:
             columns = ", ".join(f'"{column.name}"' for column in table.columns)
