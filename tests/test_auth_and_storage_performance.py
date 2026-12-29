@@ -816,26 +816,30 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
         def execute(self, statement: Any):
             compiled = str(statement.compile(dialect=postgresql.dialect()))
             executed_sql.append(compiled)
-            if "width_bucket(" in compiled:
-                return SimpleNamespace(one_or_none=lambda: (4.2, 0, 0, 1, 2, 5, 8))
-            return SimpleNamespace(
-                mappings=lambda: SimpleNamespace(
-                    one=lambda: {
-                        "win_total_reports": 12,
-                        "win_runs_this_week": 5,
-                        "win_completed_reports_this_week": 4,
-                        "win_failed_reports_this_week": 1,
-                        "win_unresolved_reports": 3,
-                        "rev_scored_reports": 8,
-                        "rev_reconciled_attention": 2,
-                        "rev_unreconciled_count": 0,
-                        "rev_gate_passed_reports": 4,
-                        "rev_gate_needs_enhancement_reports": 1,
-                        "rev_gate_failed_reports": 1,
-                        "rev_legacy_likert_reports": 6,
-                    }
-                )
-            )
+            row = {
+                "win_total_reports": 12,
+                "win_runs_this_week": 5,
+                "win_completed_reports_this_week": 4,
+                "win_failed_reports_this_week": 1,
+                "win_unresolved_reports": 3,
+                "rev_scored_reports": 8,
+                "rev_reconciled_attention": 2,
+                "rev_unreconciled_count": 0,
+                "rev_gate_passed_reports": 4,
+                "rev_gate_needs_enhancement_reports": 1,
+                "rev_gate_failed_reports": 1,
+                "rev_legacy_likert_reports": 6,
+                "qual_average": 4.2,
+                "qual_b0": 0,
+                "qual_b1": 0,
+                "qual_b2": 1,
+                "qual_b3": 2,
+                "qual_b4": 5,
+                "qual_total": 8,
+            }
+            # The row holds exactly the columns the statement selects.
+            assert [column.name for column in statement.selected_columns] == list(row)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
 
         def query(self, *columns: Any):
             return FakeQuery(columns)
@@ -868,12 +872,12 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     )
 
     assert sessions == 1
-    # Statement 1 is the single merged window + review count query; statement 2 is quality buckets.
-    assert len(executed_sql) == 2
+    # One merged query returns the window counts, review counts, and quality buckets.
+    assert len(executed_sql) == 1
     assert "FILTER (WHERE" in executed_sql[0]
     assert "reports.reader_state_version IS DISTINCT FROM" in executed_sql[0]
     assert "reports.quality_assessment ->>" in executed_sql[0]
-    assert "width_bucket(" in executed_sql[1]
+    assert "width_bucket(" in executed_sql[0]
 
     assert aggregates["window_counts"] == {
         "total_reports": 12,
@@ -893,8 +897,17 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
         "rubric_pass_rate": pytest.approx(4 / 6),
     }
     assert aggregates["threat_type_stats"] == {"remote_access_trojan": 5, "malware": 3}
-    assert aggregates["quality_score_distribution"]["average"] == 4.2
-    assert aggregates["quality_score_distribution"]["total_scored"] == 8
+    assert aggregates["quality_score_distribution"] == {
+        "average": 4.2,
+        "distribution": {
+            "0.0-1.0": 0,
+            "1.0-2.0": 0,
+            "2.0-3.0": 1,
+            "3.0-4.0": 2,
+            "4.0-5.0": 5,
+        },
+        "total_scored": 8,
+    }
 
     # API route uses get_dashboard_aggregates on unpatched ReportStorageService.
     api_service = ReportStorageService.__new__(ReportStorageService)

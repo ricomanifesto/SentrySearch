@@ -425,9 +425,8 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
 
         def execute(self, statement: Any):
             compiled = str(statement.compile(dialect=postgresql.dialect()))
-            if "width_bucket(" in compiled:
-                return SimpleNamespace(one_or_none=lambda: (4.5, 0, 0, 0, 0, 1, 1))
             if "win_total_reports" in compiled:
+                assert "width_bucket(" in compiled
                 return SimpleNamespace(
                     mappings=lambda: SimpleNamespace(
                         one=lambda: {
@@ -443,6 +442,13 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                             "rev_gate_needs_enhancement_reports": 0,
                             "rev_gate_failed_reports": 0,
                             "rev_legacy_likert_reports": 1,
+                            "qual_average": 4.5,
+                            "qual_b0": 0,
+                            "qual_b1": 0,
+                            "qual_b2": 0,
+                            "qual_b3": 0,
+                            "qual_b4": 1,
+                            "qual_total": 1,
                         }
                     )
                 )

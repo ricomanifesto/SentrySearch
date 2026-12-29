@@ -497,6 +497,31 @@ def test_collections_filter_policy_in_sql_and_never_read_artifacts(database):
     artifact_reads.assert_not_called()
 
 
+def test_dashboard_quality_scores_match_the_standalone_query(database):
+    from tests.test_dashboard_quality_aggregate import (
+        EVERYONE_QUALITY,
+        NO_QUALITY,
+        OWNER_QUALITY,
+        insert_scored_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_scored_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    for user_id, windows, expected in (
+        ("owner", {"all": {}}, OWNER_QUALITY),
+        ("owner", {"all": {}, "other": {"user_id": "other"}}, OWNER_QUALITY),
+        (None, {"all": {}}, EVERYONE_QUALITY),
+        ("newcomer", {"all": {}}, NO_QUALITY),
+    ):
+        aggregates = service.get_dashboard_aggregates(user_id=user_id, windows=windows)
+        assert aggregates["quality_score_distribution"] == expected
+        assert service.get_quality_score_distribution(user_id=user_id) == expected
+
+
 def datetime_epoch():
     from datetime import datetime, timezone
 

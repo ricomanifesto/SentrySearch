@@ -1080,8 +1080,13 @@ class ReportQueries:
             label_prefix="rev_",
             extra_filter=review_extra_filter,
         )
+        # Quality scores join this scan only when both cover the same user's rows.
+        share_quality = hoist_user == bool(user_id)
+        quality_columns = self._quality_score_columns(label_prefix="qual_") if share_quality else []
         combined_statement = (
-            select(*window_columns, *review_columns).select_from(Report).where(*where_clauses)
+            select(*window_columns, *review_columns, *quality_columns)
+            .select_from(Report)
+            .where(*where_clauses)
         )
         unreconciled_where: list[Any] = [self._content_policy_allows()]
         if user_id:
@@ -1102,8 +1107,12 @@ class ReportQueries:
                     label_prefix="rev_",
                 )
                 threat_type_stats = self._query_threat_type_stats(active_session, user_id=user_id)
-                quality_score_distribution = self._query_quality_score_distribution(
-                    active_session, user_id=user_id
+                quality_score_distribution = (
+                    self._quality_score_distribution(
+                        [merged_row[column.name] for column in quality_columns]
+                    )
+                    if share_quality
+                    else self._query_quality_score_distribution(active_session, user_id=user_id)
                 )
                 return {
                     "window_counts": window_counts,
@@ -1268,32 +1277,29 @@ class ReportQueries:
             logger.error(f"Error getting threat type stats: {e}")
             raise
 
-    def _query_quality_score_distribution(
-        self, session: Session, *, user_id: Optional[str] = None
-    ) -> Dict[str, Any]:
-        quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
-        if user_id:
-            quality_filter.append(Report.user_id == user_id)
+    @staticmethod
+    def _quality_score_columns(*, label_prefix: str = "") -> list[Any]:
+        """Aggregate the average, five score buckets, and scored total; null scores count in none."""
 
-        # One aggregate row: width_bucket assigns 0-5 scores to five
-        # unit buckets; 5.00 falls in the overflow bucket and joins 4-5.
+        # width_bucket assigns 0-5 scores to five unit buckets; 5.00 falls in the
+        # overflow bucket and joins 4-5.
         bucket = func.width_bucket(Report.quality_score, 0, 5, 5)
-        statement = select(
-            func.avg(Report.quality_score).label("average"),
-            func.count().filter(bucket == 1).label("b0"),
-            func.count().filter(bucket == 2).label("b1"),
-            func.count().filter(bucket == 3).label("b2"),
-            func.count().filter(bucket == 4).label("b3"),
-            func.count().filter(bucket.in_([5, 6])).label("b4"),
-            func.count().label("total"),
-        ).where(*quality_filter)
-        row = session.execute(statement).one_or_none()
-        if row is None:
-            avg_quality = None
-            values = [0] * 6
-        else:
-            avg_quality = row[0]
-            values = [int(value or 0) for value in row[1:7]]
+        return [
+            func.avg(Report.quality_score).label(f"{label_prefix}average"),
+            func.count().filter(bucket == 1).label(f"{label_prefix}b0"),
+            func.count().filter(bucket == 2).label(f"{label_prefix}b1"),
+            func.count().filter(bucket == 3).label(f"{label_prefix}b2"),
+            func.count().filter(bucket == 4).label(f"{label_prefix}b3"),
+            func.count().filter(bucket.in_([5, 6])).label(f"{label_prefix}b4"),
+            func.count(Report.quality_score).label(f"{label_prefix}total"),
+        ]
+
+    @staticmethod
+    def _quality_score_distribution(row: Sequence[Any]) -> Dict[str, Any]:
+        """Shape one row of ``_quality_score_columns`` values, in column order."""
+
+        avg_quality = row[0]
+        values = [int(value or 0) for value in row[1:7]]
         buckets = {
             "0.0-1.0": values[0],
             "1.0-2.0": values[1],
@@ -1308,6 +1314,17 @@ class ReportQueries:
             "distribution": buckets,
             "total_scored": total_scored,
         }
+
+    def _query_quality_score_distribution(
+        self, session: Session, *, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        quality_filter = [Report.quality_score.isnot(None), self._content_policy_allows()]
+        if user_id:
+            quality_filter.append(Report.user_id == user_id)
+
+        statement = select(*self._quality_score_columns()).where(*quality_filter)
+        row = session.execute(statement).one_or_none()
+        return self._quality_score_distribution(row if row is not None else (None, *[0] * 6))
 
     def get_quality_score_distribution(self, user_id: Optional[str] = None) -> Dict[str, Any]:
         """Get quality score statistics and distribution in a single SQL query."""
