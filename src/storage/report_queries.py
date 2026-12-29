@@ -612,8 +612,12 @@ class ReportQueries:
             query = query.options(defer(cast(Any, Report.ml_techniques)))
         query = query.filter(*self._report_filter_expressions(filters))
 
-        # Dynamic sorting
-        query = query.order_by(self._report_sort_expression(filters.sort_by, filters.sort_order))
+        # Dynamic sorting. Ties go newest first, then by ID, so pages never repeat or skip a report.
+        query = query.order_by(
+            self._report_sort_expression(filters.sort_by, filters.sort_order),
+            Report.created_at.desc().nulls_last(),
+            Report.id,
+        )
 
         # Apply pagination
         query = query.offset(offset).limit(limit)
@@ -1324,7 +1328,8 @@ class ReportQueries:
         )
         if user_id:
             query = query.filter(Report.user_id == user_id)
-        results = query.all()
+        # The dashboard keeps this order for equal counts when it picks the top types.
+        results = query.order_by(Report.threat_type).all()
         return {threat_type: count for threat_type, count in results}
 
     def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:

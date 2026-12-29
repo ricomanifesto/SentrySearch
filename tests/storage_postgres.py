@@ -6,15 +6,17 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, insert, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.report_idempotency import derive_idempotent_report_id
+from src.domain.reports import ReportSortField, SortOrder
 from src.storage.database import DatabaseManager
 from src.storage.models import Report
 from src.storage.report_service import ReportStorageService
+from tests.test_report_sort_ties import expected_order, paged_ids, tied_reports
 
 # The restricted application role's grants; docs/storage-release.md lists them.
 APP_TABLES = (
@@ -1138,3 +1140,16 @@ def test_failed_release_leaves_no_withheld_or_exposed_tables(database, monkeypat
         assert conn.execute(text("SELECT to_regclass('public.report_claims')")).scalar() is None
     database.migrate_schema()
     assert _exposed_tables(database, NEW_TABLES) == []
+
+
+def test_paging_shows_each_tied_report_once_for_every_sort(database):
+    database.migrate_schema()
+    reports = tied_reports()
+    with database.engine.begin() as conn:
+        conn.execute(insert(Report), reports)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+    for field in ReportSortField:
+        for direction in SortOrder:
+            ids = paged_ids(service, field, direction, len(reports))
+            assert ids == expected_order(reports, field, direction), (field, direction)

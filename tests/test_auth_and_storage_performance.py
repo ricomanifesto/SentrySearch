@@ -809,6 +809,9 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
         def filter(self, *_args: Any):
             return self
 
+        def order_by(self, *_args: Any):
+            return self
+
         def all(self):
             return [("remote_access_trojan", 5), ("malware", 3)]
 
