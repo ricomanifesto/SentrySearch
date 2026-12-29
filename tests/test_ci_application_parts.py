@@ -78,3 +78,59 @@ def test_the_final_job_always_reads_the_result_of_the_parts() -> None:
     # Without this, a failed part would skip the final job, and a skipped job counts as passing.
     assert [line for line in lines if line.startswith("if:")] == ["if: always()"]
     assert "continue-on-error" not in job
+
+
+def test_only_the_listed_settings_can_skip_ci_work_or_hide_a_failure() -> None:
+    # A skipped step leaves its job successful, so a new condition needs a decision here.
+    assert _overrides(WORKFLOW) == [
+        # Each part installs only the toolchains it uses. Its checks always run.
+        ("application-checks", "astral-sh/setup-uv", "if: matrix.setup != 'setup-frontend'"),
+        ("application-checks", "actions/setup-python", "if: matrix.setup != 'setup-frontend'"),
+        ("application-checks", "actions/setup-node", "if: matrix.setup != 'setup-backend'"),
+        ("application", "", "if: always()"),
+        (
+            "infrastructure",
+            "",
+            "if: ${{ !cancelled() && needs.changes.outputs.terraform != 'false' }}",
+        ),
+        ("formal", "", "if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["if: false", '"if": false', "if : false", "if:", "continue-on-error: true", "shell: bash {0}"],
+)
+def test_a_setting_on_the_check_step_is_found_however_it_is_written(setting: str) -> None:
+    step = "      - name: Run application checks\n"
+    assert WORKFLOW.count(step) == 1
+    changed = WORKFLOW.replace(step, f"{step}        {setting}\n")
+    added = [entry for entry in _overrides(changed) if entry not in _overrides(WORKFLOW)]
+    assert added == [("application-checks", "Run application checks", setting)]
+
+
+def _overrides(workflow: str) -> list[tuple[str, str, str]]:
+    """Return each line that can skip work or hide a failure, with its job and step."""
+
+    found = []
+    job = step = ""
+    for line in workflow.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if name := re.fullmatch(r"  ([\w-]+):", line):
+            job, step = name[1], ""
+        elif name := re.match(r"      - (?:name: |uses: )?([^@]+)", line):
+            step = name[1]
+        if re.search(
+            r"""\b(?:if|continue-on-error|shell|defaults)["']?\s*:|\|\|\s*(?:true|:)""", line
+        ):
+            found.append((job, step, line.strip()))
+    return found
+
+
+def test_make_runs_the_backend_tests_and_stops_at_a_failure() -> None:
+    assert _commands("check-backend-tests") == [
+        "uv run --locked python dev/check_local_setup.py tests"
+    ]
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert not re.search(r"^\t[@+]*-|^\.IGNORE|MAKEFLAGS", makefile, re.MULTILINE)
