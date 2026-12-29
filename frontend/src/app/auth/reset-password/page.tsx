@@ -15,6 +15,7 @@ import {
   authFormReducer,
   canSubmitAuthForm,
   createAuthFormState,
+  hasUnusedRecoveryLink,
   resolveResetPasswordAccessState,
 } from "@/lib/auth-form-machine"
 
@@ -60,7 +61,11 @@ export default function ResetPassword() {
     }
   }
 
-  const accessState = resolveResetPasswordAccessState(authLoading, Boolean(user))
+  const accessState = resolveResetPasswordAccessState(
+    authLoading,
+    Boolean(user),
+    typeof window !== "undefined" && hasUnusedRecoveryLink(window.location.href),
+  )
 
   if (accessState === "checking") {
     return (

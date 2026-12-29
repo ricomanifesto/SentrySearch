@@ -60,12 +60,27 @@ export type AuthFormAction =
 
 export type ResetPasswordAccessState = 'checking' | 'unavailable' | 'ready';
 
+const RECOVERY_LINK_KEYS = ['code', 'access_token', 'error', 'error_code', 'error_description'];
+
+/**
+ * Whether the page address still carries a recovery link once the session has settled.
+ * The auth client removes a link it could use, so one that is left has expired, was used
+ * before, or was requested in another browser. Any session then belongs to an earlier
+ * sign-in, which may be a different account.
+ */
+export function hasUnusedRecoveryLink(address: string): boolean {
+  const { searchParams, hash } = new URL(address);
+  const fragment = new URLSearchParams(hash.slice(1));
+  return RECOVERY_LINK_KEYS.some((key) => searchParams.has(key) || fragment.has(key));
+}
+
 export function resolveResetPasswordAccessState(
   authLoading: boolean,
   hasUser: boolean,
+  linkUnused: boolean,
 ): ResetPasswordAccessState {
   if (authLoading) return 'checking';
-  return hasUser ? 'ready' : 'unavailable';
+  return hasUser && !linkUnused ? 'ready' : 'unavailable';
 }
 
 export function createAuthFormState(config: AuthFormConfig): AuthFormState {

@@ -9,6 +9,7 @@ import {
   canSubmitAuthForm,
   createAuthFormState,
   DEFAULT_CAPTCHA_LOAD_ERROR,
+  hasUnusedRecoveryLink,
   resolveResetPasswordAccessState,
 } from '../src/lib/auth-form-machine';
 import {
@@ -169,10 +170,28 @@ test('auth form machine surfaces Turnstile script and widget load failures via C
 });
 
 test('reset-password access state resolver distinguishes checking, unavailable, and ready', () => {
-  assert.equal(resolveResetPasswordAccessState(true, false), 'checking');
-  assert.equal(resolveResetPasswordAccessState(true, true), 'checking');
-  assert.equal(resolveResetPasswordAccessState(false, false), 'unavailable');
-  assert.equal(resolveResetPasswordAccessState(false, true), 'ready');
+  assert.equal(resolveResetPasswordAccessState(true, false, false), 'checking');
+  assert.equal(resolveResetPasswordAccessState(true, true, true), 'checking');
+  assert.equal(resolveResetPasswordAccessState(false, false, false), 'unavailable');
+  assert.equal(resolveResetPasswordAccessState(false, true, false), 'ready');
+  assert.equal(resolveResetPasswordAccessState(false, true, true), 'unavailable');
+});
+
+test('a recovery link left in the page address counts as unused', () => {
+  const page = 'https://workspace.test/auth/reset-password';
+  for (const link of [
+    '?code=x',
+    '?error=access_denied',
+    '?error_code=otp_expired',
+    '?error_description=expired',
+    '#error_code=otp_expired',
+    '#access_token=x&type=recovery',
+  ]) {
+    assert.equal(hasUnusedRecoveryLink(page + link), true, link);
+  }
+  for (const link of ['', '#', '?utm_source=mail', '#password']) {
+    assert.equal(hasUnusedRecoveryLink(page + link), false, link);
+  }
 });
 
 // ---------------------------------------------------------------------------

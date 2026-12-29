@@ -17,6 +17,7 @@ declare global {
       signIn: (user: string) => Promise<void>;
       signOut: () => Promise<void>;
       refresh: () => Promise<void>;
+      requestReset: () => Promise<void>;
       open: () => void;
       memory: () => string;
       offlineCopy: () => Promise<string>;
@@ -39,6 +40,7 @@ const harness = `
   import AnalyticsPage from './src/app/analytics/page';
   import GeneratePage from './src/app/generate/page';
   import ReportDetailPage from './src/app/reports/[id]/page';
+  import ResetPasswordPage from './src/app/auth/reset-password/page';
 
   const { auth } = createClient();
   const settled = ({ error }) => { if (error) throw error; };
@@ -51,7 +53,10 @@ const harness = `
     childList: true, subtree: true, characterData: true,
   });
 
-  const pages = { '/analytics': AnalyticsPage, '/generate': GeneratePage, '/reports/shared': ReportDetailPage };
+  const pages = {
+    '/analytics': AnalyticsPage, '/generate': GeneratePage, '/reports/shared': ReportDetailPage,
+    '/auth/reset-password': ResetPasswordPage,
+  };
   const CurrentPage = pages[location.pathname];
   const router = {
     back() {}, forward() {}, refresh() {}, push() {}, prefetch() {},
@@ -66,6 +71,7 @@ const harness = `
     signIn: async (user) => settled(await auth.signInWithPassword({ email: user + '@example.test', password: 'x' })),
     signOut: async () => settled(await auth.signOut({ scope: 'local' })),
     refresh: async () => settled(await auth.refreshSession()),
+    requestReset: async () => settled(await auth.resetPasswordForEmail('reader-b@example.test')),
     memory: () => memory(),
     offlineCopy: () => new Promise((resolve, reject) => {
       const opening = indexedDB.open(REPORT_REPLICA_DB_NAME);
@@ -132,7 +138,7 @@ function reportFor(user: string) {
 
 type Reply = (route: Route, user: string) => Promise<void> | void;
 
-async function openAs(path: string, reply: Reply) {
+async function openAs(path: string, reply: Reply, link?: { address: string; requestedHere: boolean }) {
   const context = await browser.newContext();
   const reads: string[] = [];
   await context.route('**/*', async (route) => {
@@ -142,26 +148,33 @@ async function openAs(path: string, reply: Reply) {
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
     }
     if (url.pathname.startsWith('/auth/v1/token')) {
-      const { email, refresh_token: token } = request.postDataJSON();
+      const { email, refresh_token: token, auth_code: code } = request.postDataJSON();
+      if (code) {
+        return code === 'unused'
+          ? route.fulfill({ json: session('reader-b') })
+          : route.fulfill({ status: 404, json: { code: 'flow_state_not_found', message: 'Invalid flow state' } });
+      }
       return route.fulfill({ json: session(email ? email.split('@')[0] : token.replace('refresh-', '')) });
     }
+    if (url.pathname === '/auth/v1/recover') return route.fulfill({ json: {} });
     if (url.pathname.startsWith('/auth/v1/')) return route.fulfill({ status: 204 });
     const user = (request.headers().authorization ?? '').replace('Bearer token-', '');
     reads.push(user);
     return reply(route, user);
   });
-  const openTab = async () => {
+  const openTab = async (address = path) => {
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     page.on('pageerror', (error) => console.error(error));
-    await page.goto(ORIGIN + path);
+    await page.goto(ORIGIN + address);
     await page.addScriptTag({ content: script });
     return page;
   };
   // The second tab only changes the account. The first one shows the page.
   const otherTab = await openTab();
   await otherTab.evaluate(() => window.workspace.signIn('reader-a'));
-  const page = await openTab();
+  if (link?.requestedHere) await otherTab.evaluate(() => window.workspace.requestReset());
+  const page = await openTab(link?.address);
   await page.evaluate(() => window.workspace.open());
   return { context, page, otherTab, reads };
 }
@@ -287,5 +300,32 @@ test('typed generation details survive a token refresh and are gone for another 
   assert.equal(await target.inputValue(), 'Internal ERP');
   await change(page, otherTab, 'signIn', 'SIGNED_IN:reader-b');
   await page.waitForFunction(() => document.querySelector<HTMLInputElement>('#tool_name')?.value === '');
+  await context.close();
+});
+
+const RESET = '/auth/reset-password';
+
+for (const [state, address, requestedHere] of [
+  ['expired', `${RESET}?error=access_denied&error_code=otp_expired#error=access_denied&error_code=otp_expired`, true],
+  ['already used', `${RESET}?code=used`, true],
+  ['requested in another browser', `${RESET}?code=unused`, false],
+] as const) {
+  test(`a recovery link that was ${state} does not offer to change the signed-in account's password`, async () => {
+    const { context, page } = await openAs(RESET, () => {}, { address, requestedHere });
+    await page.getByRole('heading', { name: 'Recovery link unavailable' }).waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('input[type="password"]').count(), 0);
+    assert.doesNotMatch(await page.evaluate(() => window.workspace.shown.join('\n')), /Choose a new password/);
+    await context.close();
+  });
+}
+
+test('a working recovery link opens the password form for its own account', async () => {
+  const { context, page } = await openAs(RESET, () => {}, { address: `${RESET}?code=unused`, requestedHere: true });
+  await page.getByRole('heading', { name: 'Choose a new password' }).waitFor();
+  const accounts = await page.evaluate(() => window.workspace.accounts);
+  assert.ok(accounts.includes('PASSWORD_RECOVERY:reader-b'));
+  assert.ok(accounts.every((entry) => entry.endsWith(':reader-b')), accounts.join(', '));
+  assert.equal(new URL(page.url()).search, '');
   await context.close();
 });
