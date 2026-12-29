@@ -9,9 +9,11 @@ from pathlib import Path
 from httpx import ASGITransport, AsyncClient
 import pytest
 from fastapi import HTTPException, BackgroundTasks
+from sqlalchemy.exc import OperationalError
 
 from src.auth import supabase_auth
 from src.api import main as api_main
+from src.core.evidence_admissibility import ContentPolicyExclusion
 from src.core.markdown_generator import generate_markdown
 from src.domain.reports import (
     AnalystDisposition,
@@ -644,6 +646,52 @@ def test_background_generation_marks_failed_without_leaking_detail(monkeypatch):
     assert marked["error_code"] is GenerationErrorCode.MODEL_OUTPUT_INVALID
     assert marked["retryable"] is True
     assert marked["failure"]["schema_version"] == 1
+
+
+def _generate_with_failing_evaluation(monkeypatch, error):
+    marked: list[str] = []
+
+    def evaluate(_report_id, _user_id):
+        raise error
+
+    monkeypatch.setattr(api_main, "generate_report_artifact", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(api_main, "run_report_evaluation", evaluate)
+    monkeypatch.setattr(
+        api_main.report_service,
+        "mark_report_failed",
+        lambda report_id, **_kwargs: marked.append(report_id),
+    )
+    api_main.run_report_generation("report-1", "Example", "analyst-user")
+    assert marked == []  # The saved report stays completed.
+
+
+def test_background_generation_contains_an_evaluation_error_without_logging_its_text(
+    monkeypatch, caplog
+):
+    error = OperationalError(
+        "SELECT private_statement", {"id": "private-value"}, Exception("private-database-detail")
+    )
+    with caplog.at_level(logging.INFO):
+        _generate_with_failing_evaluation(monkeypatch, error)
+
+    [record] = [item for item in caplog.records if item.name == "src.api.main"]
+    assert record.levelno == logging.ERROR
+    assert "report-1" in record.getMessage() and "OperationalError" in record.getMessage()
+    assert "private" not in caplog.text
+
+
+def test_background_generation_keeps_the_content_policy_result_of_an_evaluation(
+    monkeypatch, caplog
+):
+    with caplog.at_level(logging.INFO):
+        _generate_with_failing_evaluation(monkeypatch, ContentPolicyExclusion("private-title"))
+
+    [record] = [item for item in caplog.records if item.name == "src.api.main"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "Report report-1 is unavailable for generation under content policy"
+    )
+    assert "private" not in caplog.text
 
 
 def test_report_artifact_generation_raises_for_runtime_without_marking_terminal(monkeypatch):
