@@ -27,6 +27,18 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    # Updates the current toolchain cannot take yet. Security updates are not held.
+    # Remove an entry when its reason no longer applies.
+    ignore:
+      # The typescript-eslint packages support TypeScript below 6.1. Move to 6.0 by hand.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # The import, React and jsx-a11y plugins support ESLint up to 9.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      # The project runs on Node 22. Move these types to 22 by hand.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       node-dependencies:
         patterns: ["*"]
