@@ -1262,6 +1262,16 @@ class ReportQueries:
 
     @classmethod
     def _analytics_columns(cls) -> tuple[Any, ...]:
+        evaluation = Report.quality_assessment
+        verdict_fields = func.jsonb_build_object(
+            "evaluation_schema_version",
+            evaluation["evaluation_schema_version"],
+            "verdict",
+            evaluation["verdict"],
+        )
+        # An evaluation is large, and a stored review status leaves only these two fields to read.
+        # A missing or empty one is derived from the whole evaluation.
+        needed_evaluation = case((Report.review_status != "", verdict_fields), else_=evaluation)
         return (
             Report.created_at,
             Report.quality_score,
@@ -1271,7 +1281,7 @@ class ReportQueries:
             Report.generation_route,
             Report.synthesis_route,
             Report.evaluation_status,
-            Report.quality_assessment,
+            needed_evaluation.label("quality_assessment"),
             Report.review_status,
             Report.evidence_admissibility_status,
             Report.generation_error_code,

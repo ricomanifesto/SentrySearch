@@ -587,6 +587,23 @@ def test_dashboard_quality_scores_match_the_standalone_query(database):
         assert list(threat_types) == sorted(threat_types)
 
 
+def test_analytics_reads_two_evaluation_fields_unless_status_is_derived(database):
+    from tests.test_analytics_assessment_fields import (
+        assert_analytics_answer,
+        assert_evaluations_read,
+        insert_evaluated_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_evaluated_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    assert_analytics_answer(service)
+    assert_evaluations_read(service)
+
+
 def test_filter_options_take_one_statement_and_stay_with_their_owner(database):
     from tests.test_search_filter_options import (
         CASES,
