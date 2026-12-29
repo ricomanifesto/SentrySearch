@@ -636,7 +636,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 session.commit()
                 logger.info(f"Pending report created: {target_report_id}")
                 return PendingReportReservation(
-                    report_id=str(report.id),
+                    report_id=target_report_id,
                     status=initial_lifecycle.status.value,
                     created=True,
                 )
@@ -684,9 +684,10 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 session.add(report)
                 if runtime_dispatch:
                     session.add(ReportRuntimeDispatch(report_id=report_id))
+                saved_id = str(uuid.UUID(report_id))  # The form PostgreSQL stores.
                 session.commit()
                 logger.info(f"Pending report created: {report_id}")
-                return str(report.id)
+                return saved_id
         except Exception as e:
             logger.error(f"Error creating pending report: {e}")
             raise
@@ -855,9 +856,10 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 )
                 self._write_tags(report, report.search_tags)
 
+                saved_id = str(report.id)
                 session.commit()
                 logger.info(f"Report finalized successfully: {report_id}")
-                return str(report.id)
+                return saved_id
 
         except Exception as e:
             logger.error(f"Error finalizing report: {e}")
