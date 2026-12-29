@@ -262,6 +262,7 @@ for (const outcome of ['saved, answer lost', 'saved, then 500'] as const) {
     assert.equal(api.keys.length, 1);
     assert.equal(await page.getByRole('textbox', { name: /note/i }).inputValue(), NOTE);
 
+    await until(() => api.reads === 2);
     api.readsFail = false;
     await record(page, api);
     await history(page, 1).waitFor();
@@ -316,11 +317,15 @@ test('a refusal after an unconfirmed judgment does not claim that nothing was sa
   await choose(page);
   await record(page, api);
   await assertMessage(page, UNCONFIRMED);
+  // Opening the report is the first read, and each try adds one.
+  await until(() => api.reads === 2);
   await record(page, api);
   await assertMessage(page, REFUSED_AFTER_UNCONFIRMED);
+  await until(() => api.reads === 3);
   await choose(page, /Reject/);
   await record(page, api);
   await assertMessage(page, REFUSED_AFTER_UNCONFIRMED);
+  await until(() => api.reads === 4);
   api.readsFail = false;
   await choose(page);
   await record(page, api);
@@ -336,6 +341,7 @@ test('a refused retry gives way to the saved judgment once the report is read ag
   await choose(page);
   await record(page, api);
   await assertMessage(page, UNCONFIRMED);
+  await until(() => api.reads === 2);
   api.readsFail = false;
   await record(page, api);
   await history(page, 1).waitFor();
