@@ -19,7 +19,9 @@ from sqlalchemy.pool import StaticPool
 
 from src.api import main as api_main
 from src.auth.supabase_auth import AuthenticatedUser
+from src.core.markdown_generator import generate_markdown
 from src.core.report_content_policy import ARTIFACT_POLICY_VERSION
+from src.core.source_ledger import canonicalize_profile_sources
 from src.domain.report_idempotency import derive_idempotent_report_id
 from src.storage import schema
 from src.storage.database import DatabaseManager
@@ -323,6 +325,59 @@ def test_write_session_after_autocommit_read_is_transactional_on_the_same_connec
 
     with sqlite_manager.get_read_session() as session:
         assert session.scalar(text("SELECT count(*) FROM report_tags")) == 0
+
+
+@pytest.mark.parametrize(
+    "path", ["reserve_pending_report", "create_pending_report", "finalize_report"]
+)
+def test_report_saves_return_the_id_without_a_statement_after_the_commit(
+    sqlite_manager, threat_profile_data, monkeypatch, path
+):
+    """SQLAlchemy expires a saved row, so reading even its ID would load the row again."""
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = sqlite_manager
+    service.s3_manager = cast(
+        Any, SimpleNamespace(upload_markdown_report=lambda report_id, _content: f"{report_id}.md")
+    )
+    # SQLite has no row locks or READ COMMITTED; tests/storage_postgres.py runs admission.
+    monkeypatch.setattr(service, "_lock_report_creation_admission", lambda *_: None)
+    monkeypatch.setattr(service, "_enforce_report_creation_budget", lambda *_: None)
+    report_id = str(uuid.uuid4())
+    if path == "finalize_report":
+        service.create_pending_report(report_id, "Example", ANALYST.id)
+
+    log: list[str] = []
+    event.listen(sqlite_manager.engine, "begin", lambda _conn: log.append("BEGIN"))
+    event.listen(sqlite_manager.engine, "commit", lambda _conn: log.append("COMMIT"))
+    event.listen(sqlite_manager.engine, "before_cursor_execute", lambda *args: log.append(args[2]))
+    if path == "reserve_pending_report":
+        key = "submission-key-0001"
+        report_id = derive_idempotent_report_id(ANALYST.id, key)
+        returned = service.reserve_pending_report(
+            str(uuid.uuid4()),
+            "Example",
+            ANALYST.id,
+            idempotency_key=key,
+            request_fingerprint="fixture",
+        ).report_id
+    elif path == "create_pending_report":
+        returned = service.create_pending_report(report_id, "Example", ANALYST.id)
+    else:
+        profile, sources = canonicalize_profile_sources(threat_profile_data)
+        profile["evidenceAdmissibility"] = {"schemaVersion": "1", "status": "passed"}
+        returned = service.finalize_report(
+            report_id,
+            {
+                "tool_name": "Example",
+                "threat_data": profile,
+                "web_sources": sources,
+                "markdown_content": generate_markdown(profile),
+            },
+        )
+
+    assert returned == report_id
+    last_write = max(i for i, sql in enumerate(log) if sql.startswith(("INSERT", "UPDATE")))
+    assert log[last_write + 1 :] == ["COMMIT"]
 
 
 def test_database_engine_disables_automatic_prepared_statements():
