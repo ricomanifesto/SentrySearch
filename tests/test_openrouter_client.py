@@ -1,4 +1,5 @@
 import json
+import time
 
 import httpx
 import pytest
@@ -67,7 +68,7 @@ def chat_response(
     }
 
 
-def model_client(outcomes, requests=None):
+def model_client(outcomes, requests=None, *, sleep=time.sleep):
     queued = list(outcomes)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -80,6 +81,7 @@ def model_client(outcomes, requests=None):
         base_url="https://openrouter.test/api/v1",
         api_key="test-key",
         transport=httpx.MockTransport(handler),
+        sleep=sleep,
     )
 
 
@@ -632,8 +634,8 @@ def test_model_client_classifies_provider_request_rejection_before_inference():
     assert captured.value.retryable is False
 
 
-def test_model_client_retries_length_response_with_a_larger_bounded_budget(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_retries_length_response_with_a_larger_bounded_budget():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -641,6 +643,7 @@ def test_model_client_retries_length_response_with_a_larger_bounded_budget(monke
             (200, chat_response('{"value":"recovered"}'), {}),
         ],
         requests,
+        sleep=delays.append,
     )
 
     result = client.messages.create(
@@ -653,10 +656,11 @@ def test_model_client_retries_length_response_with_a_larger_bounded_budget(monke
     assert [json.loads(request.content)["max_tokens"] for request in requests] == [2_000, 4_000]
     assert "session_id" not in json.loads(requests[0].content)
     assert json.loads(requests[1].content)["session_id"].startswith("sentrysearch-empty-retry-")
+    assert delays == [1.5]
 
 
-def test_model_client_preserves_caller_session_across_bounded_output_retry(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_preserves_caller_session_across_bounded_output_retry():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -664,6 +668,7 @@ def test_model_client_preserves_caller_session_across_bounded_output_retry(monke
             (200, chat_response('{"value":"recovered"}'), {}),
         ],
         requests,
+        sleep=delays.append,
     )
 
     result = client.messages.create(
@@ -678,10 +683,11 @@ def test_model_client_preserves_caller_session_across_bounded_output_retry(monke
         "sentrysearch-synthesis-stable",
         "sentrysearch-synthesis-stable",
     ]
+    assert delays == [1.5]
 
 
-def test_model_client_rejects_repeated_incomplete_length_responses(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_rejects_repeated_incomplete_length_responses():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -690,6 +696,7 @@ def test_model_client_rejects_repeated_incomplete_length_responses(monkeypatch):
             (200, chat_response('{"value":', finish_reason="length"), {}),
         ],
         requests,
+        sleep=delays.append,
     )
 
     with pytest.raises(ModelClientError, match="incomplete"):
@@ -704,6 +711,7 @@ def test_model_client_rejects_repeated_incomplete_length_responses(monkeypatch):
         32_768,
         65_536,
     ]
+    assert delays == [1.5, 3.0]
 
 
 def test_model_client_does_not_repeat_a_length_response_at_the_token_ceiling():
@@ -753,8 +761,8 @@ def test_model_client_marks_cancelled_response_retryable():
         client.messages.create(messages=[{"role": "user", "content": "hello"}])
 
 
-def test_model_client_rotates_routing_session_for_empty_response_retries(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_rotates_routing_session_for_empty_response_retries():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -763,6 +771,7 @@ def test_model_client_rotates_routing_session_for_empty_response_retries(monkeyp
             (200, chat_response("recovered report"), {}),
         ],
         requests,
+        sleep=delays.append,
     )
 
     result = client.messages.create(
@@ -776,6 +785,7 @@ def test_model_client_rotates_routing_session_for_empty_response_retries(monkeyp
     assert request_bodies[1]["session_id"].startswith("sentrysearch-empty-retry-")
     assert request_bodies[2]["session_id"].startswith("sentrysearch-empty-retry-")
     assert request_bodies[1]["session_id"] != request_bodies[2]["session_id"]
+    assert delays == [1.5, 3.0]
 
 
 def test_model_client_rejects_legacy_research_tool_declaration():
@@ -994,8 +1004,8 @@ def test_model_client_falls_back_on_cancelled_or_error_finish_reason(finish_reas
     assert provenance["attempts"][1]["selected_model"] == "google/gemma-4-31b-it"
 
 
-def test_model_client_falls_back_after_persistent_empty_text_on_primary(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_falls_back_after_persistent_empty_text_on_primary():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -1005,6 +1015,7 @@ def test_model_client_falls_back_after_persistent_empty_text_on_primary(monkeypa
             (200, chat_response("fallback text", model="google/gemma-4-31b-it"), {}),
         ],
         requests,
+        sleep=delays.append,
     )
 
     result = client.messages.create(
@@ -1035,10 +1046,11 @@ def test_model_client_falls_back_after_persistent_empty_text_on_primary(monkeypa
         "succeeded",
     ]
     assert provenance["attempts"][-1]["selected_model"] == "google/gemma-4-31b-it"
+    assert delays == [1.5, 3.0]
 
 
-def test_model_client_expands_length_budget_on_primary_before_falling_back(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda *_args: None)
+def test_model_client_expands_length_budget_on_primary_before_falling_back():
+    delays: list[float] = []
     requests = []
     client = model_client(
         [
@@ -1052,6 +1064,7 @@ def test_model_client_expands_length_budget_on_primary_before_falling_back(monke
             ),
         ],
         requests,
+        sleep=delays.append,
     )
 
     result = client.messages.create(
@@ -1070,6 +1083,7 @@ def test_model_client_expands_length_budget_on_primary_before_falling_back(monke
         ("google/gemma-4-31b-it:free", 65_536),
         ("google/gemma-4-31b-it", 16_384),
     ]
+    assert delays == [1.5, 3.0]
 
 
 @pytest.mark.parametrize("error_type", ["provider_unavailable", "rate_limit_exceeded", "not_found"])
@@ -1488,18 +1502,19 @@ def test_explicit_gemini_author_keeps_provider_limits_and_recovery(monkeypatch, 
 
 def test_off_restores_primary_only_truncation_retry(monkeypatch):
     monkeypatch.setenv("SENTRYSEARCH_RESEARCH_FALLBACK_MODEL", "off")
-    monkeypatch.setattr("src.core.openrouter_client.time.sleep", lambda _: None)
+    delays: list[float] = []
     primary = "google/gemini-3.5-flash-lite"
     requests = []
     outcomes = [
         (200, chat_response("partial", model=primary, finish_reason="length"), {}),
         (200, chat_response("complete", model=primary), {}),
     ]
-    with model_client(outcomes, requests) as client:
+    with model_client(outcomes, requests, sleep=delays.append) as client:
         client.messages.create(**research_request_options(), messages=[])
     sent = [json.loads(request.content) for request in requests]
     assert [item["model"] for item in sent] == [primary, primary]
     assert [item["max_tokens"] for item in sent] == [16384, 32768]
+    assert delays == [1.5]
 
 
 def test_blank_authoring_models_resolve_to_pinned_defaults(monkeypatch):

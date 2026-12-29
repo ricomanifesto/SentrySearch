@@ -184,11 +184,13 @@ for validation only.
 - `make check-backend` runs the Python setup checks, API smoke tests, OpenAPI
   comparison, standalone rule evaluator checks, and first-party agentic task
   harness checks. Ruff, Black, ty, strict mypy on the domain layer and task
-  harness, Vulture and Bandit run alongside pytest. Statement coverage across
-  `src/` must reach 86%.
+  harness, Vulture and Bandit run alongside pytest. The tests use all available
+  cores. Statement coverage across `src/` must reach 86%.
 - `make check-frontend` runs the [surface checks, experience tests and coverage](frontend/README.md#checks),
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
+
+CI runs `make check-backend`, `make check-frontend-tests` and `make check-frontend-build` at the same time.
 
 ### Regenerate the social preview
 
@@ -225,6 +227,9 @@ uv run --locked python evals/task_harness.py lint evals/tasks/monotonic-profile-
 
 For an intentional API change, run `uv run python -m dev.openapi --write`,
 review the [contract diff](contracts/openapi.json) and rerun `make check`.
+
+CI runs once for each pull request update and once for each push to `main`.
+Run the CI workflow by hand to check a branch that has no pull request.
 
 CI checks the canonical portfolio contracts, workflow syntax, Lean proofs and
 [Terraform configuration](terraform/README.md#local-validation) separately.

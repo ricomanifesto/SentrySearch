@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
     branches: ["**"]
+  # Checks a branch that has no pull request, or one whose merge conflict stops the event above.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -100,10 +102,14 @@ jobs:
             --local-artifact contracts/portfolio-primitives-v1.json \
             --canonical-artifact "$RUNNER_TEMP/portfolio-primitives-v1.json"
 
-  application:
-    name: Backend and frontend validation
+  application-checks:
+    name: Application (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [check-backend, check-frontend-tests, check-frontend-build]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,9 +125,26 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      # The frontend browser tests start the offline API, so that part needs Python too.
       - run: make setup
-      - name: Run Python checks, Bandit, API contracts and frontend verification
-        run: make check
+      - name: Run application checks
+        env:
+          CHECK_TARGET: ${{ matrix.target }}
+        run: make "$CHECK_TARGET"
+
+  application:
+    name: Backend and frontend validation
+    needs: application-checks
+    # Run even when a part fails or is cancelled. A skipped job would count as passing.
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to pass
+        env:
+          CHECKS_RESULT: ${{ needs.application-checks.result }}
+        run: test "$CHECKS_RESULT" = success
 
   infrastructure:
     name: Terraform validation and mocked plans

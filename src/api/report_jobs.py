@@ -21,6 +21,7 @@ from src.core.workspace_context import (
     validate_sibling_seed_context,
 )
 from src.domain.reports import ReportStatus
+from src.storage.error_logging import error_text, log_exception
 from src.storage.report_service import ReportStorageService
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,9 @@ def load_prior_workspace_context(
             user_id=user_id,
         )
     except Exception as exc:
-        logger.warning("Failed to load prior workspace context for %s: %s", tool_name, exc)
+        logger.warning(
+            "Failed to load prior workspace context for %s: %s", tool_name, error_text(exc)
+        )
         return empty
     if not isinstance(rows, (list, tuple)):
         return empty
@@ -72,7 +75,9 @@ def load_pending_context(
     except Exception as exc:
         if runtime:
             raise
-        logger.warning("Failed to load pending sibling seed context for %s: %s", report_id, exc)
+        logger.warning(
+            "Failed to load pending sibling seed context for %s: %s", report_id, error_text(exc)
+        )
         return None, legacy_options
     if runtime and (not isinstance(pending, dict) or pending.get("user_id") != user_id):
         raise ValueError("Pending report unavailable for generation")
@@ -223,7 +228,7 @@ def run_report_evaluation(
             markdown_content=generate_markdown(rendered_profile),
         )
     except Exception as exc:
-        logger.exception("Evaluator retry failed for report %s: %s", report_id, exc)
+        log_exception(logger, f"Evaluator retry failed for report {report_id}", exc)
         report_service.fail_report_evaluation(
             report_id,
             evaluation_lease=evaluation_lease,

@@ -1,10 +1,22 @@
 name: Workflow Lint
 
+# actionlint reads only workflow files, its own configuration and the metadata
+# of local actions. Other changes cannot alter the result. Every run still
+# checks all workflows, not only the changed ones.
 on:
   pull_request:
+    paths:
+      - '.github/**'
+      - '**/action.yml'
+      - '**/action.yaml'
   push:
     branches: [main]
+    paths:
+      - '.github/**'
+      - '**/action.yml'
+      - '**/action.yaml'
   merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read

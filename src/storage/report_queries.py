@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
-from sqlalchemy.orm import Query as ORMQuery, Session, defer
+from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
@@ -40,6 +40,7 @@ from src.domain.reports import (
 )
 
 from .database import DatabaseManager, open_read_session
+from .error_logging import error_text
 from .models import (
     Report,
     ReportArtifact,
@@ -87,6 +88,31 @@ class ReportQueries:
         )
 
     @staticmethod
+    def _with_detail_state(query: Any) -> Any:
+        """Read a report with its Markdown decision and whether it has judgments.
+
+        ``Report.artifacts`` then holds only the Markdown row, so never write
+        through these reports. PostgreSQL also refuses a row lock on this join.
+        """
+
+        if not isinstance(query, ORMQuery):
+            return query
+        has_dispositions = (
+            select(ReportDispositionEvent.id)
+            .where(ReportDispositionEvent.report_id == Report.id)
+            .correlate(Report)
+            .exists()
+        )
+        # (report_id, kind) is the primary key, so the join never repeats a report.
+        return query.outerjoin(
+            ReportArtifact,
+            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
+        ).options(
+            contains_eager(Report.artifacts),
+            with_expression(Report.has_dispositions, has_dispositions),
+        )
+
+    @staticmethod
     def _attach_disposition_state(
         session: Any,
         reports: Sequence[Report],
@@ -97,13 +123,20 @@ class ReportQueries:
             return []
         # Historical notes remain reader-visible in detail responses, so every
         # collection and export must inspect the same history before admission.
-        query = session.query(ReportDispositionEvent).filter(
-            ReportDispositionEvent.report_id.in_([report.id for report in reports])
-        )
-        events = query.order_by(
-            ReportDispositionEvent.created_at.asc(),
-            ReportDispositionEvent.id.asc(),
-        ).all()
+        judged_ids = [
+            report.id
+            for report in reports
+            if getattr(report, "has_dispositions", None) is not False
+        ]
+        events: list[ReportDispositionEvent] = []
+        if judged_ids:
+            query = session.query(ReportDispositionEvent).filter(
+                ReportDispositionEvent.report_id.in_(judged_ids)
+            )
+            events = query.order_by(
+                ReportDispositionEvent.created_at.asc(),
+                ReportDispositionEvent.id.asc(),
+            ).all()
         by_report: dict[str, list[ReportDispositionEvent]] = {}
         for event in events:
             by_report.setdefault(str(event.report_id), []).append(event)
@@ -438,7 +471,7 @@ class ReportQueries:
                 owner = require_report_owner(owner_user_id)
                 if owner is not None:
                     query = query.filter(Report.user_id == owner)
-                report = query.first()
+                report = self._with_detail_state(query).first()
 
                 if not report:
                     return None
@@ -467,7 +500,7 @@ class ReportQueries:
             return report_dict
 
         except Exception as e:
-            logger.error(f"Error getting report: {e}")
+            logger.error(f"Error getting report {report_id!r}: {error_text(e)}")
             raise
 
     def get_reports_batch(
@@ -540,7 +573,7 @@ class ReportQueries:
             return projected
 
         except Exception as e:
-            logger.error(f"Error getting reports batch: {e}")
+            logger.error(f"Error getting reports batch: {error_text(e)}")
             raise
 
     def _query_reports(
@@ -622,7 +655,7 @@ class ReportQueries:
                 )
 
         except Exception as e:
-            logger.error(f"Error listing reports: {e}")
+            logger.error(f"Error listing reports: {error_text(e)}")
             raise
 
     def list_reports_page(
@@ -675,7 +708,7 @@ class ReportQueries:
                 return reports, self._query_report_count(session, filters)
 
         except Exception as e:
-            logger.error(f"Error listing reports page: {e}")
+            logger.error(f"Error listing reports page: {error_text(e)}")
             raise
 
     def get_report_stats(self) -> Dict[str, Any]:
@@ -708,7 +741,7 @@ class ReportQueries:
                 }
 
         except Exception as e:
-            logger.error(f"Error getting report stats: {e}")
+            logger.error(f"Error getting report stats: {error_text(e)}")
             raise
 
     def download_report_content(self, key: str) -> str:
@@ -746,7 +779,7 @@ class ReportQueries:
             return self.s3_manager.get_presigned_url(s3_key)
 
         except Exception as e:
-            logger.error(f"Error getting download URL: {e}")
+            logger.error(f"Error getting download URL for report {report_id!r}: {error_text(e)}")
             raise
 
     def test_connection(self) -> bool:
@@ -775,7 +808,7 @@ class ReportQueries:
             with self._read_session() as session:
                 return self._query_report_count(session, report_filters)
         except Exception as e:
-            logger.error(f"Error counting reports: {e}")
+            logger.error(f"Error counting reports: {error_text(e)}")
             raise
 
     def _normalize_window_filters(
@@ -964,7 +997,7 @@ class ReportQueries:
                 row = active_session.execute(statement).mappings().one()
                 return {label: int(row[label] or 0) for label in normalized}
         except Exception as e:
-            logger.error(f"Error counting report windows: {e}")
+            logger.error(f"Error counting report windows: {error_text(e)}")
             raise
 
     @classmethod
@@ -1051,7 +1084,7 @@ class ReportQueries:
                     unreconciled_predicate=unreconciled_predicate,
                 )
         except Exception as e:
-            logger.error(f"Error getting dashboard review counts: {e}")
+            logger.error(f"Error getting dashboard review counts: {error_text(e)}")
             raise
 
     def get_dashboard_aggregates(
@@ -1124,7 +1157,7 @@ class ReportQueries:
                     "quality_score_distribution": quality_score_distribution,
                 }
         except Exception as e:
-            logger.error(f"Error getting dashboard aggregates: {e}")
+            logger.error(f"Error getting dashboard aggregates: {error_text(e)}")
             raise
 
     def list_analytics_records(
@@ -1147,7 +1180,7 @@ class ReportQueries:
                 )
                 return [self._analytics_record_from_row(row) for row in rows]
         except Exception as e:
-            logger.error(f"Error listing analytics records: {e}")
+            logger.error(f"Error listing analytics records: {error_text(e)}")
             raise
 
     def search_reports(self, **kwargs) -> List[Dict[str, Any]]:
@@ -1226,7 +1259,7 @@ class ReportQueries:
                     ),
                 }
         except Exception as e:
-            logger.error(f"Error getting search filter options: {e}")
+            logger.error(f"Error getting search filter options: {error_text(e)}")
             raise
 
     def get_unique_threat_types(self, user_id: Optional[str] = None) -> List[str]:
@@ -1235,7 +1268,7 @@ class ReportQueries:
             with self._read_session() as session:
                 return self._query_unique_threat_types(session, user_id=user_id)
         except Exception as e:
-            logger.error(f"Error getting threat types: {e}")
+            logger.error(f"Error getting threat types: {error_text(e)}")
             raise
 
     def get_unique_categories(self, user_id: Optional[str] = None) -> List[str]:
@@ -1244,7 +1277,7 @@ class ReportQueries:
             with self._read_session() as session:
                 return self._query_unique_categories(session, user_id=user_id)
         except Exception as e:
-            logger.error(f"Error getting categories: {e}")
+            logger.error(f"Error getting categories: {error_text(e)}")
             raise
 
     def get_popular_tags(self, limit: int = 50, user_id: Optional[str] = None) -> List[str]:
@@ -1254,7 +1287,7 @@ class ReportQueries:
                 return self._query_popular_tags(session, limit=limit, user_id=user_id)
 
         except Exception as e:
-            logger.error(f"Error getting popular tags: {e}")
+            logger.error(f"Error getting popular tags: {error_text(e)}")
             raise
 
     @staticmethod
@@ -1277,7 +1310,7 @@ class ReportQueries:
             with self._read_session() as session:
                 return self._query_threat_type_stats(session, user_id=user_id)
         except Exception as e:
-            logger.error(f"Error getting threat type stats: {e}")
+            logger.error(f"Error getting threat type stats: {error_text(e)}")
             raise
 
     @staticmethod
@@ -1336,5 +1369,5 @@ class ReportQueries:
                 return self._query_quality_score_distribution(session, user_id=user_id)
 
         except Exception as e:
-            logger.error(f"Error getting quality score distribution: {e}")
+            logger.error(f"Error getting quality score distribution: {error_text(e)}")
             raise

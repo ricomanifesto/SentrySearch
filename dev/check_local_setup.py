@@ -126,7 +126,10 @@ def validate_portfolio_primitives_contract() -> None:
 
 def run_command(command: list[str]) -> None:
     print(f"Running: {' '.join(command)}", flush=True)
-    subprocess.run(command, cwd=REPO_ROOT, check=True)
+    # The eval harness rejects task folders that hold bytecode. Test workers do not
+    # inherit -B, so turn bytecode off for every child process.
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)
 
 
 async def main() -> int:
@@ -143,7 +146,9 @@ async def main() -> int:
     run_command(["vulture", "run_api.py", "src", "dev", "--min-confidence", "90"])
     run_command(["bandit", "-q", "-ll", "-r", "run_api.py", "src"])
     run_command([sys.executable, "-B", "-m", "dev.openapi"])
-    run_command([sys.executable, "-B", "-m", "coverage", "run", "-m", "pytest", "tests"])
+    run_command(
+        [sys.executable, "-B", "-m", "pytest", "--cov", "--cov-report=", "-n", "auto", "tests"]
+    )
     run_command([sys.executable, "-B", "-m", "coverage", "report"])
     sys.path.insert(0, str(REPO_ROOT))
     from dev.smoke_api import run_checks  # pylint: disable=import-outside-toplevel

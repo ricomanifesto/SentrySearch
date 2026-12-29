@@ -90,6 +90,7 @@ from src.core.report_content_policy import (
 )
 
 from .database import db_manager
+from .error_logging import error_text
 from .models import (
     Report,
     ReportCreationAdmission,
@@ -401,7 +402,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 return str(report.id)
 
         except Exception as e:
-            logger.error(f"Error storing report: {e}")
+            logger.error(f"Error storing report {report_data.get('id')}: {error_text(e)}")
             raise
 
     @staticmethod
@@ -636,12 +637,12 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 session.commit()
                 logger.info(f"Pending report created: {target_report_id}")
                 return PendingReportReservation(
-                    report_id=str(report.id),
+                    report_id=target_report_id,
                     status=initial_lifecycle.status.value,
                     created=True,
                 )
         except Exception as e:
-            logger.error(f"Error creating pending report: {e}")
+            logger.error(f"Error creating pending report: {error_text(e)}")
             raise
 
     def create_pending_report(
@@ -684,11 +685,12 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 session.add(report)
                 if runtime_dispatch:
                     session.add(ReportRuntimeDispatch(report_id=report_id))
+                saved_id = str(uuid.UUID(report_id))  # The form PostgreSQL stores.
                 session.commit()
                 logger.info(f"Pending report created: {report_id}")
-                return str(report.id)
+                return saved_id
         except Exception as e:
-            logger.error(f"Error creating pending report: {e}")
+            logger.error(f"Error creating pending report {report_id}: {error_text(e)}")
             raise
 
     def finalize_report(
@@ -855,12 +857,13 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 )
                 self._write_tags(report, report.search_tags)
 
+                saved_id = str(report.id)
                 session.commit()
                 logger.info(f"Report finalized successfully: {report_id}")
-                return str(report.id)
+                return saved_id
 
         except Exception as e:
-            logger.error(f"Error finalizing report: {e}")
+            logger.error(f"Error finalizing report {report_id}: {error_text(e)}")
             raise
 
     @staticmethod
@@ -1498,7 +1501,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             logger.warning("Ignored unknown generation stage for report %s: %s", report_id, stage)
             return False
         except Exception as e:
-            logger.error(f"Error updating report generation stage: {e}")
+            logger.error(f"Error updating generation stage of report {report_id}: {error_text(e)}")
             return False
 
     def mark_report_failed(
@@ -1565,7 +1568,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 raise
             return False
         except Exception as e:
-            logger.error(f"Error marking report failed: {e}")
+            logger.error(f"Error marking report {report_id} failed: {error_text(e)}")
             return False
 
     def append_report_disposition(
@@ -1691,7 +1694,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 return True
 
         except Exception as e:
-            logger.error(f"Error deleting report: {e}")
+            logger.error(f"Error deleting report {report_id!r}: {error_text(e)}")
             raise
 
 
