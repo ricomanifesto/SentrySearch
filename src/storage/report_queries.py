@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
-from sqlalchemy.orm import Query as ORMQuery, Session, defer
+from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_ALLOWED,
@@ -87,6 +87,31 @@ class ReportQueries:
         )
 
     @staticmethod
+    def _with_detail_state(query: Any) -> Any:
+        """Read a report with its Markdown decision and whether it has judgments.
+
+        ``Report.artifacts`` then holds only the Markdown row, so never write
+        through these reports. PostgreSQL also refuses a row lock on this join.
+        """
+
+        if not isinstance(query, ORMQuery):
+            return query
+        has_dispositions = (
+            select(ReportDispositionEvent.id)
+            .where(ReportDispositionEvent.report_id == Report.id)
+            .correlate(Report)
+            .exists()
+        )
+        # (report_id, kind) is the primary key, so the join never repeats a report.
+        return query.outerjoin(
+            ReportArtifact,
+            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
+        ).options(
+            contains_eager(Report.artifacts),
+            with_expression(Report.has_dispositions, has_dispositions),
+        )
+
+    @staticmethod
     def _attach_disposition_state(
         session: Any,
         reports: Sequence[Report],
@@ -97,13 +122,20 @@ class ReportQueries:
             return []
         # Historical notes remain reader-visible in detail responses, so every
         # collection and export must inspect the same history before admission.
-        query = session.query(ReportDispositionEvent).filter(
-            ReportDispositionEvent.report_id.in_([report.id for report in reports])
-        )
-        events = query.order_by(
-            ReportDispositionEvent.created_at.asc(),
-            ReportDispositionEvent.id.asc(),
-        ).all()
+        judged_ids = [
+            report.id
+            for report in reports
+            if getattr(report, "has_dispositions", None) is not False
+        ]
+        events: list[ReportDispositionEvent] = []
+        if judged_ids:
+            query = session.query(ReportDispositionEvent).filter(
+                ReportDispositionEvent.report_id.in_(judged_ids)
+            )
+            events = query.order_by(
+                ReportDispositionEvent.created_at.asc(),
+                ReportDispositionEvent.id.asc(),
+            ).all()
         by_report: dict[str, list[ReportDispositionEvent]] = {}
         for event in events:
             by_report.setdefault(str(event.report_id), []).append(event)
@@ -438,7 +470,7 @@ class ReportQueries:
                 owner = require_report_owner(owner_user_id)
                 if owner is not None:
                     query = query.filter(Report.user_id == owner)
-                report = query.first()
+                report = self._with_detail_state(query).first()
 
                 if not report:
                     return None
