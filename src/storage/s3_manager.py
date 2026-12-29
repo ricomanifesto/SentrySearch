@@ -7,7 +7,11 @@ import boto3
 from botocore.exceptions import ClientError
 from botocore.config import Config
 from .config import is_deployed
+from .retained_content import MAX_CONTENT_READS
 import logging
+from collections.abc import Generator
+from contextlib import contextmanager
+from threading import Condition
 from typing import Dict, Any
 import json
 import hashlib
@@ -16,6 +20,9 @@ from datetime import datetime, timezone
 logger = logging.getLogger(__name__)
 MAX_RETAINED_OBJECT_BYTES = 10 * 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 65_536
+# Shared by large files only: room for four of the largest size at a time.
+MAX_BYTES_BEING_READ = 4 * MAX_RETAINED_OBJECT_BYTES
+_LARGE_FILE_BYTES = MAX_BYTES_BEING_READ // MAX_CONTENT_READS
 
 # Try to load environment variables if available
 try:
@@ -24,6 +31,34 @@ try:
     load_dotenv()
 except ImportError:
     pass
+
+
+class ReadBudget:
+    """Make large downloads take turns, so that parallel reads cannot fill memory."""
+
+    def __init__(self, limit: int = MAX_BYTES_BEING_READ, max_wait: float = 5.0):
+        self.free = limit
+        self._max_wait = max_wait
+        self._changed = Condition()
+
+    @contextmanager
+    def reserve(self, size: int) -> Generator[None, None, None]:
+        """Wait for room if the file is large, but go ahead after a while if others stall."""
+        if size <= _LARGE_FILE_BYTES:
+            yield
+            return
+        with self._changed:
+            self._changed.wait_for(lambda: self.free >= size, self._max_wait)
+            self.free -= size
+        try:
+            yield
+        finally:
+            with self._changed:
+                self.free += size
+                self._changed.notify_all()
+
+
+_read_budget = ReadBudget()
 
 
 class S3StorageManager:
@@ -65,6 +100,7 @@ class S3StorageManager:
                 config=Config(
                     connect_timeout=5,
                     read_timeout=30,
+                    max_pool_connections=MAX_CONTENT_READS,
                     retries={"mode": "standard", "total_max_attempts": 3},
                 ),
             )
@@ -136,41 +172,43 @@ class S3StorageManager:
         try:
             response = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
             body = response["Body"]
-            try:
-                content_length = response.get("ContentLength")
-                if isinstance(content_length, int) and content_length > max_bytes:
-                    raise ValueError(
-                        f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
-                    )
-                chunks: list[bytes] = []
-                total = 0
-                while True:
-                    remaining_limit = (max_bytes + 1) - total
-                    read_size = min(_DOWNLOAD_CHUNK_BYTES, remaining_limit)
-                    try:
-                        chunk = body.read(read_size)
-                    except TypeError:
-                        chunk = body.read()
+            content_length = response.get("ContentLength")
+            size = content_length if isinstance(content_length, int) else max_bytes
+            with _read_budget.reserve(min(size, max_bytes)):
+                try:
+                    if isinstance(content_length, int) and content_length > max_bytes:
+                        raise ValueError(
+                            f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
+                        )
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        remaining_limit = (max_bytes + 1) - total
+                        read_size = min(_DOWNLOAD_CHUNK_BYTES, remaining_limit)
+                        try:
+                            chunk = body.read(read_size)
+                        except TypeError:
+                            chunk = body.read()
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ValueError(
+                                    f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
+                                )
+                            chunks.append(chunk)
+                            break
+                        if not chunk:
+                            break
                         total += len(chunk)
                         if total > max_bytes:
                             raise ValueError(
                                 f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
                             )
                         chunks.append(chunk)
-                        break
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise ValueError(
-                            f"S3 object {s3_key} exceeded maximum retained size of {max_bytes} bytes"
-                        )
-                    chunks.append(chunk)
-            finally:
-                close = getattr(body, "close", None)
-                if callable(close):
-                    close()
-            content = b"".join(chunks).decode("utf-8")
+                finally:
+                    close = getattr(body, "close", None)
+                    if callable(close):
+                        close()
+                content = b"".join(chunks).decode("utf-8")
             logger.info("Downloaded content: %s", s3_key)
             return content
         except ClientError as e:

@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from threading import BoundedSemaphore, Lock
 from typing import Callable, Iterable
 
+# Reads at once for the whole process. Eight times as many may wait for a turn.
+MAX_CONTENT_READS = 16
+
 
 class RetainedContentUnavailable(RuntimeError):
     """Eligibility cannot be established; this is not a policy exclusion."""
@@ -34,7 +37,7 @@ class RetainedContentReader:
     def __init__(
         self,
         *,
-        max_workers: int = 4,
+        max_workers: int = MAX_CONTENT_READS,
         timeout_seconds: float = 5.0,
         max_waiters: int | None = None,
     ):
