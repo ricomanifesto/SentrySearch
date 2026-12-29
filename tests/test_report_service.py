@@ -879,7 +879,9 @@ def test_evaluation_verdict_sort_expression_ranks_verdicts_with_nulls_last():
     compiled_asc = compile_sort("evaluation_verdict", "asc")
 
     assert "CASE" in compiled_desc
-    assert "reports.quality_assessment ->>" in compiled_desc
+    assert compiled_desc.count("reports.quality_assessment") == 1
+    # Without this OFFSET the planner puts the decoding back into every field read.
+    assert compiled_desc.count("OFFSET") == 1
     assert "DESC NULLS LAST" in compiled_desc
     assert "ASC NULLS LAST" in compiled_asc
 
@@ -906,6 +908,12 @@ def test_evaluation_verdict_filter_expressions_cover_v2_legacy_and_unrecorded():
         )
         for token in expected_tokens:
             assert token in compiled
+        assert compiled.count("reports.quality_assessment") == 1
+
+    legacy_only = ReportFilters(evaluation_verdicts=(EvaluationVerdict.LEGACY_LIKERT,))
+    clauses = ReportStorageService._report_filter_expressions(legacy_only)
+    # A clause of its own lets the database skip unscored reports before decoding them.
+    assert "reports.quality_score IS NOT NULL" in [str(clause) for clause in clauses]
 
 
 def test_append_report_disposition_accepts_v2_binary_evaluated_report_with_null_quality_score():
@@ -1194,7 +1202,9 @@ def test_get_dashboard_review_counts_aggregates_in_one_query_when_reconciled():
     assert "reports.reader_state_version IS DISTINCT FROM" in statements[0]
     assert "reports.user_id =" in statements[0]
     assert "report_artifacts.policy_status" in statements[0]
-    assert "reports.quality_assessment ->>" in statements[0]
+    assert statements[0].count("reports.quality_assessment") == 1
+    # One OFFSET keeps the decoded evaluation, the other the list of verdicts.
+    assert statements[0].count("OFFSET") == 2
 
 
 def test_get_dashboard_review_counts_matches_analytics_review_and_verdict_overview_with_unreconciled_rows():

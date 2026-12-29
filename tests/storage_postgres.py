@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import os
+import random
 import uuid
 import subprocess
 import sys
@@ -12,15 +13,16 @@ from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, event, insert, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.report_idempotency import derive_idempotent_report_id
-from src.domain.reports import ReportSortField, SortOrder
+from src.domain.reports import EvaluationVerdict, ReportSortField, SortOrder
 from src.storage.database import DatabaseManager
 from src.storage.models import Report
 from src.storage.report_service import ReportStorageService
+from tests.test_analytics_assessment_fields import assert_stored_verdicts, insert_evaluated_reports
 from tests.test_report_sort_ties import expected_order, paged_ids, tied_reports
 
 # The restricted application role's grants; docs/storage-release.md lists them.
@@ -602,6 +604,84 @@ def test_analytics_reads_two_evaluation_fields_unless_status_is_derived(database
 
     assert_analytics_answer(service)
     assert_evaluations_read(service)
+
+
+def assert_large_evaluation_is_read_once(service: ReportStorageService, engine: Engine) -> None:
+    """Compare the pages each statement touches with one plain read of the same evaluation."""
+
+    # Random text does not compress, so the evaluation fills many pages of its own.
+    detail = random.Random(1).randbytes(300_000).hex()
+    with engine.begin() as conn:
+        conn.execute(
+            insert(Report).values(
+                tool_name="large",
+                threat_type="large",
+                user_id="large",
+                status="completed",
+                evaluation_status="completed",
+                quality_assessment={
+                    "evaluation_schema_version": 2,
+                    "verdict": "fail",
+                    "detail": detail,
+                },
+                review_status="needs_attention",
+                reader_state_version=1,
+            )
+        )
+        conn.execute(text("ANALYZE reports"))
+
+    def pages(conn: Connection, statement: str, parameters: Any) -> int:
+        plan = conn.exec_driver_sql(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, parameters
+        ).scalar_one()[0]["Plan"]
+        return plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+
+    seen: list[tuple[str, Any]] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        if "quality_assessment" in statement:
+            seen.append((statement, parameters))
+
+    requests = {
+        "review counts": lambda: service.get_dashboard_review_counts(user_id="large"),
+        "dashboard": lambda: service.get_dashboard_aggregates(user_id="large", windows={"all": {}}),
+        "filter": lambda: service.count_reports(
+            user_id="large",
+            evaluation_verdicts=[EvaluationVerdict.PASS, EvaluationVerdict.FAIL],
+        ),
+        "legacy filter": lambda: service.count_reports(
+            user_id="large", evaluation_verdicts=[EvaluationVerdict.LEGACY_LIKERT]
+        ),
+    }
+    statements = {}
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for name, request in requests.items():
+            seen.clear()
+            request()
+            [statements[name]] = seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    with engine.connect() as conn:
+        once = pages(
+            conn, "SELECT quality_assessment ->> 'verdict' FROM reports WHERE user_id = 'large'", ()
+        )
+        assert once > 50
+        for name, statement in statements.items():
+            # An unscored report cannot be a legacy one, so its evaluation stays unread.
+            limit = 0.5 if name == "legacy filter" else 1.8
+            assert pages(conn, *statement) < limit * once, name
+
+
+def test_verdicts_match_malformed_evaluations_and_read_each_one_once(database):
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_evaluated_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    assert_stored_verdicts(service)
+    assert_large_evaluation_is_read_once(service, database.engine)
 
 
 def test_filter_options_take_one_statement_and_stay_with_their_owner(database):

@@ -16,6 +16,7 @@ from src.core.report_content_policy import ARTIFACT_POLICY_VERSION
 from src.domain.reports import READER_STATE_VERSION
 from src.storage.models import Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
+from tests.test_analytics_assessment_fields import add_jsonb_functions
 
 # Unscored reports, both edges of every bucket, and one score on each side of the range.
 OWNER_SCORES = [
@@ -96,6 +97,7 @@ def engine() -> Iterator[Engine]:
         "connect",
         lambda connection, _record: connection.create_function("width_bucket", 4, _width_bucket),
     )
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for model in (Report, ReportArtifact, ReportDispositionEvent):
             table = model.__table__

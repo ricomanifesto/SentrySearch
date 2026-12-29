@@ -766,7 +766,7 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     assert len(executed_sql) == 1
     assert "FILTER (WHERE" in executed_sql[0]
     assert "reports.reader_state_version IS DISTINCT FROM" in executed_sql[0]
-    assert "reports.quality_assessment ->>" in executed_sql[0]
+    assert executed_sql[0].count("reports.quality_assessment") == 1
     assert "width_bucket(" in executed_sql[0]
 
     assert aggregates["window_counts"] == {
