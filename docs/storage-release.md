@@ -192,6 +192,10 @@ backfill). It recomputes every artifact whose stored version is older, plus any
 - Pool acquisition and connection setup use 5-second limits. Application
   connections use a 10-second statement limit and 3-second lock-wait limit.
   Release and readiness transactions override those statement/lock limits locally.
+- Read sessions run in autocommit: they send no `BEGIN` or `ROLLBACK`, and a write
+  made inside one is saved at once. Automatic prepared statements are disabled for
+  every session, because a transaction-mode pooler shares server connections
+  between clients and their statement names collide.
 - Bound SQL parameters are hidden. Connection, readiness, and release diagnostics
   omit raw driver errors. This is not a repository-wide log-redaction audit.
 

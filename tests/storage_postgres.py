@@ -227,6 +227,56 @@ def test_release_cli_in_separate_process(database):
     )
 
 
+def test_configured_engine_autocommits_reads_and_keeps_no_prepared_statements(
+    database, monkeypatch
+):
+    database.migrate_schema()
+    for key, value in {
+        "ENVIRONMENT": "test",
+        "DB_HOST": str(database.engine.url.query["host"]),
+        "DB_NAME": str(database.engine.url.database),
+        "DB_USER": "postgres",
+        "DB_PASSWORD": "",
+        "DB_PORT": "5432",
+        "DB_SSLMODE": "disable",
+        "DB_SSLROOTCERT": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+    served = DatabaseManager()
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = served
+    prepared = text("SELECT count(*) FROM pg_prepared_statements")
+    backend = text("SELECT pg_backend_pid()")
+
+    def autocommits(session) -> bool:
+        return session.connection().connection.driver_connection.autocommit
+
+    try:
+        # Psycopg would prepare each of these statements on its sixth run.
+        for _ in range(12):
+            service.list_reports_page(limit=5, user_id="owner")
+        with served.get_read_session() as session:
+            assert autocommits(session) is True
+            assert session.scalar(prepared) == 0
+            reader = session.scalar(backend)
+        with served.get_session() as session:
+            assert session.scalar(backend) == reader
+            assert autocommits(session) is False
+            assert session.scalar(text("SHOW transaction_isolation")) == "read committed"
+        for _ in range(12):
+            with served.get_session() as session:
+                session.query(Report).filter(Report.tool_name == "Synthetic").count()
+        with served.get_read_session() as session:
+            assert session.scalar(prepared) == 0
+
+        # A kept statement would fail here: "cached plan must not change result type".
+        with database.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE reports ALTER COLUMN tool_name TYPE text"))
+        assert service.list_reports_page(limit=5, user_id="owner") == ([], 0)
+    finally:
+        served.engine.dispose()
+
+
 def _apply_revision_one_only(database) -> None:
     from src.storage.schema import REVISIONS
 
