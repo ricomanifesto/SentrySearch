@@ -739,7 +739,11 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   await sliverRow.locator('summary', { hasText: 'S2' }).first().click();
   await sliverRow.getByRole('link', { name: 'Inspect source S2' }).first().click();
   await page.getByRole('heading', { name: 'Sliver C2' }).waitFor();
-  await page.waitForFunction(() => document.activeElement?.id === 'source-S2');
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.id === 'source-S2' &&
+      document.activeElement.getAttribute('data-active-source') === 'true',
+  );
   assert.equal(
     await page.evaluate(() => document.getElementById('source-S2')?.getAttribute('data-active-source')),
     'true',
@@ -759,7 +763,11 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   await page.getByRole('heading', { name: 'Brute Ratel C4' }).waitFor();
   await bruteRow.locator('summary', { hasText: 'S1' }).first().click();
   await bruteRow.getByRole('link', { name: 'Inspect source S1' }).first().click();
-  await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.id === 'source-S1' &&
+      document.activeElement.getAttribute('data-active-source') === 'true',
+  );
   assert.equal(
     await page.evaluate(() => document.getElementById('source-S1')?.getAttribute('data-active-source')),
     'true',
@@ -784,7 +792,12 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
     .locator('[data-contract="Report.OperationalAnchors.v1"] a[href="#source-S1"]')
     .first()
     .click();
-  await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+  // Native fragment focus can precede the hashchange handler that marks the source active.
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.id === 'source-S1' &&
+      document.activeElement.getAttribute('data-active-source') === 'true',
+  );
   assert.equal(
     await page.evaluate(() => document.getElementById('source-S1')?.getAttribute('data-active-source')),
     'true',
