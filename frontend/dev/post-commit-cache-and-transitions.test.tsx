@@ -197,16 +197,15 @@ test('pruneDeletedReportFromCache removes detail, prunes paginated lists, leaves
 });
 
 // ---------------------------------------------------------------------------
-// 4. Metadata-only post-commit reconciliation & evaluation retry pending patch
+// 4. Post-commit re-read & evaluation retry pending patch
 // ---------------------------------------------------------------------------
 
-test('reconcileReportDetailMetadata updates backend-owned fields while preserving cached markdown without re-fetching content', async () => {
+test('reconcileReportDetailMetadata replaces the cached report with the re-read one', async () => {
   const client = createAppQueryClient();
-  const cachedMarkdown = '# Cached Narrative\n\nFull report body already loaded.';
   const initialDetail: ReportDetail = {
     ...SAMPLE_REPORT,
     id: 'rep-meta-1',
-    markdown_content: cachedMarkdown,
+    markdown_content: '# Cached Narrative',
     review_status: 'reviewable',
     analyst_disposition: 'unreviewed',
     eligible_for_judgment: true,
@@ -225,10 +224,9 @@ test('reconcileReportDetailMetadata updates backend-owned fields while preservin
     is_current: true,
   };
 
-  // FastAPI returns markdown_content: null when include_content=false
-  const backendMetadata = {
+  const backendReport: ReportDetail = {
     ...initialDetail,
-    markdown_content: null as unknown as string | undefined,
+    markdown_content: '# Current Narrative',
     analyst_disposition: 'accepted' as const,
     eligible_for_handoff: true,
     current_disposition: backendDispositionEvent,
@@ -241,37 +239,18 @@ test('reconcileReportDetailMetadata updates backend-owned fields while preservin
 
     const result = await reconcileReportDetailMetadata(client, 'rep-meta-1', async () => {
       fetchCalls += 1;
-      return backendMetadata;
+      return backendReport;
     });
 
     assert.equal(fetchCalls, 1);
-    assert.ok(result);
-
-    const updated = client.getQueryData<ReportDetail>(['report', 'rep-meta-1']);
-    assert.ok(updated);
-    assert.equal(updated.markdown_content, cachedMarkdown);
-    assert.equal(updated.analyst_disposition, 'accepted');
-    assert.equal(updated.eligible_for_handoff, true);
-    assert.equal(updated.current_disposition?.id, 'disp-1');
-    assert.equal(updated.disposition_history.length, 1);
-
-    // When cache was empty and backend returns markdown_content, it is stored directly
-    const freshMarkdown = '# Fresh Markdown';
-    await reconcileReportDetailMetadata(client, 'rep-meta-fresh', async () => ({
-      ...initialDetail,
-      id: 'rep-meta-fresh',
-      markdown_content: freshMarkdown,
-    }));
-    assert.equal(
-      client.getQueryData<ReportDetail>(['report', 'rep-meta-fresh'])?.markdown_content,
-      freshMarkdown,
-    );
+    assert.equal(result, backendReport);
+    assert.deepEqual(client.getQueryData(['report', 'rep-meta-1']), backendReport);
   } finally {
     client.clear();
   }
 });
 
-test('reconcileReportDetailMetadata falls back to invalidation when metadata refetch rejects', async () => {
+test('reconcileReportDetailMetadata falls back to invalidation when the re-read rejects', async () => {
   const client = createAppQueryClient();
   const invalidatedKeys: unknown[][] = [];
   const originalInvalidate = client.invalidateQueries.bind(client);
@@ -448,7 +427,7 @@ test('generate and report detail routes wire post-commit cache helpers without p
   assert.match(detailSource, /applyEvaluationRetryPending\(/);
   const retry = detailSource.slice(detailSource.indexOf('const evaluationMutation'), detailSource.indexOf('const dispositionMutation'));
   assert.match(detailSource, /queryFn: \(\{ signal \}\) => api\.getReport\(reportId, true, \{ signal \}\)/);
-  assert.doesNotMatch(retry, /reconcileReportDetailMetadata|getReport\(reportId, false\)/);
-  assert.match(detailSource, /api\.getReport\(reportId, false\)/);
+  assert.doesNotMatch(retry, /reconcileReportDetailMetadata/);
+  assert.doesNotMatch(detailSource, /getReport\(reportId, false\)/);
   assert.doesNotMatch(detailSource, /useOptimistic/);
 });
