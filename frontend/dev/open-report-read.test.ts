@@ -7,6 +7,31 @@ import { briefingFixture } from './briefing-fixture';
 const ORIGIN = 'http://workspace.test';
 const REPORT = { ...briefingFixture(), id: 'archive-audit', tool_name: 'Archive audit' };
 const REPORT_PATH = `/reports/${REPORT.id}`;
+const JUDGEABLE = {
+  ...REPORT,
+  evaluation_status: 'completed',
+  evaluation_verdict: 'pass',
+  evaluation_attempts: 1,
+  review_status: 'reviewable',
+  eligible_for_judgment: true,
+  analyst_disposition: 'unreviewed',
+  current_disposition: null,
+  disposition_history: [],
+};
+const JUDGMENT = {
+  id: 'judgment-1',
+  disposition: 'needs_revision',
+  note: null,
+  evaluation_attempt: 1,
+  created_at: '2026-07-17T10:00:00Z',
+  is_current: true,
+};
+const JUDGED = {
+  ...JUDGEABLE,
+  analyst_disposition: JUDGMENT.disposition,
+  current_disposition: JUDGMENT,
+  disposition_history: [JUDGMENT],
+};
 const LIST_TITLE = { from: '/reports', link: REPORT.tool_name };
 const LINKS = [LIST_TITLE, { from: '/reports', link: 'Open record' }, { from: '/dashboard', link: REPORT.tool_name }];
 
@@ -30,6 +55,25 @@ before(async () => {
         import ReportsPage from './src/app/reports/page';
         import Dashboard from './src/app/dashboard/page';
         import ReportDetailPage from './src/app/reports/[id]/page';
+        import SignInPage from './src/app/auth/signin/page';
+        import { REPORT_REPLICA_DB_NAME, REPORT_REPLICA_STORE_NAME } from './src/lib/local-report-cache';
+
+        // Keeps the offline copy busy, as another tab can, so that sign-out waits to empty it.
+        window.holdOfflineCopy = () => new Promise((resolve) => {
+          const opening = indexedDB.open(REPORT_REPLICA_DB_NAME);
+          opening.onsuccess = () => {
+            const store = opening.result.transaction(REPORT_REPLICA_STORE_NAME, 'readwrite').objectStore(REPORT_REPLICA_STORE_NAME);
+            let held = true;
+            window.releaseOfflineCopy = () => { held = false; };
+            const wait = () => { if (held) store.count().onsuccess = wait; else opening.result.close(); };
+            wait();
+            resolve();
+          };
+        });
+        window.alerts = [];
+        new MutationObserver(() => {
+          for (const alert of document.querySelectorAll('[role="alert"]')) window.alerts.push(alert.textContent);
+        }).observe(document, { childList: true, subtree: true });
 
         const router = { back() {}, forward() {}, refresh() {}, push() {}, prefetch() {},
           replace(url) { window.replacedWith = url; } };
@@ -47,6 +91,7 @@ before(async () => {
               <Navigation />
               {path === '/reports' && <ReportsPage />}
               {path === '/dashboard' && <Dashboard />}
+              {path === '/auth/signin' && <SignInPage />}
               {path.startsWith('/reports/') && (
                 <PathParamsContext.Provider value={{ id: path.split('/')[2] }}><ReportDetailPage /></PathParamsContext.Provider>
               )}
@@ -85,6 +130,7 @@ before(async () => {
       'process.env.NEXT_PUBLIC_API_URL': '"/backend"',
       'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://session.test"',
       'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test"',
+      'process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY': '"test"',
     },
   });
   script = bundle.outputFiles[0].text;
@@ -103,6 +149,9 @@ declare global {
     replacedWith?: string;
     savedReports: () => number;
     deliverShell: () => void;
+    holdOfflineCopy: () => Promise<void>;
+    releaseOfflineCopy: () => void;
+    alerts: string[];
   }
 }
 
@@ -126,14 +175,15 @@ function backendReply(path: string) {
   return { reports: [REPORT], pagination: { page: 1, limit: 20, total: 1, pages: 1 } };
 }
 
-/** Opens a workspace page. Report reads and sign-outs wait in `reads` and `signOuts` until a test answers them. */
-async function open(from: string) {
+/** Opens a page. Report reads, judgments, sign-ins and sign-outs wait in the returned lists until a test answers them. */
+async function open(from: string, session: ReturnType<typeof sessionFor> | null = sessionFor('first-reader')) {
   const context = await browser.newContext();
-  const session = sessionFor('first-reader');
-  await context.addCookies([cookieFor(session)]);
+  if (session) await context.addCookies([cookieFor(session)]);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const reads: Route[] = [];
+  const judgments: Route[] = [];
+  const signIns: Route[] = [];
   const signOuts: Route[] = [];
   const errors: Error[] = [];
   page.on('pageerror', (error) => errors.push(error));
@@ -143,8 +193,17 @@ async function open(from: string) {
       await route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
     } else if (pathname === '/auth/v1/logout') {
       signOuts.push(route);
+    } else if (pathname === '/auth/v1/token') {
+      signIns.push(route);
+    } else if (pathname.startsWith('/turnstile/')) {
+      await route.fulfill({
+        contentType: 'text/javascript',
+        body: "window.turnstile = { render(_, { callback }) { callback('passed'); return 'check'; }, reset() {}, remove() {} };",
+      });
     } else if (origin !== ORIGIN) {
       await route.abort();
+    } else if (pathname.endsWith('/dispositions')) {
+      judgments.push(route);
     } else if (pathname.startsWith('/backend/api/reports/')) {
       reads.push(route);
     } else {
@@ -153,7 +212,7 @@ async function open(from: string) {
   });
   await page.goto(ORIGIN + from);
   await page.addScriptTag({ content: script });
-  return { context, page, reads, signOuts, errors };
+  return { context, page, reads, judgments, signIns, signOuts, errors };
 }
 
 /** Another tab announces an account change the way the session library does. */
@@ -279,12 +338,13 @@ for (const next of ['signed out', 'another account'] as const) {
 
 /** Uses the page's own sign-out button, with the report link followed in the same tick if asked. */
 async function signOut(page: Page, signOuts: Route[], followLink = false) {
-  const link = await reportLink(page, LIST_TITLE.link).elementHandle();
+  const link = followLink ? await reportLink(page, LIST_TITLE.link).elementHandle() : null;
+  const earlier = signOuts.length;
   await page.getByRole('button', { name: 'Sign out' }).evaluate((button, other) => {
     (button as HTMLElement).click();
     (other as HTMLElement | null)?.click();
-  }, followLink ? link : null);
-  while (signOuts.length === 0) await settle(page);
+  }, link);
+  while (signOuts.length === earlier) await settle(page);
 }
 
 const answerSignOut = (route: Route, status: number) => (
@@ -349,6 +409,7 @@ test('an ordinary sign-out empties memory and goes to sign-in without another re
 for (const refreshed of [false, true]) {
   test(`after a failed sign-out${refreshed ? ' and a token refresh' : ''}, memory lasts until another account takes over`, async () => {
     const { context, page, reads, signOuts, errors } = await open('/reports');
+    await reportLink(page, LIST_TITLE.link).waitFor();
     await signOut(page, signOuts);
     await answerSignOut(signOuts[0], 500);
     await settle(page);
@@ -373,3 +434,150 @@ for (const refreshed of [false, true]) {
     await context.close();
   });
 }
+
+/** Opens a report from the list and chooses a judgment without recording it. */
+async function openForJudgment() {
+  const workspace = await open('/reports');
+  const { page, reads } = workspace;
+  await reportLink(page, LIST_TITLE.link).click();
+  await navigated(page);
+  while (reads.length === 0) await settle(page);
+  await reads[0].fulfill({ json: JUDGEABLE });
+  await deliverShell(page);
+  await page.getByRole('radio', { name: /Needs revision/ }).check();
+  return workspace;
+}
+
+/** Clicks the page's own sign-out and judgment buttons in the same tick, while sign-out still has to empty the offline copy. */
+async function judgeDuringSignOut({ page, judgments }: Awaited<ReturnType<typeof open>>) {
+  await page.evaluate(() => window.holdOfflineCopy());
+  const record = await page.getByRole('button', { name: 'Record judgment' }).elementHandle();
+  await page.getByRole('button', { name: 'Sign out' }).evaluate((button, other) => {
+    (button as HTMLElement).click();
+    (other as HTMLElement).click();
+  }, record);
+  while (judgments.length === 0) await settle(page);
+}
+
+/** Records a judgment after a sign-out that failed, and leaves the re-read that follows it unanswered. */
+async function judgeAfterFailedSignOut({ page, reads, judgments, signOuts }: Awaited<ReturnType<typeof open>>) {
+  await signOut(page, signOuts);
+  await answerSignOut(signOuts[0], 500);
+  await settle(page);
+  await page.getByRole('button', { name: 'Record judgment' }).click();
+  while (judgments.length === 0) await settle(page);
+  // Sign-out emptied memory, so the page also reads the report for itself.
+  await answerReads(reads, JUDGEABLE);
+  const earlier = reads.length;
+  await judgments[0].fulfill({ json: JUDGMENT });
+  while (reads.length === earlier) await settle(page);
+}
+
+/** Answers every report read so far. The browser may already have dropped some, and the first may have an answer. */
+async function answerReads(reads: Route[], report: unknown) {
+  for (const read of reads) await read.fulfill({ json: report }).catch(() => undefined);
+}
+
+const recorded = (page: Page) => page.getByText('Judgment history · 1');
+
+test('the re-read after a judgment recorded as sign-out starts leaves no report in memory', async () => {
+  const workspace = await openForJudgment();
+  const { context, page, reads, judgments, signOuts, errors } = workspace;
+  await judgeDuringSignOut(workspace);
+  await judgments[0].fulfill({ json: JUDGMENT });
+  await settle(page);
+  assert.equal(signOuts.length, 0, 'the re-read starts before the session ends');
+  await page.evaluate(() => window.releaseOfflineCopy());
+  while (signOuts.length === 0) await settle(page);
+  await answerSignOut(signOuts[0], 204);
+  await atSignIn(page);
+  await answerReads(reads, JUDGED);
+  await settle(page);
+  assert.equal(await savedReports(page), 0);
+  assert.equal(judgments.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a judgment without an answer when sign-out completes shows no error and is not sent again', async () => {
+  const workspace = await openForJudgment();
+  const { context, page, judgments, signOuts, errors } = workspace;
+  await judgeDuringSignOut(workspace);
+  await page.evaluate(() => window.releaseOfflineCopy());
+  while (signOuts.length === 0) await settle(page);
+  await answerSignOut(signOuts[0], 204);
+  await atSignIn(page);
+  await judgments[0].fulfill({ json: JUDGMENT }).catch(() => undefined);
+  await settle(page);
+  assert.equal(await savedReports(page), 0);
+  assert.equal(judgments.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a judgment recorded during a sign-out that fails is saved once and shown', async () => {
+  const workspace = await openForJudgment();
+  const { context, page, reads, judgments, signOuts, errors } = workspace;
+  await judgeDuringSignOut(workspace);
+  await page.evaluate(() => window.releaseOfflineCopy());
+  while (signOuts.length === 0) await settle(page);
+  await answerSignOut(signOuts[0], 500);
+  await judgments[0].fulfill({ json: JUDGMENT });
+  await settle(page);
+  await answerReads(reads, JUDGED);
+  await recorded(page).waitFor();
+  assert.equal(judgments.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a second sign-out that completes after a failed one leaves no report in memory', async () => {
+  const workspace = await openForJudgment();
+  const { context, page, reads, judgments, signOuts, errors } = workspace;
+  await judgeAfterFailedSignOut(workspace);
+  await signOut(page, signOuts);
+  await answerSignOut(signOuts[1], 204);
+  await atSignIn(page);
+  await answerReads(reads, JUDGED);
+  await settle(page);
+  assert.equal(await savedReports(page), 0);
+  assert.equal(judgments.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('a second sign-out that also fails keeps the saved judgment on the page', async () => {
+  const workspace = await openForJudgment();
+  const { context, page, reads, judgments, signOuts, errors } = workspace;
+  await judgeAfterFailedSignOut(workspace);
+  await signOut(page, signOuts);
+  await answerSignOut(signOuts[1], 500);
+  await settle(page);
+  await answerReads(reads, JUDGED);
+  await recorded(page).waitFor();
+  assert.equal(judgments.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('repeated signed-out events leave the sign-in page and its running request alone', async () => {
+  const { context, page, signIns, errors } = await open('/auth/signin', null);
+  await page.getByLabel('Email').fill('second-reader@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  while (signIns.length === 0) await settle(page);
+  await announce(context, 'SIGNED_OUT', null);
+  await announce(context, 'SIGNED_OUT', null);
+  await settle(page);
+  await signIns[0].fulfill({ headers: { 'access-control-allow-origin': '*' }, json: sessionFor('second-reader') });
+  await page.waitForFunction(() => window.replacedWith === '/dashboard');
+  assert.equal(signIns.length, 1);
+  assert.deepEqual(await page.evaluate(() => window.alerts), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});

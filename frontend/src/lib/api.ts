@@ -393,14 +393,15 @@ export class SentrySearchAPI {
 
   setActiveUserId(userId: string | null): void {
     const normalized = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
-    if (this.activeUserId === normalized) return;
+    // Sign-out clears the account when it starts and again when the session ends. Both stop requests.
+    if (normalized !== null && this.activeUserId === normalized) return;
     // Rotate on every boundary transition (including null -> user) so stale reads
     // cannot settle across sessions or leak cache.
     const reason: SessionAbortReason =
-      this.activeUserId === null
-        ? 'session_bound'
-        : normalized === null
-          ? 'signed_out'
+      normalized === null
+        ? 'signed_out'
+        : this.activeUserId === null
+          ? 'session_bound'
           : 'account_changed';
     this.session.abort(createSessionAbortReason(reason));
     this.session = new AbortController();
