@@ -838,6 +838,39 @@ def test_markdown_generation_redacts_internal_exception_detail():
     assert "SecretTool" not in markdown
 
 
+def test_report_list_omits_search_tags_the_dashboard_filter_cannot_reach(monkeypatch):
+    # The dashboard finds CVE reports with query=CVE-, which searches the title, category and
+    # threat type. Its matcher also reads search_tags. If list rows start carrying them, that
+    # filter has to cover tags too, or reports with a CVE only in a tag lose their match.
+    row = {
+        "id": "tagged-report",
+        "tool_name": "Example Appliance",
+        "category": "appliance",
+        "threat_type": "other",
+        "quality_score": None,
+        "created_at": datetime.now(timezone.utc),
+        "status": "completed",
+        "search_tags": ["cve-2026-138442"],
+    }
+    monkeypatch.setattr(api_main.report_service, "list_reports", lambda **kwargs: [row])
+    monkeypatch.setattr(api_main.report_service, "count_reports", lambda **kwargs: 1)
+    user = supabase_auth.AuthenticatedUser("analyst-user", "analyst@example.com", {})
+    monkeypatch.setitem(api_main.app.dependency_overrides, api_main.verify_jwt_token, lambda: user)
+
+    async def request_list():
+        transport = ASGITransport(app=api_main.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/api/reports?limit=100")
+
+    response = asyncio.run(request_list())
+
+    assert response.status_code == 200
+    assert [report["id"] for report in response.json()["reports"]] == ["tagged-report"]
+    assert (
+        "search_tags" not in response.json()["reports"][0]
+    ), "List rows now carry search_tags: widen the dashboard's CVE- report query to cover them"
+
+
 def test_search_reports_requires_auth_before_storage_read(monkeypatch):
     storage_called = False
 

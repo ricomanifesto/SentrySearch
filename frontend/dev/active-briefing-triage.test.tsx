@@ -17,7 +17,13 @@ import {
   ActiveBriefingTriage,
   ActiveBriefingTriageView,
 } from '../src/components/active-briefing-triage';
-import { api, createSessionAbortReason, DASHBOARD_ANALYTICS_QUERY_KEY } from '../src/lib/api';
+import {
+  api,
+  createSessionAbortReason,
+  DASHBOARD_ANALYTICS_QUERY_KEY,
+  SentrySearchAPI,
+} from '../src/lib/api';
+import type { PaginatedResponse, Report } from '../src/lib/api-contracts';
 import { parseSeedQueryParams } from '../src/lib/generate-submission-machine';
 import { createAppQueryClient, shouldRetryAppQuery } from '../src/lib/providers';
 import {
@@ -941,6 +947,76 @@ test('Dashboard keeps authenticated workspace queries behind AuthGuard, recovers
   } finally {
     sharedClient.clear();
   }
+});
+
+test('Dashboard requests only CVE-titled reports for workspace matches and links a mixed-case title', async (t) => {
+  const savedReports = [
+    { id: 'rep-loader', tool_name: 'Example Loader' },
+    { id: 'rep-mixed-case', tool_name: 'cVe-2026-138442 ServiceNow Profile' },
+  ];
+  const requests: URLSearchParams[] = [];
+  const server = new SentrySearchAPI({
+    adapter: async (config) => {
+      const params = new URL(config.url ?? '', 'http://localhost').searchParams;
+      requests.push(params);
+      // The list endpoint matches titles with a case-insensitive substring filter.
+      const query = (params.get('query') ?? '').toLowerCase();
+      const reports = savedReports.filter((report) =>
+        report.tool_name.toLowerCase().includes(query),
+      );
+      return {
+        config,
+        data: { reports, pagination: { page: 1, limit: 100, total: reports.length, pages: 1 } },
+        headers: {},
+        status: 200,
+        statusText: 'OK',
+      };
+    },
+  });
+  t.mock.method(api, 'listReports', server.listReports.bind(server));
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  t.after(() => client.clear());
+  client.setQueryData<PublicBriefingFeedsResult>([...ACTIVE_BRIEFING_SIGNALS_QUERY_KEY], {
+    status: 'ready',
+    digest: parseDigestSignalsEnvelope(makeDigestPayload([SAMPLE_GOING_WILD_SIGNAL]))!,
+    insight: null,
+    insightStatus: 'unavailable',
+  });
+
+  const renderDashboard = () =>
+    renderToStaticMarkup(
+      <AppRouterContext.Provider value={NOOP_ROUTER}>
+        <PathnameContext.Provider value="/dashboard">
+          <AuthContext.Provider
+            value={{ user: { id: 'user-a' }, loading: false } as AuthContextType}
+          >
+            <QueryClientProvider client={client}>
+              <Dashboard />
+            </QueryClientProvider>
+          </AuthContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>,
+    );
+
+  // Server rendering registers the page's query without running it, so run it here.
+  assert.match(renderDashboard(), />Not yet profiled</);
+  const workspaceQuery = client
+    .getQueryCache()
+    .find<PaginatedResponse<Report>>({ queryKey: ['reports', 'workspace-signal-index', 'user-a'] });
+  const fetched = await workspaceQuery?.fetch();
+
+  assert.deepEqual(
+    requests.map((params) => Object.fromEntries(params)),
+    [{ page: '1', limit: '100', query: 'CVE-' }],
+  );
+  assert.deepEqual(
+    fetched?.reports.map((report) => report.id),
+    ['rep-mixed-case'],
+  );
+  assert.match(renderDashboard(), /href="\/reports\/rep-mixed-case"[^>]*>In workspace<\/a>/);
 });
 
 test('defaultFetchPublicJsonGateway cancels chunked streams exceeding 1 MiB before EOF', async () => {
