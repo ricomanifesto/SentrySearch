@@ -22,6 +22,7 @@ from src.storage.report_service import (
     report_service,
 )
 from src.storage.database import db_manager
+from src.storage.error_logging import describe_error, log_exception
 from src.storage.retained_content import retained_content_reader
 from src.core.report_content_policy import (
     assert_public_fields_allowed,
@@ -243,9 +244,11 @@ def get_pagination_params(
     return PaginationParams(page=page, limit=limit, sort_by=sort_by, sort_order=sort_order)
 
 
-def internal_server_error(message: str, exc: Exception) -> HTTPException:
+def internal_server_error(
+    message: str, exc: Exception, report_id: str | None = None
+) -> HTTPException:
     """Log internal errors while returning a stable client-safe message."""
-    logger.exception("%s: %s", message, exc)
+    log_exception(logger, message if report_id is None else f"{message} {report_id!r}", exc)
     return HTTPException(status_code=500, detail=message)
 
 
@@ -794,7 +797,7 @@ async def get_report(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to get report", e)
+        raise internal_server_error("Failed to get report", e, report_id)
 
 
 @app.get("/api/reports/{report_id}/source-leads", response_model=SourceLeadsResponse)
@@ -858,7 +861,7 @@ async def get_report_source_leads(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to build source leads package", e)
+        raise internal_server_error("Failed to build source leads package", e, report_id)
 
 
 @app.post(
@@ -970,7 +973,7 @@ async def append_report_disposition(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to record analyst disposition", e)
+        raise internal_server_error("Failed to record analyst disposition", e, report_id)
 
 
 @app.post("/api/reports/{report_id}/evaluation", response_model=Dict[str, str])
@@ -1085,7 +1088,7 @@ async def retry_report_evaluation(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to retry report evaluation", e)
+        raise internal_server_error("Failed to retry report evaluation", e, report_id)
 
 
 def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
@@ -1255,7 +1258,7 @@ def run_report_generation(
     except GenerationLeaseLost:
         logger.info("Background generation no longer owns report %s", report_id)
     except ReportGenerationExecutionError as error:
-        logger.exception("Background generation failed for report %s", report_id)
+        log_exception(logger, f"Background generation failed for report {report_id}", error)
         try:
             failure = error.generation_failure
             report_service.mark_report_failed(
@@ -1265,7 +1268,7 @@ def run_report_generation(
                 failure=failure,
             )
         except Exception as mark_error:
-            logger.exception("Could not mark report %s failed: %s", report_id, mark_error)
+            log_exception(logger, f"Could not mark report {report_id} failed", mark_error)
 
 
 def run_background_evaluation(report_id: str, user_id: str) -> None:
@@ -1278,9 +1281,11 @@ def run_background_evaluation(report_id: str, user_id: str) -> None:
     except ContentPolicyExclusion:
         logger.info("Report %s is unavailable for generation under content policy", report_id)
     except Exception as error:
-        # The report is already saved. Log only the error type, because the
-        # message and traceback can hold SQL, connection details or report text.
-        logger.error("Evaluation did not finish for report %s: %s", report_id, type(error).__name__)
+        # The report is already saved. Log only error types and locations,
+        # because messages can hold SQL, connection details or report text.
+        logger.error(
+            "Evaluation did not finish for report %s: %s", report_id, describe_error(error)
+        )
 
 
 def run_report_evaluation(report_id: str, user_id: str) -> None:
@@ -1475,7 +1480,7 @@ async def delete_report(report_id: str, user: AuthenticatedUser = Depends(verify
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to delete report", e)
+        raise internal_server_error("Failed to delete report", e, report_id)
 
 
 # Search Endpoints
