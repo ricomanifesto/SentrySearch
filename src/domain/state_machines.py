@@ -204,6 +204,23 @@ class EvaluationLifecycleState:
         )
         return EvaluationTransition(state=next_state, applied=True)
 
+    def is_stalled(self, *, updated_at: datetime | None, now: datetime) -> bool:
+        """Whether a pending evaluation has gone a full lease without anyone working on it.
+
+        A retry must also be admissible, so readers and the retry share one rule.
+        """
+
+        if self.evaluation_status is not EvaluationStatus.PENDING:
+            return False
+        if not self.begin(now=now).applied:
+            return False
+        if self.evaluation_lease_id is not None:
+            return True
+        # Queued but never claimed. Allow normal startup before calling it stalled.
+        return updated_at is not None and (
+            updated_at + timedelta(seconds=EVALUATION_LEASE_SECONDS) <= now
+        )
+
     def claim(
         self,
         *,

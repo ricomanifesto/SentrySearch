@@ -1,5 +1,6 @@
 """SentrySearch FastAPI application."""
 
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 import logging
 import time
@@ -30,7 +31,7 @@ from src.core.report_content_policy import (
     reader_safe_threat_data,
 )
 from src.core.threat_profile_generator import ThreatProfileGenerator
-from src.core.report_evaluator import evaluate_saved_report
+from src.core.report_evaluator import SavedReportEvaluation, evaluate_saved_report
 from src.core.markdown_generator import generate_markdown
 from src.core.evidence_admissibility import (
     ContentPolicyExclusion,
@@ -189,6 +190,24 @@ def require_execution_admission() -> ExecutionMode:
     if mode == "paused":
         raise HTTPException(status_code=503, detail="New work is paused")
     return mode
+
+
+# Evaluations running in this process, by report, with the owner of each report.
+# A slow evaluation can outlive its lease, so the lease alone cannot show this.
+_running_evaluations: Dict[str, str] = {}
+
+
+def _with_evaluation_retry(report: Dict[str, Any], detail: ReportDetail) -> ReportDetail:
+    """Report a stalled evaluation as needed when a retry would be accepted."""
+
+    if report.get("_evaluation_stalled") and detail.id not in _running_evaluations:
+        try:
+            mode = require_execution_admission()
+        except HTTPException:
+            return detail
+        if mode == "legacy":
+            detail.review_status = ReviewStatus.NEEDS_EVALUATION
+    return detail
 
 
 @asynccontextmanager
@@ -771,7 +790,7 @@ async def get_report(
                 public_content=public,
                 include_content=include_content,
             )
-            return report, public, detail
+            return report, public, _with_evaluation_retry(report, detail)
 
         report, public_content, detail = await run_in_threadpool(_fetch_and_prepare)
         if detail is not None:
@@ -781,12 +800,13 @@ async def get_report(
 
         def _finalize_with_retained() -> ReportDetail:
             validate_retained_markdown(snapshot, public_content)
-            return build_report_detail(
+            detail = build_report_detail(
                 snapshot,
                 source_parser=get_report_sources,
                 public_content=public_content,
                 include_content=include_content,
             )
+            return _with_evaluation_retry(snapshot, detail)
 
         return await run_in_threadpool(_finalize_with_retained)
 
@@ -988,6 +1008,11 @@ async def retry_report_evaluation(
     try:
         access_scope = get_report_access_scope(user)
         restrict_owner = get_report_user_id(user) is not None
+        running_owner = _running_evaluations.get(report_id.lower())
+        if running_owner is not None and (not restrict_owner or running_owner == user.id):
+            raise HTTPException(
+                status_code=409, detail="This report is not available for evaluation retry"
+            )
 
         if _use_transactional_evaluation_retry():
             retry_result = await run_in_threadpool(
@@ -1290,14 +1315,28 @@ def run_background_evaluation(report_id: str, user_id: str) -> None:
 
 def run_report_evaluation(report_id: str, user_id: str) -> None:
     """Retry only the quality judge for an existing synthesized report."""
-    report_jobs.run_report_evaluation(
-        report_service,
-        report_id,
-        user_id,
-        reader_safe_threat_data=reader_safe_threat_data,
-        canonicalize_profile_sources=canonicalize_profile_sources,
-        evaluate_saved_report=evaluate_saved_report,
-    )
+    running_id = report_id.lower()
+    claimed = False
+
+    def evaluate(profile: Mapping[str, Any]) -> SavedReportEvaluation:
+        # Only the task that holds the lease gets here, never a duplicate request.
+        nonlocal claimed
+        claimed = True
+        _running_evaluations[running_id] = user_id
+        return evaluate_saved_report(profile)
+
+    try:
+        report_jobs.run_report_evaluation(
+            report_service,
+            report_id,
+            user_id,
+            reader_safe_threat_data=reader_safe_threat_data,
+            canonicalize_profile_sources=canonicalize_profile_sources,
+            evaluate_saved_report=evaluate,
+        )
+    finally:
+        if claimed:
+            _running_evaluations.pop(running_id, None)
 
 
 @app.post("/api/reports/idempotency/{idempotency_key}", response_model=Dict[str, str])

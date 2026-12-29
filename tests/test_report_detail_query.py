@@ -19,7 +19,12 @@ from src.core.report_content_policy import (
     public_report_content,
 )
 from src.domain.report_access import ReportAccessScope
-from src.storage.models import Report, ReportArtifact, ReportDispositionEvent
+from src.storage.models import (
+    Report,
+    ReportArtifact,
+    ReportDispositionEvent,
+    ReportRuntimeDispatch,
+)
 from src.storage.report_service import ReportStorageService
 
 CREATED_AT = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -137,7 +142,7 @@ def assert_detail_read(
 def engine() -> Iterator[Engine]:
     engine = create_engine("sqlite://")
     with engine.begin() as conn:
-        for model in (Report, ReportArtifact, ReportDispositionEvent):
+        for model in (Report, ReportArtifact, ReportDispositionEvent, ReportRuntimeDispatch):
             table = model.__table__
             columns = ", ".join(f'"{column.name}"' for column in table.columns)
             conn.execute(text(f'CREATE TABLE "{table.name}" ({columns})'))

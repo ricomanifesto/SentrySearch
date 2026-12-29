@@ -210,6 +210,9 @@ class Report(Base):
     )
     # Set only by reads that ask for it. None means unknown, so query the judgments.
     has_dispositions = query_expression()
+    # Set by the same reads, to tell a stalled evaluation from one in progress.
+    has_runtime_dispatch = query_expression()
+    read_at = query_expression()
 
     def to_dict(self):
         """Convert model to dictionary for API responses"""

@@ -38,6 +38,7 @@ from src.domain.reports import (
     coerce_evaluation_status,
     derive_generation_route_scope,
 )
+from src.domain.state_machines import EvaluationLifecycleState
 
 from .database import DatabaseManager, open_read_session
 from .error_logging import error_text
@@ -45,6 +46,7 @@ from .models import (
     Report,
     ReportArtifact,
     ReportDispositionEvent,
+    ReportRuntimeDispatch,
     ReportTag,
 )
 from .s3_manager import S3StorageManager
@@ -103,6 +105,12 @@ class ReportQueries:
             .correlate(Report)
             .exists()
         )
+        has_runtime_dispatch = (
+            select(ReportRuntimeDispatch.report_id)
+            .where(ReportRuntimeDispatch.report_id == Report.id)
+            .correlate(Report)
+            .exists()
+        )
         # (report_id, kind) is the primary key, so the join never repeats a report.
         return query.outerjoin(
             ReportArtifact,
@@ -110,6 +118,20 @@ class ReportQueries:
         ).options(
             contains_eager(Report.artifacts),
             with_expression(Report.has_dispositions, has_dispositions),
+            with_expression(Report.has_runtime_dispatch, has_runtime_dispatch),
+            with_expression(Report.read_at, func.now()),
+        )
+
+    @staticmethod
+    def _evaluation_stalled(report: Any) -> bool:
+        """Whether only a manual retry can finish this report's pending evaluation."""
+
+        read_at = getattr(report, "read_at", None)
+        # The worker already recovers reports that have a runtime dispatch.
+        if read_at is None or report.has_runtime_dispatch is not False:
+            return False
+        return EvaluationLifecycleState.from_persisted(report).is_stalled(
+            updated_at=report.updated_at or report.created_at, now=read_at
         )
 
     @staticmethod
@@ -181,6 +203,7 @@ class ReportQueries:
                 else None
             )
             report_dict["_markdown_artifact_policy"] = markdown_policy_state
+            report_dict["_evaluation_stalled"] = ReportQueries._evaluation_stalled(report)
             report_dict["analyst_disposition"] = (
                 current_event.disposition
                 if current_event is not None
