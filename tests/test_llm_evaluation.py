@@ -1340,7 +1340,7 @@ def test_saved_evaluation_refusal_stops_queued_requests_then_recovers(
         tasks = BackgroundTasks()
         response = await api.retry_report_evaluation("saved", tasks, owner)
         assert response["evaluation_status"] == "pending"
-        assert [task.func for task in tasks.tasks] == [api.run_report_evaluation]
+        assert [task.func for task in tasks.tasks] == [api.run_background_evaluation]
         await tasks()
 
     api.run_report_evaluation("saved", "other")
