@@ -377,14 +377,14 @@ function ExportWorkspace() {
           <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
             <div className="min-w-0 space-y-10 lg:col-span-2">
               <section className="border-t border-zinc-200 pt-6">
-                <h2 className="text-base font-semibold text-zinc-950">Package format</h2>
-                <div className="mt-4 divide-y divide-zinc-200 border-y border-zinc-200">
+                <h2 id="package-format-heading" className="text-base font-semibold text-zinc-950">Package format</h2>
+                <fieldset aria-labelledby="package-format-heading" className="mt-4 min-w-0 divide-y divide-zinc-200 border-y border-zinc-200">
                   {formatOptions.map((format) => {
                     const isSelected = config.format === format.value;
                     return (
                       <label
                         key={format.value}
-                        className={`block min-w-0 cursor-pointer border-l-4 py-4 pl-4 pr-3 text-left transition-colors ${
+                        className={`flex min-w-0 cursor-pointer items-start gap-3 border-l-4 py-4 pl-4 pr-3 text-left transition-colors ${
                           isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-zinc-100'
                         }`}
                       >
@@ -395,19 +395,21 @@ function ExportWorkspace() {
                           checked={config.format === format.value}
                           onChange={() => handleConfigChange('format', format.value)}
                           disabled={exportMutation.isPending}
-                          className="sr-only"
+                          className="mt-1 h-4 w-4 shrink-0 border-zinc-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <span className={`block text-sm font-medium ${isSelected ? 'text-blue-900' : 'text-zinc-950'}`}>{format.label}</span>
-                        <span className={`mt-1 block text-sm leading-6 ${isSelected ? 'text-blue-800' : 'text-zinc-600'}`}>{format.description}</span>
+                        <span className="min-w-0">
+                          <span className={`block text-sm font-medium ${isSelected ? 'text-blue-900' : 'text-zinc-950'}`}>{format.label}</span>
+                          <span className={`mt-1 block text-sm leading-6 ${isSelected ? 'text-blue-800' : 'text-zinc-600'}`}>{format.description}</span>
+                        </span>
                       </label>
                     );
                   })}
-                </div>
+                </fieldset>
               </section>
 
               <section className="border-t border-zinc-200 pt-6">
-                <h2 className="text-base font-semibold text-zinc-950">Package contents</h2>
-                <div className="mt-4 divide-y divide-zinc-200 border-y border-zinc-200">
+                <h2 id="package-contents-heading" className="text-base font-semibold text-zinc-950">Package contents</h2>
+                <fieldset aria-labelledby="package-contents-heading" className="mt-4 min-w-0 divide-y divide-zinc-200 border-y border-zinc-200">
                   {packageContentOptions.map((option) => (
                     <label
                       key={option.key}
@@ -427,7 +429,7 @@ function ExportWorkspace() {
                       />
                     </label>
                   ))}
-                </div>
+                </fieldset>
               </section>
 
               <section data-contract="Export.PackageScopeControls.v1" className="border-t border-zinc-200 pt-6">
@@ -463,7 +465,7 @@ function ExportWorkspace() {
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
                     <div className="flex items-center gap-3">
-                      <h2 className="text-base font-semibold text-zinc-950">Report selection</h2>
+                      <h2 id="report-selection-heading" className="text-base font-semibold text-zinc-950">Report selection</h2>
                       {isPlaceholderData ? (
                         <span role="status" aria-live="polite" className="text-sm text-zinc-500">
                           Updating…
@@ -494,6 +496,8 @@ function ExportWorkspace() {
                     </div>
                   ) : reportsData?.reports.length ? (
                     <div
+                      role="group"
+                      aria-labelledby="report-selection-heading"
                       aria-busy={isFetching}
                       className={`max-h-96 divide-y divide-zinc-200 overflow-y-auto border-y border-zinc-200 transition-opacity duration-150 ${
                         isPlaceholderData ? 'opacity-65' : ''

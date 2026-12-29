@@ -17,6 +17,7 @@ import type {
   AnalyticsDashboard,
   AnalyticsData,
   ExportConfig,
+  ReviewStatus,
   RoutePerformance,
   SearchFilters,
 } from '../src/lib/api-contracts';
@@ -37,7 +38,7 @@ import {
   defaultReportQuery,
 } from '../src/lib/report-query';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
-import { api, SentrySearchAPI } from '../src/lib/api';
+import { api, mapDashboardAnalyticsToActivities, SentrySearchAPI } from '../src/lib/api';
 import ReportsPage from '../src/app/reports/page';
 import AnalyticsPage from '../src/app/analytics/page';
 import GeneratePage from '../src/app/generate/page';
@@ -795,6 +796,39 @@ test('activity feed distinguishes an incomplete scan from an empty workspace', a
         assert.match(html, /Activity appears after a report is generated/);
         assert.doesNotMatch(html, /Recent activity is incomplete/);
       }
+    } finally {
+      client.clear();
+    }
+  }
+});
+
+test('activity trail names every review status in visible text', async () => {
+  const { ActivityFeed } = await import('../src/components/activity-feed');
+  const labels = {
+    reviewable: 'Reviewable',
+    needs_attention: 'Needs analyst review',
+    needs_evaluation: 'Needs evaluation',
+    evaluation_pending: 'Evaluation in progress',
+    generating: 'Generating',
+    generation_failed: 'Generation failed',
+  } satisfies Record<ReviewStatus, string>;
+  const statuses = Object.keys(labels) as ReviewStatus[];
+  const feed = mapDashboardAnalyticsToActivities({
+    recent_activity: statuses.map((review_status) => ({
+      ...SAMPLE_REPORT, id: review_status, tool_name: 'Example', status: 'completed', review_status,
+    })),
+  } as unknown as AnalyticsDashboard);
+  for (const compact of [true, false]) {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    client.setQueryData(['activities', undefined, 10], feed);
+    try {
+      const html = renderToStaticMarkup(<QueryClientProvider client={client}><ActivityFeed compact={compact} /></QueryClientProvider>);
+      const rows = html.split('Completed Example').slice(1).map((row) => row.replace(/<[^>]*>/g, '|').split('|'));
+      assert.equal(rows.length, statuses.length);
+      statuses.forEach((status, index) => assert.ok(
+        rows[index].includes(labels[status]),
+        `${status} is not named in visible text: ${rows[index].filter(Boolean).join(', ')}`,
+      ));
     } finally {
       client.clear();
     }

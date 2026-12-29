@@ -113,6 +113,42 @@ test('export blocks handoff for a nonempty previous scope and recovers after fai
   await page.close();
 });
 
+test('export choices are announced with their question and show state without color', async () => {
+  const page = await open('/export');
+  await page.getByText('Original report', { exact: true }).waitFor();
+  const formats = page.getByRole('group', { name: 'Package format', exact: true }).getByRole('radio');
+  assert.equal(await formats.count(), 4);
+  assert.equal(
+    await page.getByRole('group', { name: 'Package contents', exact: true }).getByRole('checkbox').count(),
+    4,
+  );
+  assert.equal(
+    await page.getByRole('group', { name: 'Report selection', exact: true }).getByRole('checkbox', { name: /Original report/ }).count(),
+    1,
+  );
+  // The native radio dot carries the choice, so every radio must be drawn at a usable size.
+  for (const radio of await formats.all()) {
+    const box = await radio.boundingBox();
+    assert.ok(box && box.width >= 16 && box.height >= 16, `Radio is not drawn: ${JSON.stringify(box)}`);
+    assert.equal(await radio.evaluate((el) => getComputedStyle(el).clipPath), 'none');
+  }
+  const json = page.getByRole('radio', { name: /^JSON/ });
+  const csv = page.getByRole('radio', { name: /^CSV/ });
+  // Computed widths can change on focus even when nothing is drawn, so compare only drawn cues.
+  const focusCue = () => csv.evaluate((el) => {
+    const { outlineStyle, outlineWidth, boxShadow } = getComputedStyle(el);
+    return `${outlineStyle === 'none' ? 'none' : outlineStyle + outlineWidth} / ${boxShadow}`;
+  });
+  const unfocused = await focusCue();
+  await json.focus();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await csv.isChecked() && !(await json.isChecked()));
+  assert.ok(await csv.evaluate((el) => el === document.activeElement));
+  assert.notEqual(await focusCue(), unfocused);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await page.close();
+});
+
 test('phone readers can scroll long code to the end without moving the document', async () => {
   const page = await open('/detail');
   const code = page.locator('pre');
