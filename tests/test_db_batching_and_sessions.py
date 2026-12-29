@@ -14,11 +14,15 @@ import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from src.api import main as api_main
 from src.auth.supabase_auth import AuthenticatedUser
+from src.core.markdown_generator import generate_markdown
 from src.core.report_content_policy import ARTIFACT_POLICY_VERSION
+from src.core.source_ledger import canonicalize_profile_sources
+from src.domain.report_idempotency import derive_idempotent_report_id
 from src.storage import schema
 from src.storage.database import DatabaseManager
 from src.storage.models import Base, Report, ReportArtifact, ReportDispositionEvent
@@ -232,10 +236,20 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
 # ---------------------------------------------------------------------------
 
 
-def test_database_manager_get_read_session_rolls_back_and_closes_without_commit():
-    events: list[str] = []
+def test_database_manager_get_read_session_uses_autocommit_and_closes_without_commit():
+    events: list[Any] = []
+    autocommit_engine = object()
+
+    class TrackingEngine:
+        def execution_options(self, **options: Any) -> object:
+            events.append(options)
+            return autocommit_engine
 
     class TrackingSession:
+        def __init__(self, *, bind: Any) -> None:
+            assert bind is autocommit_engine
+            events.append("open")
+
         def commit(self) -> None:
             events.append("commit")
 
@@ -246,17 +260,216 @@ def test_database_manager_get_read_session_rolls_back_and_closes_without_commit(
             events.append("close")
 
     manager = DatabaseManager.__new__(DatabaseManager)
-    manager.SessionLocal = cast(Any, lambda: TrackingSession())
+    manager.engine = cast(Any, TrackingEngine())
+    manager.SessionLocal = cast(Any, TrackingSession)
+    # Local cleanup still runs, but an autocommit connection sends no ROLLBACK for it.
+    lifecycle = [{"isolation_level": "AUTOCOMMIT"}, "open", "rollback", "close"]
 
     with manager.get_read_session() as session:
         assert isinstance(session, TrackingSession)
-    assert events == ["rollback", "close"]
+    assert events == lifecycle
 
     events.clear()
     with pytest.raises(ValueError, match="boom"):
         with manager.get_read_session():
             raise ValueError("boom")
-    assert events == ["rollback", "close"]
+    assert events == lifecycle
+
+
+@pytest.fixture
+def sqlite_manager():
+    """A real engine and sessions over one shared connection, holding every mapped table."""
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    engine.dialect.supports_native_uuid = True  # Keep report IDs as the strings routes pass.
+
+    @event.listens_for(engine, "connect")
+    def add_width_bucket(connection: Any, _record: Any) -> None:
+        connection.create_function(
+            "width_bucket",
+            4,
+            lambda value, low, high, count: int((value - low) / (high - low) * count) + 1,
+        )
+
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            columns = ", ".join(f'"{column.name}"' for column in table.columns)
+            conn.execute(text(f'CREATE TABLE "{table.name}" ({columns})'))
+    manager = DatabaseManager.__new__(DatabaseManager)
+    manager.engine = engine
+    manager.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    try:
+        yield manager
+    finally:
+        engine.dispose()
+
+
+def test_write_session_after_autocommit_read_is_transactional_on_the_same_connection(
+    sqlite_manager,
+):
+    def driver_connection(session: Session) -> Any:
+        return session.connection().connection.driver_connection
+
+    with sqlite_manager.get_read_session() as session:
+        reader = driver_connection(session)
+        assert reader.isolation_level is None  # sqlite3's autocommit mode
+
+    insert = text("INSERT INTO report_tags (tag) VALUES ('kept only if committed')")
+    with pytest.raises(ValueError, match="abandon"):
+        with sqlite_manager.get_session() as session:
+            assert driver_connection(session) is reader
+            assert reader.isolation_level is not None
+            session.execute(insert)
+            raise ValueError("abandon the write")
+
+    with sqlite_manager.get_read_session() as session:
+        assert session.scalar(text("SELECT count(*) FROM report_tags")) == 0
+
+
+@pytest.mark.parametrize(
+    "path", ["reserve_pending_report", "create_pending_report", "finalize_report"]
+)
+def test_report_saves_return_the_id_without_a_statement_after_the_commit(
+    sqlite_manager, threat_profile_data, monkeypatch, path
+):
+    """SQLAlchemy expires a saved row, so reading even its ID would load the row again."""
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = sqlite_manager
+    service.s3_manager = cast(
+        Any, SimpleNamespace(upload_markdown_report=lambda report_id, _content: f"{report_id}.md")
+    )
+    # SQLite has no row locks or READ COMMITTED; tests/storage_postgres.py runs admission.
+    monkeypatch.setattr(service, "_lock_report_creation_admission", lambda *_: None)
+    monkeypatch.setattr(service, "_enforce_report_creation_budget", lambda *_: None)
+    report_id = str(uuid.uuid4())
+    if path == "finalize_report":
+        service.create_pending_report(report_id, "Example", ANALYST.id)
+
+    log: list[str] = []
+    event.listen(sqlite_manager.engine, "begin", lambda _conn: log.append("BEGIN"))
+    event.listen(sqlite_manager.engine, "commit", lambda _conn: log.append("COMMIT"))
+    event.listen(sqlite_manager.engine, "before_cursor_execute", lambda *args: log.append(args[2]))
+    if path == "reserve_pending_report":
+        key = "submission-key-0001"
+        report_id = derive_idempotent_report_id(ANALYST.id, key)
+        returned = service.reserve_pending_report(
+            str(uuid.uuid4()),
+            "Example",
+            ANALYST.id,
+            idempotency_key=key,
+            request_fingerprint="fixture",
+        ).report_id
+    elif path == "create_pending_report":
+        returned = service.create_pending_report(report_id, "Example", ANALYST.id)
+    else:
+        profile, sources = canonicalize_profile_sources(threat_profile_data)
+        profile["evidenceAdmissibility"] = {"schemaVersion": "1", "status": "passed"}
+        returned = service.finalize_report(
+            report_id,
+            {
+                "tool_name": "Example",
+                "threat_data": profile,
+                "web_sources": sources,
+                "markdown_content": generate_markdown(profile),
+            },
+        )
+
+    assert returned == report_id
+    last_write = max(i for i, sql in enumerate(log) if sql.startswith(("INSERT", "UPDATE")))
+    assert log[last_write + 1 :] == ["COMMIT"]
+
+
+def test_database_engine_disables_automatic_prepared_statements():
+    class StopConnecting(Exception):
+        pass
+
+    manager = DatabaseManager()
+    arguments: dict[str, Any] = {}
+
+    @event.listens_for(manager.engine, "do_connect")
+    def capture(_dialect: Any, _record: Any, _args: Any, cparams: dict[str, Any]) -> None:
+        arguments.update(cparams)
+        raise StopConnecting
+
+    with pytest.raises(StopConnecting):
+        manager.engine.connect()
+    # Psycopg prepares after five runs by default; only an explicit None turns that off.
+    assert arguments.get("prepare_threshold", "driver default") is None
+
+
+def test_read_routes_issue_only_select_statements(sqlite_manager, monkeypatch):
+    """Read sessions autocommit, so a stray write in one would be saved, not discarded."""
+    report_id = str(uuid.uuid4())
+    submission_key = "submission-key-0001"
+    with sqlite_manager.get_session() as session:
+        for key in (report_id, derive_idempotent_report_id(ANALYST.id, submission_key)):
+            session.add(
+                Report(
+                    id=key,
+                    tool_name="Synthetic loader",
+                    category="malware",
+                    threat_type="loader",
+                    user_id=ANALYST.id,
+                    status="completed",
+                    quality_score=4.5,
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = sqlite_manager
+    service.s3_manager = cast(Any, SimpleNamespace(delete_report_files=lambda _report_id: None))
+    monkeypatch.setattr(api_main, "report_service", service)
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides, api_main.verify_jwt_token, lambda: ANALYST
+    )
+
+    statements: list[tuple[bool, str]] = []
+
+    @event.listens_for(sqlite_manager.engine, "before_cursor_execute")
+    def record(conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        in_read_session = conn.get_execution_options().get("isolation_level") == "AUTOCOMMIT"
+        statements.append((in_read_session, statement.split()[0]))
+
+    async def request(method: str, path: str, **kwargs: Any) -> None:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_main.app), base_url="http://testserver"
+        ) as client:
+            response = await client.request(method, path, **kwargs)
+        assert response.status_code == 200, f"{method} {path}: {response.text}"
+
+    def assert_only_selects(source: str) -> None:
+        assert statements, f"{source} ran no SQL"
+        assert set(statements) == {(True, "SELECT")}, source
+        statements.clear()
+
+    for method, path, kwargs in (
+        ("GET", "/api/reports", {}),
+        ("GET", "/api/reports", {"params": {"query": "loader", "requires_action": True}}),
+        ("POST", "/api/reports/batch", {"json": {"report_ids": [report_id]}}),
+        ("GET", f"/api/reports/{report_id}", {}),
+        ("GET", f"/api/reports/{report_id}/source-leads", {}),
+        ("GET", f"/api/reports/idempotency/{submission_key}", {}),
+        ("POST", "/api/search", {"json": {"query": "loader"}}),
+        ("GET", "/api/search/filters", {}),
+        ("GET", "/api/analytics", {}),
+        ("GET", "/api/analytics/dashboard", {}),
+    ):
+        asyncio.run(request(method, path, **kwargs))
+        assert_only_selects(f"{method} {path}")
+
+    service.get_report_stats()
+    assert_only_selects("get_report_stats")
+    service.get_download_url(report_id, "trace", owner_user_id=ANALYST.id)
+    assert_only_selects("get_download_url")
+    service._discover_reconcile_targets(read_artifacts=True)
+    assert_only_selects("_discover_reconcile_targets")
+
+    # Deletion looks the report up in a read session, then deletes in a write session.
+    asyncio.run(request("DELETE", f"/api/reports/{report_id}"))
+    assert {verb for in_read_session, verb in statements if in_read_session} == {"SELECT"}
+    assert (False, "DELETE") in statements
 
 
 def test_get_report_and_get_reports_batch_close_read_session_before_s3_downloads():
@@ -425,9 +638,8 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
 
         def execute(self, statement: Any):
             compiled = str(statement.compile(dialect=postgresql.dialect()))
-            if "width_bucket(" in compiled:
-                return SimpleNamespace(one_or_none=lambda: (4.5, 0, 0, 0, 0, 1, 1))
             if "win_total_reports" in compiled:
+                assert "width_bucket(" in compiled
                 return SimpleNamespace(
                     mappings=lambda: SimpleNamespace(
                         one=lambda: {
@@ -443,6 +655,13 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                             "rev_gate_needs_enhancement_reports": 0,
                             "rev_gate_failed_reports": 0,
                             "rev_legacy_likert_reports": 1,
+                            "qual_average": 4.5,
+                            "qual_b0": 0,
+                            "qual_b1": 0,
+                            "qual_b2": 0,
+                            "qual_b3": 0,
+                            "qual_b4": 1,
+                            "qual_total": 1,
                         }
                     )
                 )
