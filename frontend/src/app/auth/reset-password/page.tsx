@@ -11,6 +11,7 @@ import {
   authPrimaryButtonClass,
 } from "@/components/auth/auth-frame"
 import { meetsPasswordPolicy, passwordPolicySummary } from "@/lib/password-policy"
+import { getRecoveredUserId } from "@/lib/supabase"
 import {
   authFormReducer,
   canSubmitAuthForm,
@@ -61,11 +62,12 @@ export default function ResetPassword() {
     }
   }
 
-  const accessState = resolveResetPasswordAccessState(
-    authLoading,
-    Boolean(user),
-    typeof window !== "undefined" && hasUnusedRecoveryLink(window.location.href),
-  )
+  // On a slow connection the router can put a link that worked back in the address.
+  const linkUnused =
+    typeof window !== "undefined" &&
+    hasUnusedRecoveryLink(window.location.href) &&
+    getRecoveredUserId() !== user?.id
+  const accessState = resolveResetPasswordAccessState(authLoading, Boolean(user), linkUnused)
 
   if (accessState === "checking") {
     return (

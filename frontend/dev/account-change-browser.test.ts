@@ -138,7 +138,12 @@ function reportFor(user: string) {
 
 type Reply = (route: Route, user: string) => Promise<void> | void;
 
-async function openAs(path: string, reply: Reply, link?: { address: string; requestedHere: boolean }) {
+async function openAs(
+  path: string,
+  reply: Reply,
+  link?: { address: string; requestedHere: boolean },
+  beforeOpen?: (page: Page) => Promise<void>,
+) {
   const context = await browser.newContext();
   const reads: string[] = [];
   await context.route('**/*', async (route) => {
@@ -175,6 +180,7 @@ async function openAs(path: string, reply: Reply, link?: { address: string; requ
   await otherTab.evaluate(() => window.workspace.signIn('reader-a'));
   if (link?.requestedHere) await otherTab.evaluate(() => window.workspace.requestReset());
   const page = await openTab(link?.address);
+  await beforeOpen?.(page);
   await page.evaluate(() => window.workspace.open());
   return { context, page, otherTab, reads };
 }
@@ -327,5 +333,18 @@ test('a working recovery link opens the password form for its own account', asyn
   assert.ok(accounts.includes('PASSWORD_RECOVERY:reader-b'));
   assert.ok(accounts.every((entry) => entry.endsWith(':reader-b')), accounts.join(', '));
   assert.equal(new URL(page.url()).search, '');
+  await context.close();
+});
+
+test('a working recovery link still opens the form when its address comes back before the page is ready', async () => {
+  const address = `${RESET}?code=unused`;
+  const { context, page } = await openAs(RESET, () => {}, { address, requestedHere: true }, async (tab) => {
+    await tab.waitForFunction(() => window.workspace.accounts.includes('PASSWORD_RECOVERY:reader-b'));
+    await tab.evaluate((link) => history.replaceState(history.state, '', link), address);
+  });
+  await page.getByRole('heading', { name: 'Choose a new password' }).waitFor();
+  await page.waitForTimeout(300);
+  assert.ok(await page.getByRole('heading', { name: 'Choose a new password' }).isVisible());
+  assert.equal(new URL(page.url()).search, '?code=unused');
   await context.close();
 });
