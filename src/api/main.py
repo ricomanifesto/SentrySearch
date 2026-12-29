@@ -261,6 +261,7 @@ app.add_middleware(
         IDEMPOTENCY_SUPPORTED_HEADER,
         "Retry-After",
     ],
+    max_age=7200,  # Chrome's limit, in seconds
 )
 
 
