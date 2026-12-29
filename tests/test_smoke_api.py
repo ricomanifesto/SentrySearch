@@ -65,6 +65,27 @@ def test_production_origin_preflights(origin, status):
     assert response.headers.get("access-control-allow-origin") == (
         origin if status == 200 else None
     )
+    if status == 200:
+        assert response.headers["access-control-max-age"] == "7200"
+
+
+@pytest.mark.parametrize(
+    ("origin", "allowed_origin"),
+    [
+        ("https://sentrysearch.ricomanifesto.com", "https://sentrysearch.ricomanifesto.com"),
+        ("https://sentrysearch.ricomanifesto.com.example.org", None),
+    ],
+)
+def test_replies_grant_access_only_to_allowed_origins(origin, allowed_origin):
+    async def read():
+        async with AsyncClient(
+            transport=ASGITransport(app=api_main.app), base_url="http://test"
+        ) as client:
+            return await client.get("/", headers={"Origin": origin})
+
+    response = asyncio.run(read())
+    assert response.status_code == 200
+    assert response.headers.get("access-control-allow-origin") == allowed_origin
 
 
 def test_smoke_api_exercises_local_auth_boundary_without_live_services(monkeypatch, capsys):
