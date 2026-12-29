@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 let browserClient: SupabaseClient | null = null
 let cachedConfigKey: string | null = null
+let recoveredUserId: string | null = null
 
 export function hasSupabaseConfig() {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
@@ -15,6 +16,12 @@ export function hasSupabaseConfig() {
 export function resetSupabaseClientCache() {
   browserClient = null
   cachedConfigKey = null
+  recoveredUserId = null
+}
+
+// The account that a recovery link signed in to since this page was loaded
+export function getRecoveredUserId() {
+  return recoveredUserId
 }
 
 // Singleton browser client for client-side operations
@@ -36,6 +43,12 @@ export function createClient(): SupabaseClient {
     supabaseAnonKey
   )
   cachedConfigKey = configKey
+  // Listen from the start: the link can finish before any component is ready.
+  browserClient.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      recoveredUserId = session?.user.id ?? null
+    }
+  })
   return browserClient
 }
 
