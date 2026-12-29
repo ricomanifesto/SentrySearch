@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { QueryObserver } from '@tanstack/react-query';
+import { notifyManager, QueryObserver } from '@tanstack/react-query';
 
 import { createAppQueryClient, shouldRetryAppQuery } from '../src/lib/providers';
 import {
@@ -273,6 +273,44 @@ test('reconcileReportDetailMetadata falls back to invalidation when the re-read 
     client.clear();
   }
 });
+
+for (const opened of [true, false]) {
+  for (const answered of [true, false]) {
+    test(`a read from before a save is ignored when ${opened ? 'the report is open' : 'the report is still loading'} and the re-read ${answered ? 'answers' : 'fails'}`, async () => {
+      const client = createAppQueryClient();
+      const queryKey = ['report', 'rep-late-1'];
+      const before: ReportDetail = { ...SAMPLE_REPORT, id: 'rep-late-1', analyst_disposition: 'unreviewed' };
+      const saved: ReportDetail = { ...before, analyst_disposition: 'accepted' };
+      const older = Promise.withResolvers<ReportDetail>();
+      const reads = [older.promise, Promise.resolve(saved)];
+      if (opened) client.setQueryData(queryKey, before);
+      // This read does not listen for its cancellation, so it always answers.
+      const observer = new QueryObserver<ReportDetail>(client, { queryKey, queryFn: () => reads.shift()!, staleTime: 0 });
+      const views: string[] = [];
+      // The page listens the same way, so it renders the settled result and not each step on the way to it.
+      const unsubscribe = observer.subscribe(notifyManager.batchCalls(() => {
+        const { isLoading, error, data } = observer.getCurrentResult();
+        views.push(resolveReportDetailViewState({ isLoading, error, report: data }).kind);
+      }));
+      try {
+        assert.equal(reads.length, 1);
+        await reconcileReportDetailMetadata(client, 'rep-late-1', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (!answered) throw new Error('Transient read error');
+          return saved;
+        });
+        older.resolve(before);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(client.getQueryData(queryKey), saved);
+        assert.ok(!views.includes('unavailable'), views.join(', '));
+        assert.equal(reads.length, answered ? 1 : 0);
+      } finally {
+        unsubscribe();
+        client.clear();
+      }
+    });
+  }
+}
 
 test('applyEvaluationRetryPending immediately marks cached report evaluation pending while preserving markdown', () => {
   const client = createAppQueryClient();

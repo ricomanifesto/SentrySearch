@@ -119,8 +119,8 @@ function recordingFailureMessage(failed: boolean, unconfirmed: boolean): string 
     return failed ? 'The judgment was not recorded. The existing audit history is unchanged.' : null;
   }
   return failed
-    ? 'This attempt was not recorded, and an earlier one could not be confirmed. Check the judgment history before you record it again.'
-    : 'The page could not confirm whether the judgment was recorded. Check the judgment history before you record it again.';
+    ? 'This attempt was not recorded, and an earlier one could not be confirmed. Check any judgment history below before you record it again.'
+    : 'The page could not confirm whether the judgment was recorded. Check any judgment history below before you record it again.';
 }
 
 function dispositionEventLabel(event: AnalystDispositionEvent): string {

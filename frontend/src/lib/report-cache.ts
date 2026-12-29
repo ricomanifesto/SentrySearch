@@ -139,19 +139,26 @@ export function pruneDeletedReportFromCache(
   invalidateReportSummaryQueries(queryClient);
 }
 
+/** Reads the report again after a save. A read that started before the save must not put the old report back. */
 export async function reconcileReportDetailMetadata(
   queryClient: QueryClient,
   reportId: string,
   fetchReport: () => Promise<ReportDetail>,
 ): Promise<ReportDetail | null> {
-  try {
-    const latest = await fetchReport();
-    queryClient.setQueryData<ReportDetail>(['report', reportId], latest);
-    return latest;
-  } catch {
-    void queryClient.invalidateQueries({ queryKey: ['report', reportId] });
-    return null;
+  const queryKey = ['report', reportId];
+  const stopOlderRead = () => queryClient.cancelQueries({ queryKey, exact: true });
+  const hasReport = () => queryClient.getQueryData(queryKey) !== undefined;
+
+  if (hasReport()) await stopOlderRead();
+  const latest = await fetchReport().catch(() => null);
+  // Stopping a first read any earlier would show the report as unavailable until this one answers.
+  if (!hasReport()) await stopOlderRead();
+  if (latest) {
+    queryClient.setQueryData<ReportDetail>(queryKey, latest);
+  } else {
+    void queryClient.invalidateQueries({ queryKey });
   }
+  return latest;
 }
 
 export function applyEvaluationRetryPending(

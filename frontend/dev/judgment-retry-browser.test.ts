@@ -14,8 +14,8 @@ const REPORT_ID = '0b9f6a1e-54c2-4b7d-9e35-7f1a2c3d4e5f';
 const OTHER_REPORT_ID = '6e2d1c0b-9a87-4f65-8e43-2b1a0c9d8e7f';
 const NOTE = 'Name the retention owner.';
 const REFUSED = 'The judgment was not recorded. The existing audit history is unchanged.';
-const UNCONFIRMED = 'The page could not confirm whether the judgment was recorded. Check the judgment history before you record it again.';
-const REFUSED_AFTER_UNCONFIRMED = 'This attempt was not recorded, and an earlier one could not be confirmed. Check the judgment history before you record it again.';
+const UNCONFIRMED = 'The page could not confirm whether the judgment was recorded. Check any judgment history below before you record it again.';
+const REFUSED_AFTER_UNCONFIRMED = 'This attempt was not recorded, and an earlier one could not be confirmed. Check any judgment history below before you record it again.';
 
 let browser: Browser;
 let script: string;
@@ -24,6 +24,7 @@ declare global {
   interface Window {
     openReport: (id: string) => void;
     alertCount: number;
+    sawUnavailable: boolean;
   }
 }
 
@@ -43,7 +44,9 @@ before(async () => {
         import ReportDetailPage from './src/app/reports/[id]/page';
 
         window.alertCount = 0;
+        window.sawUnavailable = false;
         new MutationObserver((changes) => {
+          window.sawUnavailable ||= document.body.innerText.includes('Report record unavailable');
           for (const { addedNodes } of changes) for (const node of addedNodes) {
             if (node.nodeType === 1 && node.matches('[role="alert"]')) window.alertCount++;
           }
@@ -128,6 +131,8 @@ async function openReport() {
     saved: [] as AnalystDispositionEvent[],
     held: [] as Route[],
     readsFail: false,
+    readsToHold: 0,
+    heldReads: [] as Array<() => Promise<void>>,
     attempts: 1,
     reads: 0,
   };
@@ -144,7 +149,10 @@ async function openReport() {
     if (action !== 'dispositions') {
       api.reads++;
       if (api.readsFail) return route.fulfill({ status: 404, json: { detail: 'Not found' } });
-      const history = report === REPORT_ID
+      const held = api.readsToHold > 0;
+      if (held) api.readsToHold--;
+      // A held read answers late, with the history from before the judgment was saved.
+      const history = report === REPORT_ID && !held
         ? api.saved.map((event) => ({ ...event, is_current: event.evaluation_attempt === api.attempts }))
         : [];
       const current = history.findLast((event) => event.is_current) ?? null;
@@ -161,6 +169,8 @@ async function openReport() {
         current_disposition: current,
         disposition_history: history,
       };
+      // The browser may already have dropped a held read.
+      if (held) return void api.heldReads.push(() => route.fulfill({ json: detail }).catch(() => undefined));
       return route.fulfill({ json: detail });
     }
     const outcome = api.outcomes.shift() ?? 'answered';
@@ -348,6 +358,46 @@ test('a refused retry gives way to the saved judgment once the report is read ag
   await page.waitForTimeout(200);
   assert.equal(await message(page).count(), 0);
   assert.equal(api.saved.length, 1);
+  await context.close();
+});
+
+/** Answers the held read late and checks that the saved judgment stays on the page. */
+async function assertLateReadChangesNothing(page: Page, api: Awaited<ReturnType<typeof openReport>>['api']) {
+  await history(page, 1).waitFor();
+  await api.heldReads[0]();
+  await page.waitForTimeout(300);
+  assert.ok(await history(page, 1).isVisible(), 'the saved judgment stays on the page');
+  assert.equal(api.saved.length, 1);
+  assert.equal(await message(page).count(), 0);
+}
+
+test('a read that started before a retry was saved does not remove the saved judgment', async () => {
+  const { context, page, api } = await openReport();
+  api.outcomes = ['lost before the server'];
+  api.readsToHold = 1;
+  await choose(page);
+  await record(page, api);
+  await assertMessage(page, UNCONFIRMED);
+  await until(() => api.heldReads.length === 1);
+  await record(page, api);
+  await assertLateReadChangesNothing(page, api);
+  await context.close();
+});
+
+test('a read that a failed sign-out started does not remove a judgment saved since', async () => {
+  const { context, page, api } = await openReport();
+  api.outcomes = ['held'];
+  api.readsToHold = 1;
+  await choose(page);
+  const button = await page.getByRole('button', { name: 'Record judgment' }).elementHandle();
+  await page.getByRole('button', { name: 'Sign out' }).evaluate((signOut, other) => {
+    (signOut as HTMLElement).click();
+    (other as HTMLElement).click();
+  }, button);
+  await until(() => api.held.length === 1 && api.heldReads.length === 1);
+  await api.held[0].fulfill({ json: api.saved[0] });
+  await assertLateReadChangesNothing(page, api);
+  assert.equal(await page.evaluate(() => window.sawUnavailable), false);
   await context.close();
 });
 
