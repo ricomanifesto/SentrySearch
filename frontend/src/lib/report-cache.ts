@@ -5,8 +5,17 @@
  * (200 OK) and never fabricates backend-owned compliance or eligibility states.
  */
 
-import type { QueryClient } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { api } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
+
+/** Shared by report links and the report page, so the page joins a read that a link started. */
+export function reportDetailQuery(reportId: string) {
+  return queryOptions({
+    queryKey: ['report', reportId],
+    queryFn: ({ signal }) => api.getReport(reportId, true, { signal }),
+  });
+}
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ['reports'] });

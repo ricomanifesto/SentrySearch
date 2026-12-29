@@ -1,7 +1,7 @@
 'use client';
 
 import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -13,6 +13,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 import { api, type Report } from '@/lib/api';
+import { reportDetailQuery } from '@/lib/report-cache';
 import {
   countActiveReportFilters,
   dateRangeFilterOptions,
@@ -655,6 +656,8 @@ function FailedRunLane({ groups }: { groups: FailedRunGroup[] }) {
 }
 
 function ReportReviewRecord({ report }: { report: Report }) {
+  const queryClient = useQueryClient();
+  const startReportRead = () => void queryClient.prefetchQuery(reportDetailQuery(report.id));
   const evaluationGate = getEvaluationGatePresentation(report);
   const reportRecordSignals: ReportRecordSignal[] = [
     {
@@ -684,6 +687,7 @@ function ReportReviewRecord({ report }: { report: Report }) {
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <Link
               href={`/reports/${report.id}`}
+              onNavigate={startReportRead}
               className="truncate rounded-sm font-display text-xl font-medium text-zinc-950 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
             >
               {report.tool_name}
@@ -720,6 +724,7 @@ function ReportReviewRecord({ report }: { report: Report }) {
         </div>
         <Link
           href={`/reports/${report.id}`}
+          onNavigate={startReportRead}
           className="group inline-flex shrink-0 items-center gap-1.5 self-start rounded-sm py-1 text-sm font-medium text-blue-700 transition-colors hover:text-blue-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] sm:self-auto"
         >
           Open record
