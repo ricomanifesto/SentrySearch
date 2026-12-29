@@ -112,7 +112,8 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
   let previousUserId: string | null = null
 
   const purgeSessionCaches = async (): Promise<void> => {
-    previousUserId = null
+    // Keep previousUserId: a read can still start until the session ends, and the
+    // auth event that follows must then stop it and empty memory again.
     apiClient.setActiveUserId(null)
     clearPendingGenerateSubmission()
     options.queryClient?.clear()

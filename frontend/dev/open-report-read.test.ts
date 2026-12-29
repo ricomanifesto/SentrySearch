@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { build } from 'esbuild';
-import { chromium, type Browser, type Page, type Route } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from 'playwright-core';
 import { briefingFixture } from './briefing-fixture';
 
 const ORIGIN = 'http://workspace.test';
@@ -26,6 +26,7 @@ before(async () => {
         import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
         import { PathParamsContext, PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
         import { Providers } from './src/lib/providers';
+        import { Navigation } from './src/components/layout/navigation';
         import ReportsPage from './src/app/reports/page';
         import Dashboard from './src/app/dashboard/page';
         import ReportDetailPage from './src/app/reports/[id]/page';
@@ -43,6 +44,7 @@ before(async () => {
           }, [queryClient]);
           return (
             <PathnameContext.Provider value={path}>
+              <Navigation />
               {path === '/reports' && <ReportsPage />}
               {path === '/dashboard' && <Dashboard />}
               {path.startsWith('/reports/') && (
@@ -109,7 +111,7 @@ const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toStrin
 function sessionFor(id: string) {
   const expires_at = Math.floor(Date.now() / 1000) + 36000;
   const access_token = `${base64url({ alg: 'HS256', typ: 'JWT' })}.${base64url({ sub: id, exp: expires_at })}.test`;
-  return { access_token, token_type: 'bearer', expires_in: 36000, expires_at, refresh_token: 'test', user: { id } };
+  return { access_token, token_type: 'bearer', expires_in: 36000, expires_at, refresh_token: 'test', user: { id, email: `${id}@example.test` } };
 }
 
 const cookieFor = (session: unknown) => (
@@ -124,7 +126,7 @@ function backendReply(path: string) {
   return { reports: [REPORT], pagination: { page: 1, limit: 20, total: 1, pages: 1 } };
 }
 
-/** Opens a workspace page. Report reads wait in `reads` until a test answers them. */
+/** Opens a workspace page. Report reads and sign-outs wait in `reads` and `signOuts` until a test answers them. */
 async function open(from: string) {
   const context = await browser.newContext();
   const session = sessionFor('first-reader');
@@ -132,12 +134,15 @@ async function open(from: string) {
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const reads: Route[] = [];
+  const signOuts: Route[] = [];
   const errors: Error[] = [];
   page.on('pageerror', (error) => errors.push(error));
   await context.route('**/*', async (route) => {
     const { pathname, origin } = new URL(route.request().url());
     if (route.request().isNavigationRequest()) {
       await route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
+    } else if (pathname === '/auth/v1/logout') {
+      signOuts.push(route);
     } else if (origin !== ORIGIN) {
       await route.abort();
     } else if (pathname.startsWith('/backend/api/reports/')) {
@@ -148,7 +153,18 @@ async function open(from: string) {
   });
   await page.goto(ORIGIN + from);
   await page.addScriptTag({ content: script });
-  return { context, page, reads, errors };
+  return { context, page, reads, signOuts, errors };
+}
+
+/** Another tab announces an account change the way the session library does. */
+async function announce(context: BrowserContext, event: string, session: ReturnType<typeof sessionFor> | null) {
+  await context.clearCookies();
+  if (session) await context.addCookies([cookieFor(session)]);
+  const other = await context.newPage();
+  await other.goto(ORIGIN + '/other');
+  await other.evaluate((message) => {
+    new BroadcastChannel('sb-session-auth-token').postMessage(message);
+  }, { event, session });
 }
 
 const reportLink = (page: Page, name: string) => page.locator(`a[href="${REPORT_PATH}"]`, { hasText: name }).first();
@@ -238,15 +254,8 @@ for (const next of ['signed out', 'another account'] as const) {
     assert.equal(reads.length, 1);
     assert.equal(await savedReports(page), 1);
 
-    // Another tab announces the change the way the session library does.
     const session = next === 'signed out' ? null : sessionFor('second-reader');
-    await context.clearCookies();
-    if (session) await context.addCookies([cookieFor(session)]);
-    const other = await context.newPage();
-    await other.goto(ORIGIN + '/other');
-    await other.evaluate((message) => {
-      new BroadcastChannel('sb-session-auth-token').postMessage(message);
-    }, { event: session ? 'SIGNED_IN' : 'SIGNED_OUT', session });
+    await announce(context, session ? 'SIGNED_IN' : 'SIGNED_OUT', session);
     await page.waitForFunction(() => window.savedReports() === 0);
 
     // The first account's answer arrives late. The browser may already have dropped the request.
@@ -263,6 +272,103 @@ for (const next of ['signed out', 'another account'] as const) {
       assert.equal(reads.length, 1);
     }
     assert.equal(await shownReport(page).count(), 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
+/** Uses the page's own sign-out button, with the report link followed in the same tick if asked. */
+async function signOut(page: Page, signOuts: Route[], followLink = false) {
+  const link = await reportLink(page, LIST_TITLE.link).elementHandle();
+  await page.getByRole('button', { name: 'Sign out' }).evaluate((button, other) => {
+    (button as HTMLElement).click();
+    (other as HTMLElement | null)?.click();
+  }, followLink ? link : null);
+  while (signOuts.length === 0) await settle(page);
+}
+
+const answerSignOut = (route: Route, status: number) => (
+  route.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, ...(status === 204 ? {} : { json: {} }) })
+);
+const atSignIn = (page: Page) => page.waitForFunction(() => window.replacedWith?.startsWith('/auth/signin'));
+
+for (const answered of ['before', 'after'] as const) {
+  test(`a report opened as sign-out starts and answered ${answered} it completes is gone for the next account`, async () => {
+    const { context, page, reads, signOuts, errors } = await open('/reports');
+    await signOut(page, signOuts, true);
+    await navigated(page);
+    while (reads.length === 0) await settle(page);
+    if (answered === 'before') {
+      await reads[0].fulfill({ json: REPORT });
+      await settle(page);
+    }
+    await answerSignOut(signOuts[0], 204);
+    await atSignIn(page);
+    if (answered === 'after') await reads[0].fulfill({ json: REPORT }).catch(() => undefined);
+    await settle(page);
+    const kept = await savedReports(page);
+
+    const session = sessionFor('second-reader');
+    await announce(context, 'SIGNED_IN', session);
+    await reportLink(page, LIST_TITLE.link).waitFor();
+    await deliverShell(page);
+    await settle(page);
+    assert.equal(await shownReport(page).count(), 0, "the first account's report is not shown");
+    assert.equal(kept, 0, 'nothing stays in memory once sign-out completes');
+    while (reads.length < 2) await settle(page);
+    assert.equal(await reads[1].request().headerValue('authorization'), `Bearer ${session.access_token}`);
+    await reads[1].fulfill({ json: { ...REPORT, tool_name: 'Second audit' } });
+    await page.getByRole('heading', { level: 1, name: 'Second audit' }).waitFor();
+    assert.equal(reads.length, 2);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
+test('an ordinary sign-out empties memory and goes to sign-in without another read', async () => {
+  const { context, page, reads, signOuts, errors } = await open('/reports');
+  await reportLink(page, LIST_TITLE.link).click();
+  await navigated(page);
+  while (reads.length === 0) await settle(page);
+  await reads[0].fulfill({ json: REPORT });
+  await settle(page);
+  assert.equal(await savedReports(page), 1);
+
+  await signOut(page, signOuts);
+  assert.equal(await savedReports(page), 0, 'memory is emptied before the session ends');
+  await answerSignOut(signOuts[0], 204);
+  await atSignIn(page);
+  await settle(page);
+  assert.equal(await savedReports(page), 0);
+  assert.equal(reads.length, 1);
+  assert.equal(signOuts.length, 1);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+for (const refreshed of [false, true]) {
+  test(`after a failed sign-out${refreshed ? ' and a token refresh' : ''}, memory lasts until another account takes over`, async () => {
+    const { context, page, reads, signOuts, errors } = await open('/reports');
+    await signOut(page, signOuts);
+    await answerSignOut(signOuts[0], 500);
+    await settle(page);
+    assert.equal(await page.evaluate(() => window.replacedWith), undefined, 'the account stays signed in');
+
+    await reportLink(page, LIST_TITLE.link).click();
+    await navigated(page);
+    while (reads.length === 0) await settle(page);
+    await reads[0].fulfill({ json: REPORT });
+    await settle(page);
+    if (refreshed) {
+      await announce(context, 'TOKEN_REFRESHED', sessionFor('first-reader'));
+      await settle(page);
+    }
+    assert.equal(await savedReports(page), 1);
+
+    await announce(context, 'SIGNED_IN', sessionFor('second-reader'));
+    await settle(page);
+    assert.equal(await savedReports(page), 0, 'another account starts with empty memory');
+    assert.equal(reads.length, 1);
     assert.deepEqual(errors, []);
     await context.close();
   });
