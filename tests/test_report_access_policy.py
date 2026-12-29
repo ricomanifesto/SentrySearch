@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 import threading
 from unittest.mock import Mock
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -96,7 +96,7 @@ def test_report_id_operations_include_the_requested_owner_in_the_query(operation
         yield SimpleNamespace(query=lambda _: Query())
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = SimpleNamespace(get_session=get_session)
+    service.db_manager = cast(Any, SimpleNamespace(get_session=get_session))
     getattr(service, operation)("report-id", owner_user_id="owner")
     compiled = [str(expr.compile(dialect=postgresql.dialect())) for expr in filters]
     assert any("reports.id =" in expr for expr in compiled)
@@ -135,8 +135,10 @@ def test_report_id_operations_include_the_requested_owner_in_the_query(operation
             )
 
         s3_calls = []
-        service.db_manager = SimpleNamespace(get_session=existing_session)
-        service.s3_manager = SimpleNamespace(delete_report_files=lambda rid: s3_calls.append(rid))
+        service.db_manager = cast(Any, SimpleNamespace(get_session=existing_session))
+        service.s3_manager = cast(
+            Any, SimpleNamespace(delete_report_files=lambda rid: s3_calls.append(rid))
+        )
         assert service.delete_report("REPORT-ID", owner_user_id="owner") is True
         assert existing_locks == [True]
         assert s3_calls == ["report-id"]
@@ -159,7 +161,7 @@ def test_get_reports_batch_includes_requested_owner_and_id_list_in_query():
         yield SimpleNamespace(query=lambda _: Query())
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = SimpleNamespace(get_session=get_session)
+    service.db_manager = cast(Any, SimpleNamespace(get_session=get_session))
     assert service.get_reports_batch(["report-1", "report-2"], owner_user_id="owner") == []
     compiled = [str(expr.compile(dialect=postgresql.dialect())) for expr in filters]
     assert any("reports.id IN" in expr for expr in compiled)

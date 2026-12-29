@@ -1484,7 +1484,7 @@ class ReportQueries:
         return statement.where(Report.user_id == user_id) if user_id else statement
 
     @classmethod
-    def _popular_tags(cls, *, limit: int = 50, user_id: Optional[str] = None) -> Select[Any]:
+    def _popular_tags(cls, *, limit: int = 50, user_id: Optional[str] = None) -> Select[Any, int]:
         frequency = func.count(ReportTag.id)
         statement = (
             select(ReportTag.tag, frequency.label("frequency"))
@@ -1561,7 +1561,7 @@ class ReportQueries:
             raise
 
     @staticmethod
-    def _threat_type_counts(*, user_id: Optional[str] = None) -> Select[Any]:
+    def _threat_type_counts(*, user_id: Optional[str] = None) -> Select[Any, int]:
         statement = (
             select(Report.threat_type, func.count(Report.id).label("threat_type_count"))
             .where(Report.threat_type.isnot(None), Report.threat_type != "")

@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import threading
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from src.storage.models import Report, ReportCreationAdmission, ReportRuntimeDispatch
 from src.storage.report_service import ReportStorageService
@@ -142,10 +142,13 @@ def build_offline_report_service(db: OfflineAdmissionDB) -> ReportStorageService
     """Create a ReportStorageService backed by the offline in-memory DB double."""
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = db  # type: ignore[assignment]
-    service.s3_manager = SimpleNamespace(  # type: ignore[assignment]
-        require_available=lambda: None,
-        upload_markdown_report=lambda rid, _md: f"reports/{rid}.md",
-        upload_trace_data=lambda rid, _trace: f"traces/{rid}.json",
+    service.db_manager = cast(Any, db)
+    service.s3_manager = cast(
+        Any,
+        SimpleNamespace(
+            require_available=lambda: None,
+            upload_markdown_report=lambda rid, _md: f"reports/{rid}.md",
+            upload_trace_data=lambda rid, _trace: f"traces/{rid}.json",
+        ),
     )
     return service

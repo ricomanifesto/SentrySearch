@@ -7,7 +7,7 @@ still selects its rows in SQL.
 """
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -81,16 +81,16 @@ class CheckedReports:
         self._request = local()
 
     @contextmanager
-    def request(self) -> Iterator[None]:
+    def request(self) -> Generator[None, None, None]:
         """Wrap one list request, so a loading slot is free again when its records are gone."""
 
         self._request.has_slot = None
         try:
             yield
         finally:
-            if self._request.has_slot:
+            # ``wait_to_load`` may have taken a slot while the request ran.
+            if vars(self._request).pop("has_slot"):
                 self._loading.release()
-            del self._request.has_slot
 
     def wait_to_load(self, before_waiting: Callable[[], object]) -> bool:
         """Take a loading slot. Returns whether it had to wait, so more may be checked now.

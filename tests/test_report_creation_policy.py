@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 import threading
 
@@ -53,7 +54,7 @@ def test_creation_admission_precedes_all_report_or_dispatch_writes(monkeypatch):
         yield session
 
     service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = SimpleNamespace(get_session=get_session)
+    service.db_manager = cast(Any, SimpleNamespace(get_session=get_session))
 
     def admission(session, user_id):
         assert session is sessions[0]

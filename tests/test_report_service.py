@@ -856,7 +856,7 @@ def _report_with_unknown_trace() -> Report:
 def test_reconciliation_resolves_an_unknown_trace_artifact():
     service = ReportStorageService.__new__(ReportStorageService)
     report = cast(Any, _report_with_unknown_trace())
-    service.s3_manager = SimpleNamespace(download_content=lambda key: '{"steps": []}')
+    service.s3_manager = cast(Any, SimpleNamespace(download_content=lambda key: '{"steps": []}'))
 
     policy = service._read_artifact_policy(report, read_artifacts=True)
 
