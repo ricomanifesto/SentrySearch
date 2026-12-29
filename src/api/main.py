@@ -1249,7 +1249,16 @@ def run_report_generation(
 
     try:
         generate_report_artifact(report_id, tool_name, user_id, research_options=research_options)
-        run_report_evaluation(report_id, user_id)
+        try:
+            run_report_evaluation(report_id, user_id)
+        except ContentPolicyExclusion:
+            raise
+        except Exception as error:
+            # The report is already saved. Log only the error type, because the
+            # message and traceback can hold SQL, connection details or report text.
+            logger.error(
+                "Evaluation did not finish for report %s: %s", report_id, type(error).__name__
+            )
     except ContentPolicyExclusion:
         logger.info("Report %s is unavailable for generation under content policy", report_id)
     except GenerationLeaseLost:
