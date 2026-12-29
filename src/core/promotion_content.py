@@ -16,21 +16,42 @@ _MARKER = re.compile(r"\[\s*virtual\s+event\s*\]", re.IGNORECASE)
 _MIN_MARKER_LEN = len("[virtual event]")
 _MARKER_SUBSEQUENCE = "virtualevent]"
 _BACKSLASH_PUNCT = re.compile(r'\\([!"#$%&\'()*+,\-./:;<=>?@\[\\\]^_`{|}~])')
-# Zero-width inline separators allowed between consecutive letters of "virtual"
-# in Markdown without HTML tags, images, or reference links. Possessive/atomic
-# groups guarantee strictly linear O(n) scanning with zero regex backtracking.
-_PLAIN_GAP = r"[*_~\\\[\]]*+"
-_CODE_GAP = r"(?>[*_~`\\\[\]]|(?<=`)[ \r\n]|[ \r\n](?=`))*+"
-_VIRTUAL_INLINE_PLAIN = re.compile(
-    _PLAIN_GAP.join(["v", r"[i\u0130\u0131]", "r", "t", "u", "a", "l"]),
-    re.IGNORECASE,
-)
-_VIRTUAL_INLINE_CODE = re.compile(
-    _CODE_GAP.join(["v", r"[i\u0130\u0131]", "r", "t", "u", "a", "l"]),
-    re.IGNORECASE,
-)
-_PAREN_GLUED_PLAIN = re.compile(r"\)" + _PLAIN_GAP + r"[i\u0130\u0131rtual]", re.IGNORECASE)
-_PAREN_GLUED_CODE = re.compile(r"\)" + _CODE_GAP + r"[i\u0130\u0131rtual]", re.IGNORECASE)
+# Letters can be left out of the visible text only by a tag, comment or autolink
+# ("<"), an image, a link target or label, a link definition ("["), a fence info
+# string, an extra table cell ("|") or a block past the parser's nesting limit. Each
+# begins with one of these openers before its first letter. Text on both sides of a
+# definition, a cell or a nested block is separated by whitespace, so those three
+# cannot join two halves of a word, and a digit before an opener would be visible.
+_HIDDEN_IN_WORD = r"[^a-z0-9]*?(?:<|!\[|\][(\[]|```|~~~)"
+_HIDDEN_BETWEEN_WORDS = r"[^a-z]*?(?:[<\[|]|\]\(|```|~~~|[\r\n][^a-z\r\n]{5})"
+# An image description also leaves out code, escapes and character references.
+_HIDDEN_IN_IMAGE = r"[^a-z0-9]*?(?:[<`\\&]|!\[|\][(\[])"
+
+
+def _split_marker_pattern(in_word: str, between_words: str) -> re.Pattern[str]:
+    """Match the marker's letters in lowercase text, up to where some may be hidden.
+
+    After each letter comes either text that can hide letters, which ends the match,
+    or the marker's next letter with no other letter before it. Possessive gaps keep
+    the scan linear.
+    """
+
+    pattern = "t"
+    for letter in reversed("virtualeven"):
+        hidden = between_words if letter == "l" else in_word
+        pattern = f"{letter}(?:{hidden}|[^a-z]*+{pattern})"
+    return re.compile(pattern)
+
+
+_SPLIT_MARKER = _split_marker_pattern(_HIDDEN_IN_WORD, _HIDDEN_BETWEEN_WORDS)
+_SPLIT_IMAGE_MARKER = _split_marker_pattern(_HIDDEN_IN_IMAGE, _HIDDEN_IN_IMAGE)
+# An autolink's text is decoded before it is shown: percent escapes and international
+# host names. Its source does not tell which letters appear, so it needs the render.
+_AUTOLINK = re.compile(r"<[^<>\x01-\x20:@]*+[:@]")
+# A plain link target. Outside an autolink, none of these characters can be shown as "[",
+# end a hidden part of the text or begin another, and the target ends at this ")".
+_PLAIN_TARGET = re.compile(r"\]\([a-zA-Z0-9/:._?=#%+-]*+\)")
+_CHARACTER_REFERENCE = re.compile(r"&[#\w]++;")
 _IGNORED_TAGS = frozenset({"script", "style", "svg", "noscript"})
 _VALID_REPRESENTATIONS = frozenset({"text", "html", "markdown", "authored", "rss"})
 _THREAD_PARSERS = threading.local()
@@ -97,29 +118,28 @@ def _thread_parsers() -> tuple[MarkdownIt, MarkdownIt]:
     return parsers
 
 
+def _decoded_lower(value: str) -> str:
+    if "&" in value:
+        value = unescape(_BACKSLASH_PUNCT.sub(r"\1", value) if "\\" in value else value)
+    return value.lower().replace("\u0131", "i")
+
+
 def _may_contain_promotion_marker(value: str) -> bool:
-    """Sound necessary-condition prefilter (zero false negatives).
+    """Rule out the marker without rendering. A true answer only means "render it".
 
     1. Every character of ``[virtualevent]`` must originate from ``value`` in order,
        either literally or via an HTML character reference starting with ``&``.
        Handles U+0130 (İ) and U+0131 (ı), which match ``i`` under Python's ``re.IGNORECASE``.
-    2. When ``candidate`` contains no HTML tags/autolinks (``<``), Markdown images
-       (``![``), or full reference links (``][``), the letters of ``virtual`` can
-       only be joined across inline formatting/code-span delimiters or an inline
-       link closing ``)`` immediately glued to the next letter of ``virtual``.
+    2. The letters of the marker must follow each other with no other letter between
+       them, except where a construct that can hide letters begins. Text that is
+       decoded while rendering is not judged here and always counts as possible.
     """
 
     if len(value) < _MIN_MARKER_LEN:
         return False
-    if "&" in value:
-        candidate = unescape(_BACKSLASH_PUNCT.sub(r"\1", value) if "\\" in value else value)
-    else:
-        if "[" not in value or "]" not in value:
-            return False
-        candidate = value
-    lower = candidate.lower()
-    if "\u0131" in lower:
-        lower = lower.replace("\u0131", "i")
+    if "&" not in value and ("[" not in value or "]" not in value):
+        return False
+    lower = _decoded_lower(value)
     pos = lower.find("[")
     if pos == -1:
         return False
@@ -127,17 +147,22 @@ def _may_contain_promotion_marker(value: str) -> bool:
         pos = lower.find(ch, pos + 1)
         if pos == -1:
             return False
-    if "<" in candidate or "![" in candidate or "][" in candidate:
+    # The HTML parser rejects some "<![" sections; keep reporting those as errors.
+    if "<![" in value or _AUTOLINK.search(value):
         return True
-    has_code = "`" in candidate
-    virtual_re = _VIRTUAL_INLINE_CODE if has_code else _VIRTUAL_INLINE_PLAIN
-    if virtual_re.search(candidate) is not None:
+    # The authored projection leaves an escaped ampersand bare, so a reference decoded
+    # after it can complete a second one: "\\&&#35;118;" is shown as "v".
+    if "\\&" in value and _CHARACTER_REFERENCE.search(value):
         return True
-    if "](" in candidate:
-        glued_re = _PAREN_GLUED_CODE if has_code else _PAREN_GLUED_PLAIN
-        if glued_re.search(candidate) is not None:
-            return True
-    return False
+    if "](" in value:
+        # A plain target cannot hold the marker's "[", and a "(" that is shown breaks a
+        # marker around it. So no shown marker loses a letter when these are taken out.
+        # The "]" stays, so the text on either side cannot join into a reference.
+        value = _PLAIN_TARGET.sub("]", value)
+        lower = _decoded_lower(value)
+    if "![" in value and _SPLIT_IMAGE_MARKER.search(value.lower().replace("\u0131", "i")):
+        return True
+    return _SPLIT_MARKER.search(lower) is not None
 
 
 def _rendered_has_marker(rendered_html: str) -> bool:
