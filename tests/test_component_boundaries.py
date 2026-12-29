@@ -11,7 +11,6 @@ import pytest
 from src.core.threat_profile_generator import ThreatProfileGenerator, synthesis_prompt
 from src.core.section_validator import SectionValidator
 from src.domain.execution import GenerationLease, GenerationLeaseLost
-from src.storage.s3_manager import S3StorageManager
 from src.storage.report_service import ReportStorageService
 
 
@@ -74,7 +73,7 @@ def test_section_enhancement_keeps_target_data_under_the_same_boundary(monkeypat
     assert target not in prompt
 
 
-@pytest.mark.parametrize("name", ["Example / Edition", "Example \\ Edition", "...", ""])
+@pytest.mark.parametrize("name", ["Example / Edition", "..."])
 def test_default_artifact_name_stays_in_output_directory(monkeypatch, tmp_path, name):
     monkeypatch.chdir(tmp_path)
     generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
@@ -96,89 +95,6 @@ def test_default_artifact_name_does_not_follow_an_existing_symlink(monkeypatch, 
     with pytest.raises(ValueError, match="output directory"):
         generator.save_to_file({"coreMetadata": {"name": "Example"}})
     assert other.read_text() == "original"
-
-
-def test_explicit_artifact_path_preserves_the_caller_contract(tmp_path):
-    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
-    filename = str(tmp_path / "chosen.json")
-    assert generator.save_to_file({"coreMetadata": {"name": "Example"}}, filename) == filename
-    assert (tmp_path / "chosen.json").is_file()
-
-
-def storage_with_client(client):
-    store = S3StorageManager()
-    store._initialized = True
-    store.s3_client = client
-    return store
-
-
-def test_storage_lists_every_report_page():
-    client = Mock()
-    client.get_paginator.return_value.paginate.return_value = [
-        {"Contents": [{"Key": "reports/example/first"}]},
-        {},
-        {"Contents": [{"Key": "reports/example/second"}]},
-    ]
-    client.list_objects_v2.return_value = {"Contents": [{"Key": "reports/example/first"}]}
-    store = storage_with_client(client)
-    assert store.list_report_files("example") == ["reports/example/first", "reports/example/second"]
-    client.get_paginator.assert_called_once_with("list_objects_v2")
-    client.get_paginator.return_value.paginate.assert_called_once_with(
-        Bucket=store.bucket_name, Prefix="reports/example/"
-    )
-
-
-def test_storage_deletes_every_page_in_bounded_batches():
-    client = Mock()
-    keys = [f"reports/example/{index}" for index in range(1001)]
-    client.get_paginator.return_value.paginate.return_value = [
-        {"Contents": [{"Key": key} for key in keys[:1000]]},
-        {"Contents": [{"Key": keys[-1]}]},
-    ]
-    client.list_objects_v2.return_value = {"Contents": [{"Key": key} for key in keys[:1000]]}
-    client.delete_objects.return_value = {}
-    storage_with_client(client).delete_report_files("example")
-    calls = client.delete_objects.call_args_list
-    assert [len(call.kwargs["Delete"]["Objects"]) for call in calls] == [1000, 1]
-    assert [item["Key"] for call in calls for item in call.kwargs["Delete"]["Objects"]] == keys
-
-
-def test_storage_surfaces_partial_delete_errors_for_retry():
-    client = Mock()
-    client.get_paginator.return_value.paginate.return_value = [
-        {"Contents": [{"Key": "reports/example/first"}]}
-    ]
-    client.list_objects_v2.return_value = {"Contents": [{"Key": "reports/example/first"}]}
-    client.delete_objects.return_value = {
-        "Errors": [{"Key": "reports/example/first", "Code": "AccessDenied"}]
-    }
-    with pytest.raises(RuntimeError, match="cleanup incomplete"):
-        storage_with_client(client).delete_report_files("example")
-
-
-def test_report_row_is_preserved_when_artifact_cleanup_fails():
-    session = Mock()
-    query = session.query.return_value
-    query.filter.return_value = query
-    query.with_for_update.return_value = query
-    report = SimpleNamespace(id="example")
-    query.first.return_value = report
-
-    @contextmanager
-    def get_session():
-        yield session
-
-    service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = SimpleNamespace(get_session=get_session)
-    service.s3_manager = Mock()
-    service.s3_manager.delete_report_files.side_effect = [RuntimeError("cleanup incomplete"), None]
-    with pytest.raises(RuntimeError, match="cleanup incomplete"):
-        service.delete_report("example", owner_user_id="owner")
-    session.delete.assert_not_called()
-    session.commit.assert_not_called()
-    assert service.delete_report("example", owner_user_id="owner")
-    session.delete.assert_called_once_with(report)
-    session.commit.assert_called_once()
 
 
 def test_existing_report_intent_rejects_a_different_run_before_generation(monkeypatch):

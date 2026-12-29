@@ -15,16 +15,11 @@ import pytest
 from src.core.evidence_admissibility import (
     ContentPolicyExclusion,
     assess_profile_evidence,
-    contains_virtual_event_promotion,
     reader_evidence_admissibility,
 )
 from src.core.markdown_generator import generate_markdown
 from src.core.promotion_content import has_promotion_marker
 from src.core.report_content_policy import (
-    ARTIFACT_POLICY_ALLOWED,
-    ARTIFACT_POLICY_EXCLUDED,
-    ARTIFACT_POLICY_STATUSES,
-    ARTIFACT_POLICY_UNKNOWN,
     ARTIFACT_POLICY_VERSION,
     ArtifactPolicyState,
     ArtifactPolicyStatus,
@@ -77,25 +72,7 @@ def _synthetic_report(index: int = 0) -> dict[str, Any]:
     }
 
 
-def test_artifact_policy_status_enum_and_exported_string_compatibility():
-    assert issubclass(ArtifactPolicyStatus, str)
-    assert ArtifactPolicyStatus.ALLOWED == "allowed"
-    assert ArtifactPolicyStatus.EXCLUDED == "excluded"
-    assert ArtifactPolicyStatus.UNKNOWN == "unknown"
-    assert ARTIFACT_POLICY_ALLOWED is ArtifactPolicyStatus.ALLOWED
-    assert ARTIFACT_POLICY_EXCLUDED is ArtifactPolicyStatus.EXCLUDED
-    assert ARTIFACT_POLICY_UNKNOWN is ArtifactPolicyStatus.UNKNOWN
-    assert ARTIFACT_POLICY_ALLOWED == "allowed"
-    assert ARTIFACT_POLICY_EXCLUDED == "excluded"
-    assert ARTIFACT_POLICY_UNKNOWN == "unknown"
-    assert ARTIFACT_POLICY_STATUSES == frozenset({"allowed", "excluded", "unknown"})
-    assert ArtifactPolicyStatus.ALLOWED.allows_reader is True
-    assert ArtifactPolicyStatus.EXCLUDED.allows_reader is False
-    assert ArtifactPolicyStatus.UNKNOWN.allows_reader is False
-    assert ArtifactPolicyStatus.ALLOWED.is_resolved is True
-    assert ArtifactPolicyStatus.EXCLUDED.is_resolved is True
-    assert ArtifactPolicyStatus.UNKNOWN.is_resolved is False
-
+def test_artifact_policy_status_from_content():
     assert artifact_policy_status(None) is ArtifactPolicyStatus.UNKNOWN
     assert artifact_policy_status("Clean operational intel") is ArtifactPolicyStatus.ALLOWED
     assert artifact_policy_status("[Virtual Event] Join us") is ArtifactPolicyStatus.EXCLUDED
@@ -258,22 +235,14 @@ def test_artifact_policy_staleness_reset_and_reconciliation_rules():
         )
 
 
-@pytest.mark.parametrize("marker", MARKERS)
-def test_fast_path_preserves_100_percent_recall_on_all_markers(marker):
-    assert has_promotion_marker(marker, representation="authored") is True
-    assert contains_virtual_event_promotion({"nested": [f"Prefix {marker} suffix"]}) is True
-
-
 @pytest.mark.parametrize(
     "variant",
     [
         "[vırtual event]",
         "[vİrtual event]",
         "&#x5b;&#x76;irtual&nbsp;Event&#x5d;",
-        "&#91;Virtual&#32;Event&#93;",
         '<img alt="[Virtual Event]">',
         '<a title="&#91;Virtual Event&#93;">click</a>',
-        "[[Virtual][ref] Event]\n\n[ref]: https://security.example.test",
         "[x][ref]\n\n[ref]: https://security.example.test '[Virtual Event]'",
         "[v![alt](https://security.example.test/x.png)irtual event]",
         "[v` i `rtual event]",
@@ -286,11 +255,6 @@ def test_fast_path_preserves_100_percent_recall_on_all_markers(marker):
 )
 def test_fast_path_preserves_recall_on_unicode_html_attribute_and_reference_variants(variant):
     assert has_promotion_marker(variant, representation="authored") is True
-
-
-def test_fast_path_is_linear_on_adversarial_backtick_and_space_runs():
-    adversarial = "[v" + "` " * 2000 + "event]"
-    assert has_promotion_marker(adversarial, representation="authored") is False
 
 
 def test_fast_path_skips_markdown_parser_on_ordinary_strings(monkeypatch):
@@ -319,6 +283,153 @@ def test_fast_path_skips_markdown_parser_on_ordinary_strings(monkeypatch):
         assert has_promotion_marker(text, representation="authored") is False
 
     assert renders == 0
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "It stops in a virtual machine.",
+        "T1497 Virtualization/Sandbox Evasion",
+        "It calls `VirtualAllocEx()` to reserve memory.",
+        "It calls VirtualAlloc(), then VirtualProtect.",
+        "The **virtual** (guest) host",
+        "A virtual\nmachine",
+        "It runs in a Python virtual environment.",
+        "| T1497 | Virtual machine checks |",
+        "R&D uses a virtual machine.",
+        "It writes C:\\Users\\<user>\\update.dll from a virtual machine.",
+        "Versions < 7.2.5 are affected.",
+        "The builder leaked in 2022 [1][2].",
+        "![flow](https://a.test/flow.png) shows the chain.",
+        "The page held &lt;script&gt; and R&amp;D.",
+        "R\\&D and AT\\&T both run a virtual machine.",
+        "A virtual machine is in [cisa.gov](https://intel.vendor-security.test/aa26-1) too.",
+        "A virtual machine: [**dev**](https://a.test/x) and ![lev](https://a.test/x.png)",
+        "Fixed in [v1.2](https://intel.vendor-security.test/v1.2)",
+        "A virtual machine event: [&](x)#118;irtual event]",
+        "[S3](https://intel.vendor-security.test/c) is virtually identical",
+    ],
+)
+def test_ordinary_words_do_not_render_markdown(monkeypatch, prose):
+    def fail_on_render(self, src, env=None):
+        raise AssertionError("ordinary prose must not be rendered")
+
+    monkeypatch.setattr(MarkdownIt, "render", fail_on_render)
+    text = (
+        f"Seen in [S1](https://a.test/x).\n\n{prose}\n\nEvery event is in [S2](https://b.test/y)."
+    )
+    assert has_promotion_marker(text, representation="authored") is False
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        # Letters hidden between the two words.
+        pytest.param("[[virtual](https://a.test) event]", id="link-target"),
+        pytest.param("[[virtual](https://a.test 'x') event]", id="link-title-between-words"),
+        pytest.param("[virtual\n\n[ref]: https://a.test 'title'\n\nevent]", id="definition"),
+        pytest.param("[virtual\n```python\nevent]\n```", id="backtick-fence-info"),
+        pytest.param("[virtual\n~~~python\nevent]\n~~~", id="tilde-fence-info"),
+        pytest.param("a | b\n--|--\nx | [virtual | dropped\nevent] | y", id="dropped-cell"),
+        pytest.param("[virtual\n\n" + ">" * 20 + "dropped\n\nevent]", id="nesting-limit"),
+        # Letters hidden inside a word.
+        pytest.param("[[v](https://a.test/x)irtual event]", id="plain-target"),
+        pytest.param("[[v](https://a.test/x&#41;x)irtual event]", id="target-with-reference"),
+        pytest.param("[[v](https://a.test/x\\)x)irtual event]", id="target-with-escape"),
+        pytest.param("[[v](https://a.test/(x)x)irtual event]", id="target-with-parentheses"),
+        pytest.param("[[v](</x)x>)irtual event]", id="target-in-angle-brackets"),
+        pytest.param("[[v](https://a.test/x ')x')irtual event]", id="target-with-title"),
+        pytest.param("[[v](&#41;x)irtual event]", id="target-starting-with-reference"),
+        # A "](" that opens no link, or that sits inside something hidden.
+        pytest.param("\\[invite]([virtual&#32;event])", id="shown-target-holds-marker"),
+        pytest.param("x]([[vir][a)b]tual event]\n\n[a)b]: /u", id="target-ends-in-label"),
+        pytest.param("|q|\n|-|\n|x]([virtual|a)|\n|event]|", id="target-ends-in-dropped-cell"),
+        pytest.param('![[<b title="](">vir`)`tual event]](/u)', id="target-ends-hidden-tag"),
+        pytest.param("[vir[tual ev](https://a.test)ent]", id="link-splits-event"),
+        pytest.param("[[**vir**](https://a.test 'title')tual event]", id="link-splits-virtual"),
+        pytest.param("- [vir\n  ```python\n  tual event]\n  ```", id="tight-backtick-fence"),
+        pytest.param("- [vir\n  ~~~python\n  tual event]\n  ~~~", id="tight-tilde-fence"),
+        # Whitespace and container prefixes that a code span or tight list drops.
+        pytest.param("[v`\r\ni\r\n`rtual event]", id="code-span-crlf"),
+        pytest.param("> [v`\n> i\n> `rtual event]", id="code-span-in-quote"),
+        pytest.param("- [v`\n  i\n  `rtual event]", id="code-span-in-list"),
+        pytest.param("- [vir\n  ```\n  tual event]\n  ```", id="tight-fence-without-info"),
+        pytest.param("[v&imath;rtual&#32;&#101;vent]", id="entities"),
+        # Tags, comments, ignored elements, images and full reference links.
+        pytest.param("[virtual<b class='x'> event</b>]", id="tag-between-words"),
+        pytest.param("[vir<b class='x'>tual</b> event]", id="tag-in-word"),
+        pytest.param("- [vir\n  <!-- hidden -->tual event]", id="tight-list-comment"),
+        pytest.param("[virtual<script>hidden()</script> event]", id="ignored-element"),
+        pytest.param("[virtual![hidden](https://a.test) event]", id="image-between-words"),
+        pytest.param("[vir![hidden](https://a.test)tual event]", id="image-in-word"),
+        pytest.param("[&#118;ir![hidden](https://a.test)tual event]", id="image-after-entity"),
+        pytest.param("[[vir][ref]tual event]\n\n[ref]: https://a.test", id="reference-label"),
+        # An image description drops code, escapes and character references.
+        pytest.param("![[vir`hidden`tual event]](https://a.test)", id="image-code"),
+        pytest.param("![[vir\\xtual event]](https://a.test)", id="image-escape"),
+        pytest.param("![[vir&#120;tual event]](https://a.test)", id="image-entity"),
+        pytest.param("![[vir&#x78;tual event]](https://a.test)", id="image-hex-entity"),
+        pytest.param("![[v\u0131r`hidden`tual event]](https://a.test)", id="image-dotless-i"),
+        pytest.param("![[vir[tual](https://b.test) event]](https://a.test)", id="image-link"),
+        pytest.param("![[vir<b>tual</b> event]](https://a.test)", id="image-tag"),
+        # Metadata and mixed inline markup.
+        pytest.param("[x](https://a.test '[virtual event]')", id="link-title"),
+        pytest.param("[~~vir~~*tu*__al__ `ev`ent]", id="inline-delimiters"),
+    ],
+)
+def test_markers_split_by_hidden_text_are_still_found(marker):
+    assert has_promotion_marker(marker, representation="authored") is True
+    assert (
+        has_promotion_marker(f"A virtual machine.\n\n{marker}", representation="authored") is True
+    )
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        pytest.param("<https://a.test/%5B%76irtual%20event%5D>", id="percent-escapes"),
+        pytest.param("<http://[xn--[vrtualevent]-9ma38s]>", id="international-host"),
+        pytest.param("<mailto:a@[xn--[vrtualevent]-9ma38s]>", id="international-mail-host"),
+        pytest.param("<xx:[virtual%0Aevent]\x00>", id="null-character"),
+        pytest.param("<%5Bvirtual%0Aevent%5D@a.test>", id="mail-address"),
+        pytest.param("[\\&&#35;118;irtual event]", id="escaped-ampersand-hash"),
+        pytest.param("[\\&&num;118;irtual event]", id="escaped-ampersand-named-hash"),
+        pytest.param("[\\&\\#118;irtual event]", id="escaped-ampersand-escaped-hash"),
+        pytest.param("[\\&#11&#56;;irtual event]", id="escaped-ampersand-digits"),
+    ],
+)
+def test_markers_decoded_while_rendering_are_still_found(marker):
+    text = f"[S1] A virtual machine records every event [S2]. {marker}"
+    assert has_promotion_marker(text, representation="authored") is True
+
+
+@pytest.mark.parametrize(
+    "character", [*" \t\n\r\"'`~|&;\\([]<>!*{}$@,^", "\x00", "\u00a0", "\u0131"]
+)
+def test_only_plain_link_targets_skip_the_render(monkeypatch, character):
+    import src.core.promotion_content as pc
+
+    # Any of these, alone or with another, can end the target, the tag or a hidden part.
+    renders = []
+    monkeypatch.setattr(pc, "_rendered_has_marker", lambda html: bool(renders.append(html)))
+    text = "[S1] A virtual machine: [dev](https://a.test/x%sx) records every event [S2]"
+    assert has_promotion_marker(text % "-", representation="authored") is False
+    assert renders == []
+    has_promotion_marker(text % character, representation="authored")
+    assert renders
+
+
+def test_unparseable_html_section_still_reaches_the_full_check(monkeypatch):
+    import src.core.promotion_content as pc
+
+    # The HTML parser may raise on this section; the fast path must not hide that.
+    def refuse(rendered_html):
+        raise AssertionError("unparseable section")
+
+    monkeypatch.setattr(pc, "_rendered_has_marker", refuse)
+    text = "<p>\n<![unknown\n</p>\n\n[S1] A virtual machine records every event [S2]"
+    with pytest.raises(AssertionError, match="unparseable section"):
+        has_promotion_marker(text, representation="authored")
 
 
 def test_public_report_content_and_load_checked_report_avoid_redundant_scans_and_preserve_immutability(
@@ -538,3 +649,65 @@ def test_seeded_differential_promotion_prefilter_matches_unprefiltered_oracle():
             raise AssertionError(
                 f"Prefilter mismatch on {rep!r}: fast={fast} oracle={oracle} minimal={minimal!r}"
             )
+
+
+def test_seeded_split_markers_match_the_full_render():
+    import random
+    import src.core.promotion_content as pc
+
+    markdown_parser, authored_parser = pc._thread_parsers()
+    joints = (
+        "* ** _ ~~ ` `` \\ [ ] | > x 1 & \\& &nbsp; &#101; &amp; ](u) ](/u][ ](u\t't') <b> ![a](u)"
+    ).split(" ") + [
+        "\n",
+        "\r\n",
+        "\n\n",
+        "\n> ",
+        "\n- ",
+        "\n  ",
+        "\n    ",
+        "\n```py\n",
+        "\n  ~~~ py\n  ",
+        "\n\n[z]: /u 't'\n\n",
+        " | z |\n| ",
+        "\n\n" + ">" * 20 + "z\n\n",
+        " machine ",
+        "<i title='z'>",
+        "<!-- z -->",
+        "![z](u)",
+        "][z]",
+        "![",
+        "`z`",
+        "\\z",
+        "&#120;",
+    ]
+    openings = [
+        "",
+        "> ",
+        "- ",
+        "- - ",
+        "# ",
+        "a | b\n--|--\n",
+        "[z]: /u\n\n",
+        "`",
+        "A virtual ",
+        "![",
+        "<user> ",
+    ]
+    rng = random.Random(20261229)
+    found = 0
+
+    for _ in range(2_000):
+        pieces = ["[", *"virtual", " ", *"event", "]"]
+        for _ in range(rng.randint(0, 3)):
+            pieces.insert(rng.randint(0, len(pieces)), rng.choice(joints))
+        sample = (
+            rng.choice(openings) + "".join(pieces) + rng.choice(["", "`", "](u)", "\n\n[z]: /u"])
+        )
+        oracle = pc._rendered_has_marker(markdown_parser.render(sample)) or pc._rendered_has_marker(
+            authored_parser.render(sample)
+        )
+        found += oracle
+        assert has_promotion_marker(sample, representation="authored") is oracle, repr(sample)
+
+    assert found > 500

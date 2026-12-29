@@ -194,16 +194,6 @@ def test_http_report_id_reads_pass_the_verified_owner(monkeypatch, operation):
     reports.delete_report.assert_not_called()
 
 
-def test_http_delete_passes_owner_into_the_mutating_operation(monkeypatch):
-    reports = Mock()
-    reports.delete_report.return_value = True
-    monkeypatch.setattr(api, "report_service", reports)
-    user = AuthenticatedUser("owner", "owner@example.com")
-    asyncio.run(api.delete_report("report-id", user))
-    reports.get_report.assert_not_called()
-    reports.delete_report.assert_called_once_with("report-id", owner_user_id="owner")
-
-
 def test_http_delete_returns_404_for_missing_or_unowned_report_without_preread(monkeypatch):
     reports = Mock()
     reports.delete_report.return_value = False

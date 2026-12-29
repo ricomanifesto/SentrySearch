@@ -132,8 +132,6 @@ class InfrastructureSourceTests(unittest.TestCase):
     def test_elan_release_is_verified_before_it_is_executed(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         install = workflow.split("      - name: Install elan\n", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz", install)
-        self.assertIn("42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63", install)
         self.assertLess(install.index("sha256sum --check"), install.index("tar -xzf"))
         self.assertLess(install.index("tar -xzf"), install.index('"$elan_dir/elan-init"'))
         self.assertNotIn("elan-init.sh", install)

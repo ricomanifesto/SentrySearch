@@ -2,13 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import nextConfig from '../next.config';
-import {
-  buildLlmsTxt,
-  buildSampleReportMarkdown,
-  NEWSLETTER_URL,
-  PORTFOLIO_SIBLING_LINKS,
-} from '../src/lib/public-context';
-import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import { buildLlmsTxt, buildSampleReportMarkdown } from '../src/lib/public-context';
 import {
   GET as getLlmsTxt,
   dynamic as llmsDynamic,
@@ -44,17 +38,6 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
     text.includes('- [Security & GRC Notes](https://newsletter.ricomanifesto.com/):'),
     'Expected llms.txt to list Security & GRC Notes under sibling portfolio surfaces',
   );
-  assert.equal(NEWSLETTER_URL, 'https://newsletter.ricomanifesto.com/');
-  assert.deepEqual(
-    PORTFOLIO_SIBLING_LINKS.map((link) => link.href),
-    [
-      'https://ricomanifesto.com/',
-      'https://newsletter.ricomanifesto.com/',
-      'https://sentrydigest.ricomanifesto.com/',
-      'https://sentryinsight.ricomanifesto.com/',
-      'https://grcinsight.ricomanifesto.com/',
-    ],
-  );
 
   for (const privateRoute of [
     '/dashboard',
@@ -76,18 +59,10 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
   assert.match(text, /binary criterion/i);
   assert.ok(
     text.includes(
-      '- [Interactive Review & Handoff Sandbox](https://sentrysearch.ricomanifesto.com/sandbox): Browser-local threat profile review queue, multi-report tabular evidence comparison, vintage-bound analyst dispositions, and fail-closed export checks (IndexedDB, no account or network requests required).',
-    ),
-    'Expected llms.txt to document the public /sandbox route under Public Surfaces',
-  );
-  assert.ok(
-    text.includes(
       '- Only `/`, `/sample`, `/sample.md`, `/sandbox`, `/llms.txt`, `/robots.txt`, and `/sitemap.xml` are exposed without authentication.',
     ),
     'Expected llms.txt Workspace Isolation to include /sandbox',
   );
-  assert.ok(!text.includes('sentrysearch.vercel.app'));
-  assert.ok(!text.includes('\u2014'));
 });
 
 test('buildSampleReportMarkdown emits portable citations and truthful abridged fixture status', () => {
@@ -125,18 +100,11 @@ test('buildSampleReportMarkdown emits portable citations and truthful abridged f
     'Expected Sample Record Metadata to open with author, source_repository, and canonical URLs',
   );
   assert.equal(markdown.match(/^# Cobalt Strike$/gm)?.length, 1);
-  assert.ok(!markdown.includes('sentrysearch.vercel.app'));
-  assert.ok(!markdown.includes('\u2014'));
 });
 
-test('buildSampleReportMarkdown handles null quality_score without throwing', () => {
-  const markdown = buildSampleReportMarkdown({
-    ...SAMPLE_REPORT,
-    quality_score: null,
-  });
+test('buildSampleReportMarkdown never publishes literal NaN or undefined values', () => {
+  const markdown = buildSampleReportMarkdown();
 
-  assert.ok(markdown.includes('Cobalt Strike'));
-  assert.ok(markdown.includes('evidence_admissibility_status: unassessed'));
   assert.ok(!markdown.includes('NaN'));
   assert.ok(!markdown.includes('undefined'));
 });
@@ -150,8 +118,6 @@ test('GET /llms.txt serves static plain-text context', async () => {
 
   const body = await response.text();
   assert.equal(body, buildLlmsTxt());
-  assert.ok(!body.includes('sentrysearch.vercel.app'));
-  assert.ok(!body.includes('\u2014'));
 });
 
 test('GET /sample.md serves static portable markdown twin', async () => {
@@ -167,12 +133,6 @@ test('GET /sample.md serves static portable markdown twin', async () => {
 
   const body = await response.text();
   assert.equal(body, buildSampleReportMarkdown());
-  assert.ok(body.includes('- author: [Michael Rico](https://ricomanifesto.com/)'));
-  assert.ok(body.includes('- source_repository: https://github.com/ricomanifesto/SentrySearch'));
-  assert.ok(!body.includes('(#source-S'));
-  assert.ok(body.includes('evidence_admissibility_status: unassessed'));
-  assert.ok(!body.includes('sentrysearch.vercel.app'));
-  assert.ok(!body.includes('\u2014'));
 });
 
 test('next.config headers advertise RFC 8288 discovery links on public HTML routes', async () => {

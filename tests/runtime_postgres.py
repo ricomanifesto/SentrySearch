@@ -864,3 +864,64 @@ def test_accepted_intent_survives_outage_and_drains_during_admission_pause(
     )
     assert service.get_pending_runtime_dispatches() == []
     assert service.get_pending_runtime_evaluations() == [(report_id, "owner")]
+
+
+def test_simultaneous_retries_of_a_stalled_evaluation_run_it_once(reports, artifact, monkeypatch):
+    import asyncio
+    from fastapi import BackgroundTasks
+    from src.api import main as api
+    from src.auth.supabase_auth import AuthenticatedUser
+    from src.core.report_evaluator import SavedReportEvaluation
+
+    service, _objects = reports
+    report_id = str(uuid.uuid4())
+    service.create_pending_report(report_id, "Example", "owner")
+    service.finalize_report(report_id, artifact)
+    monkeypatch.setattr(api, "report_service", service)
+    monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "legacy")
+    for name in ("SENTRYRUNTIME_LOCAL_URL", "SENTRYRUNTIME_URL", "SENTRYRUNTIME_CA_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    user = AuthenticatedUser(user_id="owner", email="owner@example.com", metadata={})
+
+    def review_status():
+        return asyncio.run(
+            api.get_report(report_id, include_content=False, user=user)
+        ).review_status
+
+    # The process stopped after the claim, then the lease ran out.
+    assert review_status() == "evaluation_pending"
+    assert service.claim_report_evaluation(report_id, user_id="owner")
+    assert review_status() == "evaluation_pending"
+    with service.db_manager.engine.begin() as connection:
+        connection.execute(
+            text("UPDATE reports SET evaluation_lease_expires_at=clock_timestamp() WHERE id=:id"),
+            {"id": report_id},
+        )
+    assert review_status() == "needs_evaluation"
+
+    evaluations = []
+    both_pressed = threading.Barrier(2)
+
+    def evaluate(profile):
+        evaluations.append(profile)
+        time.sleep(0.3)
+        return SavedReportEvaluation(
+            profile=dict(profile),
+            quality_assessment={"overall_score": 4.25},
+            evaluation_route={"request_count": 1},
+        )
+
+    monkeypatch.setattr(api, "evaluate_saved_report", evaluate)
+
+    def press():
+        tasks = BackgroundTasks()
+        asyncio.run(api.retry_report_evaluation(report_id, tasks, user))
+        both_pressed.wait(timeout=10)
+        asyncio.run(tasks())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for press_result in [pool.submit(press), pool.submit(press)]:
+            press_result.result(timeout=20)
+
+    assert len(evaluations) == 1
+    assert review_status() not in ("evaluation_pending", "needs_evaluation")

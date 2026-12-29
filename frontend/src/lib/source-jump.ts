@@ -21,6 +21,8 @@ export type SourceFocusEnvironment = {
   documentElement: ActiveFocusLike;
   viewportHeight: number;
   mode: 'initial' | 'navigate';
+  /** The target already received focus for this jump and the reader has since moved elsewhere. */
+  readerMovedOn?: boolean;
   margin?: number;
 };
 
@@ -117,8 +119,9 @@ export function focusSourceTarget(
   target.setAttribute('data-active-source', 'true');
 
   if (
-    env.mode === 'initial' &&
-    !canSafelyFocusOnInitialArrival(env.activeElement, env.body, env.documentElement)
+    env.readerMovedOn ||
+    (env.mode === 'initial' &&
+      !canSafelyFocusOnInitialArrival(env.activeElement, env.body, env.documentElement))
   ) {
     return 'highlighted-only';
   }

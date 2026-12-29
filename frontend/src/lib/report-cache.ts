@@ -5,8 +5,17 @@
  * (200 OK) and never fabricates backend-owned compliance or eligibility states.
  */
 
-import type { QueryClient } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { api } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
+
+/** Shared by report links and the report page, so the page joins a read that a link started. */
+export function reportDetailQuery(reportId: string) {
+  return queryOptions({
+    queryKey: ['report', reportId],
+    queryFn: ({ signal }) => api.getReport(reportId, true, { signal }),
+  });
+}
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ['reports'] });
@@ -130,22 +139,26 @@ export function pruneDeletedReportFromCache(
   invalidateReportSummaryQueries(queryClient);
 }
 
+/** Reads the report again after a save. A read that started before the save must not put the old report back. */
 export async function reconcileReportDetailMetadata(
   queryClient: QueryClient,
   reportId: string,
-  fetchMetadata: () => Promise<ReportDetail>,
+  fetchReport: () => Promise<ReportDetail>,
 ): Promise<ReportDetail | null> {
-  try {
-    const latest = await fetchMetadata();
-    queryClient.setQueryData<ReportDetail>(['report', reportId], (cached) => ({
-      ...latest,
-      markdown_content: latest.markdown_content ?? cached?.markdown_content,
-    }));
-    return latest;
-  } catch {
-    void queryClient.invalidateQueries({ queryKey: ['report', reportId] });
-    return null;
+  const queryKey = ['report', reportId];
+  const stopOlderRead = () => queryClient.cancelQueries({ queryKey, exact: true });
+  const hasReport = () => queryClient.getQueryData(queryKey) !== undefined;
+
+  if (hasReport()) await stopOlderRead();
+  const latest = await fetchReport().catch(() => null);
+  // Stopping a first read any earlier would show the report as unavailable until this one answers.
+  if (!hasReport()) await stopOlderRead();
+  if (latest) {
+    queryClient.setQueryData<ReportDetail>(queryKey, latest);
+  } else {
+    void queryClient.invalidateQueries({ queryKey });
   }
+  return latest;
 }
 
 export function applyEvaluationRetryPending(

@@ -436,6 +436,7 @@ class ReportAnalyticsRecord:
     generation_used_fallback: bool | None = None
     generation_route_scope: GenerationRouteScope = GenerationRouteScope.UNRECORDED
     evaluation_status: EvaluationStatus = EvaluationStatus.UNRECORDED
+    # Queries keep only the verdict and schema version when review_status is stored.
     quality_assessment: Mapping[str, Any] | None = None
     source_count: int = 0
     evidence_admissibility_status: EvidenceAdmissibilityStatus = (

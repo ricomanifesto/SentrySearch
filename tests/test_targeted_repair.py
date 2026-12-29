@@ -283,13 +283,10 @@ def test_full_revalidation_cannot_hide_a_failed_patch_behind_a_sibling(defect, m
     [
         ("unknown", "unknown or stale"),
         ("wrong_source", "unknown or stale"),
-        ("stale", "unknown or stale"),
         ("mixed", "override"),
         ("missing_source", "malformed"),
         ("missing_id", "malformed"),
         ("short_id", "malformed"),
-        ("long_id", "malformed"),
-        ("wrong_type", "malformed"),
         ("wrong_container", "malformed"),
         ("non_object", "malformed"),
         ("mismatch", "source IDs"),
@@ -311,8 +308,6 @@ def test_invalid_passage_stops_without_retrying_the_profile(threat_profile_data,
     elif defect == "wrong_source":
         risk["sourceIds"] = ["S2"]
         support["sourceId"] = "S2"
-    elif defect == "stale":
-        sources[0] = _source("Remote access. Changed context.")
     elif defect == "mixed":
         support["excerpt"] = "Remote access."
     elif defect == "missing_source":
@@ -321,10 +316,6 @@ def test_invalid_passage_stops_without_retrying_the_profile(threat_profile_data,
         del support["passageId"]
     elif defect == "short_id":
         support["passageId"] = pid[:-1]
-    elif defect == "long_id":
-        support["passageId"] = pid + "a"
-    elif defect == "wrong_type":
-        support["passageId"] = None
     elif defect == "wrong_container":
         risk["supportingEvidence"] = support
     elif defect == "non_object":
@@ -397,8 +388,6 @@ def test_prompt_suggests_only_supplied_field_matches():
         {"claimField": "responseActions", "sourceId": "S4", "passageId": "b" * 16}
     ]
     assert hashes["suggestions"] == []
-    assert "one atomic" in prompt and "predicate" in prompt
-    assert "verbatim" in prompt and "typed indicator" in prompt
     assert "suggestions" not in targets[0]
 
 

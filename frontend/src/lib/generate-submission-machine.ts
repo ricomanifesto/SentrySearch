@@ -153,7 +153,7 @@ export function getExploitationSignalPresentation(
     && signal.epss_percentile >= 0
     && signal.epss_percentile <= 1
   ) {
-    cues.push(`EPSS ${(signal.epss_percentile * 100).toFixed(1)}%`);
+    cues.push(`EPSS percentile ${(signal.epss_percentile * 100).toFixed(1)}`);
   }
   if (
     typeof signal.frontline_mdr_count === 'number'

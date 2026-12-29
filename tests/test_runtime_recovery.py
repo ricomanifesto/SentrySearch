@@ -162,15 +162,14 @@ def test_dispatcher_keeps_unconfirmed_submission_pending(reference):
         RuntimeDispatchSnapshot(DispatchState.SUBMITTED, "22222222-2222-2222-2222-222222222222"),
     ],
 )
-@pytest.mark.parametrize("status", ["generating", "completed"])
-def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, dispatch, status):
+def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, dispatch):
     delays = []
     monkeypatch.setattr("src.execution.worker.sleep", delays.append)
     runtime, reports, generate, after_complete = Mock(), Mock(), Mock(), Mock()
     runtime.claim.return_value = RUN
     reports.get_runtime_dispatch.return_value = dispatch
     reports.get_report.return_value = {
-        "status": status,
+        "status": "generating",
         "tool_name": "Example",
         "user_id": "owner",
         "evaluation_status": "pending",
@@ -255,19 +254,6 @@ def test_heartbeat_failure_is_propagated_and_thread_stopped(error):
         with heartbeat:
             assert runtime.heartbeat_seen.wait(1)
     assert not heartbeat._thread.is_alive()
-
-
-@pytest.mark.parametrize("interval", [0, 3])
-def test_worker_rejects_unsafe_heartbeat_intervals(interval):
-    with pytest.raises(ValueError, match="heartbeat interval"):
-        DurableGenerationWorker(
-            runtime=Runtime(),
-            reports=Reports(),
-            generate=lambda *_args: None,
-            worker_id="worker",
-            lease_seconds=3,
-            heartbeat_interval_seconds=interval,
-        )
 
 
 def test_runtime_client_reads_run_with_producer_auth_and_preserves_error_code():

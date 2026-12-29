@@ -148,6 +148,8 @@ Run `make check-terraform` at the repository root for the CI checks with
 Terraform 1.9.8 and ShellCheck. The following commands start in `terraform/`
 and include additional script and workflow checks. They use no live account resources.
 
+CI runs this check when its inputs differ from the last `main` push that passed CI.
+
 ```bash
 terraform init -backend=false -input=false -lockfile=readonly
 terraform fmt -check -recursive

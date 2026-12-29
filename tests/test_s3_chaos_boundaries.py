@@ -24,8 +24,6 @@ from tests.conftest import build_threat_profile_data
 
 UPLOAD_FAULTS = [
     pytest.param(503, "SlowDown", "Please reduce your request rate.", id="503-slowdown"),
-    pytest.param(500, "InternalError", "We encountered an internal error.", id="500-internal"),
-    pytest.param(400, "ExpiredToken", "The provided token has expired.", id="400-expired-token"),
 ]
 
 

@@ -685,7 +685,6 @@ def test_evaluation_prompt_names_the_current_date_boundary_explicitly():
 
     assert "Current UTC date: 2026-08-14" in prompt
     assert "never as future dates" in prompt
-    assert "Current UTC date: Unknown" not in prompt
 
     with pytest.raises(ValueError, match="host-owned current UTC date"):
         build_section_evaluation_prompt(

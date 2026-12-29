@@ -2600,6 +2600,18 @@
             }
           },
           {
+            "description": "Refuse with 409 if the report is already evaluated.",
+            "in": "query",
+            "name": "unfinished_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Refuse with 409 if the report is already evaluated.",
+              "title": "Unfinished Only",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,

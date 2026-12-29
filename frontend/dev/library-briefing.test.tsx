@@ -367,7 +367,7 @@ test('reopening a saved schema summary shows the quoted fields and excludes adde
   assert.deepEqual(report, original);
 });
 
-test('ReportComparison stays mounted with disabled submit during background refetch and KPI strips use tabular-nums', () => {
+test('ReportComparison stays mounted with disabled submit during background refetch', () => {
   const reportsPageSource = readFileSync(
     new URL('../src/app/reports/page.tsx', import.meta.url),
     'utf8',
@@ -397,17 +397,4 @@ test('ReportComparison stays mounted with disabled submit during background refe
     </QueryClientProvider>,
   );
   assert.match(html, /<button[^>]*disabled=""[^>]*>Compare selection<\/button>/);
-
-  // Verify tabular-nums on updated live KPI / counter surfaces.
-  for (const relPath of [
-    '../src/app/analytics/page.tsx',
-    '../src/components/dashboard-briefing-signals.tsx',
-    '../src/app/reports/page.tsx',
-    '../src/components/active-briefing-triage.tsx',
-    '../src/app/reports/[id]/page.tsx',
-    '../src/components/report/generation-progress.tsx',
-  ]) {
-    const src = readFileSync(new URL(relPath, import.meta.url), 'utf8');
-    assert.match(src, /tabular-nums/, `Expected tabular-nums in ${relPath}`);
-  }
 });

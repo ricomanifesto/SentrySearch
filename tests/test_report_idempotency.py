@@ -416,6 +416,10 @@ def test_disposition_idempotency_key_replays_identical_payload_and_rejects_misma
     assert derive_idempotent_disposition_id(rid, "analyst-1", key) != (
         derive_idempotent_disposition_id(rid, "analyst-2", key)
     )
+    # The report page works out the same ID to recognize a saved judgment. Its test checks this value.
+    assert derive_idempotent_disposition_id(
+        "0b9f6a1e-54c2-4b7d-9e35-7f1a2c3d4e5f", "3f0c7a52-6c1e-4a53-9a0e-0d3a4f1b2c55", key
+    ) == uuid.UUID("94d33512-a8a6-5426-8b5c-9c38db7eb77d")
 
     stored_events: dict[uuid.UUID, ReportDispositionEvent] = {}
     report_row = Report(
@@ -519,6 +523,29 @@ def test_disposition_idempotency_key_replays_identical_payload_and_rejects_misma
             return_replayed=True,
         )
     assert len(stored_events) == 1
+
+    # A later judgment and a new evaluation leave the first key bound to the first event.
+    service.append_report_disposition(
+        rid,
+        disposition="rejected",
+        note="changed",
+        reviewer_user_id="analyst-1",
+        owner_user_id="analyst-1",
+        idempotency_key="disp-later-key-0123456789",
+    )
+    monkeypatch.setattr(report_row, "evaluation_attempts", 2)
+    late_event, late_replayed = service.append_report_disposition(
+        rid,
+        disposition="accepted",
+        note="verified",
+        reviewer_user_id="analyst-1",
+        owner_user_id="analyst-1",
+        idempotency_key=key,
+        return_replayed=True,
+    )
+    assert late_replayed is True
+    assert late_event == {**first_event, "is_current": False}
+    assert len(stored_events) == 2
 
     # Also exercise HTTP route headers & status codes through ASGI.
     stored_events.clear()

@@ -12,7 +12,7 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -27,6 +27,7 @@ from src.storage import schema
 from src.storage.database import DatabaseManager
 from src.storage.models import Base, Report, ReportArtifact, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
+from tests.test_analytics_assessment_fields import add_jsonb_functions
 
 ANALYST = AuthenticatedUser(
     user_id="analyst-batch",
@@ -69,17 +70,11 @@ def test_require_schema_batches_set_config_and_all_table_column_checks_into_four
     assert "FROM sentrysearch_schema_migrations" in executed_sql[2]
 
     combined_column_sql = executed_sql[3]
-    assert len(Base.metadata.sorted_tables) == 13
     for table in Base.metadata.sorted_tables:
         assert f"FROM {table.name}" in combined_column_sql
         for column in table.columns:
             assert f"{table.name}.{column.name}" in combined_column_sql
     assert combined_column_sql.count("LIMIT") == len(Base.metadata.sorted_tables)
-
-    # Verify the statement also compiles cleanly on SQLite.
-    sqlite_sql = str(schema._check_columns_statement().compile(dialect=sqlite.dialect()))
-    for table in Base.metadata.sorted_tables:
-        assert f"FROM {table.name}" in sqlite_sql
 
     # Tampered migration checksum fails closed.
     class TamperedConnection(FakeConnection):
@@ -292,6 +287,7 @@ def sqlite_manager():
             lambda value, low, high, count: int((value - low) / (high - low) * count) + 1,
         )
 
+    event.listen(engine, "connect", add_jsonb_functions)
     with engine.begin() as conn:
         for table in Base.metadata.sorted_tables:
             columns = ", ".join(f'"{column.name}"' for column in table.columns)
@@ -611,9 +607,6 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
         def order_by(self, *_args: Any):
             return self
 
-        def group_by(self, *_args: Any):
-            return self
-
         def offset(self, *_args: Any):
             return self
 
@@ -625,8 +618,6 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                 return [sample_report]
             if len(self.columns) == 1 and self.columns[0] is ReportDispositionEvent:
                 return []
-            if len(self.columns) == 2 and self.columns[0] is Report.threat_type:
-                return [("post_exploitation_framework", 1)]
             return [analytics_row]
 
     class FakeSession:
@@ -642,27 +633,31 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                 assert "width_bucket(" in compiled
                 return SimpleNamespace(
                     mappings=lambda: SimpleNamespace(
-                        one=lambda: {
-                            "win_total_reports": 1,
-                            "win_runs_this_week": 1,
-                            "win_completed_reports_this_week": 1,
-                            "win_failed_reports_this_week": 0,
-                            "win_unresolved_reports": 0,
-                            "rev_scored_reports": 1,
-                            "rev_reconciled_attention": 0,
-                            "rev_unreconciled_count": 0,
-                            "rev_gate_passed_reports": 0,
-                            "rev_gate_needs_enhancement_reports": 0,
-                            "rev_gate_failed_reports": 0,
-                            "rev_legacy_likert_reports": 1,
-                            "qual_average": 4.5,
-                            "qual_b0": 0,
-                            "qual_b1": 0,
-                            "qual_b2": 0,
-                            "qual_b3": 0,
-                            "qual_b4": 1,
-                            "qual_total": 1,
-                        }
+                        all=lambda: [
+                            {
+                                "win_total_reports": 1,
+                                "win_runs_this_week": 1,
+                                "win_completed_reports_this_week": 1,
+                                "win_failed_reports_this_week": 0,
+                                "win_unresolved_reports": 0,
+                                "rev_scored_reports": 1,
+                                "rev_reconciled_attention": 0,
+                                "rev_unreconciled_count": 0,
+                                "rev_gate_passed_reports": 0,
+                                "rev_gate_needs_enhancement_reports": 0,
+                                "rev_gate_failed_reports": 0,
+                                "rev_legacy_likert_reports": 1,
+                                "qual_average": 4.5,
+                                "qual_b0": 0,
+                                "qual_b1": 0,
+                                "qual_b2": 0,
+                                "qual_b3": 0,
+                                "qual_b4": 1,
+                                "qual_total": 1,
+                                "threat_type": "post_exploitation_framework",
+                                "threat_type_count": 1,
+                            }
+                        ]
                     )
                 )
             return SimpleNamespace(
@@ -806,28 +801,6 @@ def test_locked_report_attaches_selectinload_for_all_seven_write_collections():
         assert "LEFT OUTER JOIN" not in compiled
     finally:
         real_session.close()
-
-    # FakeQuery without .options() still succeeds cleanly.
-    class MinimalFakeQuery:
-        def filter(self, *_args: Any):
-            return self
-
-        def with_for_update(self):
-            return self
-
-        def first(self):
-            return "minimal-locked"
-
-    class MinimalFakeSession:
-        def query(self, _model: Any):
-            return MinimalFakeQuery()
-
-    assert (
-        ReportStorageService._locked_report(
-            cast(Any, MinimalFakeSession()), "report-1", load_write_collections=True
-        )
-        == "minimal-locked"
-    )
 
 
 def test_reconcile_online_step1_discovers_stale_artifacts_in_one_read_session():

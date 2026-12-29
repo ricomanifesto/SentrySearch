@@ -1,5 +1,6 @@
 """SentrySearch FastAPI application."""
 
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 import logging
 import time
@@ -21,7 +22,9 @@ from src.storage.report_service import (
     ReportStorageService,
     report_service,
 )
+from src.storage.checked_reports import CheckedReports
 from src.storage.database import db_manager
+from src.storage.error_logging import describe_error, log_exception
 from src.storage.retained_content import retained_content_reader
 from src.core.report_content_policy import (
     assert_public_fields_allowed,
@@ -29,7 +32,7 @@ from src.core.report_content_policy import (
     reader_safe_threat_data,
 )
 from src.core.threat_profile_generator import ThreatProfileGenerator
-from src.core.report_evaluator import evaluate_saved_report
+from src.core.report_evaluator import SavedReportEvaluation, evaluate_saved_report
 from src.core.markdown_generator import generate_markdown
 from src.core.evidence_admissibility import (
     ContentPolicyExclusion,
@@ -145,6 +148,7 @@ from src.api.analytics import (
 logger = logging.getLogger(__name__)
 _DEFAULT_REPORT_SERVICE = report_service
 _DEFAULT_DB_MANAGER = db_manager
+checked_reports = CheckedReports()
 
 
 class MonotonicStageProgressRecorder:
@@ -190,6 +194,33 @@ def require_execution_admission() -> ExecutionMode:
     return mode
 
 
+# Evaluations running in this process, by report, with the owner of each report.
+# A slow evaluation can outlive its lease, so the lease alone cannot show this.
+_running_evaluations: Dict[str, str] = {}
+
+
+def _running_evaluation_key(report_id: str) -> str:
+    """Give every accepted spelling of a report ID the same key."""
+
+    try:
+        return str(uuid.UUID(report_id))
+    except ValueError:
+        return report_id
+
+
+def _with_evaluation_retry(report: Dict[str, Any], detail: ReportDetail) -> ReportDetail:
+    """Report a stalled evaluation as needed when a retry would be accepted."""
+
+    if report.get("_evaluation_stalled") and detail.id not in _running_evaluations:
+        try:
+            mode = require_execution_admission()
+        except HTTPException:
+            return detail
+        if mode == "legacy":
+            detail.review_status = ReviewStatus.NEEDS_EVALUATION
+    return detail
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     from src.storage.config import is_deployed
@@ -230,6 +261,7 @@ app.add_middleware(
         IDEMPOTENCY_SUPPORTED_HEADER,
         "Retry-After",
     ],
+    max_age=7200,  # Chrome's limit, in seconds
 )
 
 
@@ -243,9 +275,11 @@ def get_pagination_params(
     return PaginationParams(page=page, limit=limit, sort_by=sort_by, sort_order=sort_order)
 
 
-def internal_server_error(message: str, exc: Exception) -> HTTPException:
+def internal_server_error(
+    message: str, exc: Exception, report_id: str | None = None
+) -> HTTPException:
     """Log internal errors while returning a stable client-safe message."""
-    logger.exception("%s: %s", message, exc)
+    log_exception(logger, message if report_id is None else f"{message} {report_id!r}", exc)
     return HTTPException(status_code=500, detail=message)
 
 
@@ -319,11 +353,9 @@ def _project_report_collection(
             excluded_count += 1
             continue
         try:
-            fields = report_response_fields(report)
+            projected.append(checked_reports.project(report, report_response_fields))
         except ContentPolicyExclusion:
             excluded_count += 1
-            continue
-        projected.append((report, fields))
     return projected, excluded_count
 
 
@@ -516,6 +548,7 @@ async def list_reports(
         offset = (pagination.page - 1) * pagination.limit
         user_id = get_report_user_id(user)
 
+        @checked_reports.request()
         def _load_page() -> tuple[List[ReportResponse], int, int]:
             if _use_batched_list_reports():
                 reports, total_count = report_service.list_reports_page(
@@ -533,6 +566,7 @@ async def list_reports(
                     requires_action=requires_action,
                     eligible_for_handoff=eligible_for_handoff,
                     user_id=user_id,
+                    checked_reports=checked_reports,
                 )
             else:
                 reports = report_service.list_reports(
@@ -768,7 +802,7 @@ async def get_report(
                 public_content=public,
                 include_content=include_content,
             )
-            return report, public, detail
+            return report, public, _with_evaluation_retry(report, detail)
 
         report, public_content, detail = await run_in_threadpool(_fetch_and_prepare)
         if detail is not None:
@@ -778,12 +812,13 @@ async def get_report(
 
         def _finalize_with_retained() -> ReportDetail:
             validate_retained_markdown(snapshot, public_content)
-            return build_report_detail(
+            detail = build_report_detail(
                 snapshot,
                 source_parser=get_report_sources,
                 public_content=public_content,
                 include_content=include_content,
             )
+            return _with_evaluation_retry(snapshot, detail)
 
         return await run_in_threadpool(_finalize_with_retained)
 
@@ -794,7 +829,7 @@ async def get_report(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to get report", e)
+        raise internal_server_error("Failed to get report", e, report_id)
 
 
 @app.get("/api/reports/{report_id}/source-leads", response_model=SourceLeadsResponse)
@@ -858,7 +893,7 @@ async def get_report_source_leads(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to build source leads package", e)
+        raise internal_server_error("Failed to build source leads package", e, report_id)
 
 
 @app.post(
@@ -970,7 +1005,7 @@ async def append_report_disposition(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to record analyst disposition", e)
+        raise internal_server_error("Failed to record analyst disposition", e, report_id)
 
 
 @app.post("/api/reports/{report_id}/evaluation", response_model=Dict[str, str])
@@ -978,6 +1013,9 @@ async def retry_report_evaluation(
     report_id: str,
     background_tasks: BackgroundTasks,
     user: AuthenticatedUser = Depends(verify_jwt_token),
+    unfinished_only: Annotated[
+        bool, Query(description="Refuse with 409 if the report is already evaluated.")
+    ] = False,
 ):
     """Retry a failed or unrecorded evaluator without repeating report generation."""
 
@@ -985,6 +1023,11 @@ async def retry_report_evaluation(
     try:
         access_scope = get_report_access_scope(user)
         restrict_owner = get_report_user_id(user) is not None
+        running_owner = _running_evaluations.get(_running_evaluation_key(report_id))
+        if running_owner is not None and (not restrict_owner or running_owner == user.id):
+            raise HTTPException(
+                status_code=409, detail="This report is not available for evaluation retry"
+            )
 
         if _use_transactional_evaluation_retry():
             retry_result = await run_in_threadpool(
@@ -993,6 +1036,7 @@ async def retry_report_evaluation(
                 access_scope=access_scope,
                 lease_id=None,
                 execution_mode=mode,
+                allow_completed=not unfinished_only,
             )
             if retry_result.needs_retained_markdown_check and retry_result.report is not None:
                 [snapshot] = await load_retained_contents([retry_result.report])
@@ -1004,6 +1048,7 @@ async def retry_report_evaluation(
                     access_scope=access_scope,
                     lease_id=None,
                     execution_mode=mode,
+                    allow_completed=not unfinished_only,
                     retained_markdown_verified=True,
                 )
 
@@ -1085,7 +1130,7 @@ async def retry_report_evaluation(
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to retry report evaluation", e)
+        raise internal_server_error("Failed to retry report evaluation", e, report_id)
 
 
 def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
@@ -1255,7 +1300,7 @@ def run_report_generation(
     except GenerationLeaseLost:
         logger.info("Background generation no longer owns report %s", report_id)
     except ReportGenerationExecutionError as error:
-        logger.exception("Background generation failed for report %s", report_id)
+        log_exception(logger, f"Background generation failed for report {report_id}", error)
         try:
             failure = error.generation_failure
             report_service.mark_report_failed(
@@ -1265,7 +1310,7 @@ def run_report_generation(
                 failure=failure,
             )
         except Exception as mark_error:
-            logger.exception("Could not mark report %s failed: %s", report_id, mark_error)
+            log_exception(logger, f"Could not mark report {report_id} failed", mark_error)
 
 
 def run_background_evaluation(report_id: str, user_id: str) -> None:
@@ -1278,21 +1323,37 @@ def run_background_evaluation(report_id: str, user_id: str) -> None:
     except ContentPolicyExclusion:
         logger.info("Report %s is unavailable for generation under content policy", report_id)
     except Exception as error:
-        # The report is already saved. Log only the error type, because the
-        # message and traceback can hold SQL, connection details or report text.
-        logger.error("Evaluation did not finish for report %s: %s", report_id, type(error).__name__)
+        # The report is already saved. Log only error types and locations,
+        # because messages can hold SQL, connection details or report text.
+        logger.error(
+            "Evaluation did not finish for report %s: %s", report_id, describe_error(error)
+        )
 
 
 def run_report_evaluation(report_id: str, user_id: str) -> None:
     """Retry only the quality judge for an existing synthesized report."""
-    report_jobs.run_report_evaluation(
-        report_service,
-        report_id,
-        user_id,
-        reader_safe_threat_data=reader_safe_threat_data,
-        canonicalize_profile_sources=canonicalize_profile_sources,
-        evaluate_saved_report=evaluate_saved_report,
-    )
+    running_id = _running_evaluation_key(report_id)
+    claimed = False
+
+    def evaluate(profile: Mapping[str, Any]) -> SavedReportEvaluation:
+        # Only the task that holds the lease gets here, never a duplicate request.
+        nonlocal claimed
+        claimed = True
+        _running_evaluations[running_id] = user_id
+        return evaluate_saved_report(profile)
+
+    try:
+        report_jobs.run_report_evaluation(
+            report_service,
+            report_id,
+            user_id,
+            reader_safe_threat_data=reader_safe_threat_data,
+            canonicalize_profile_sources=canonicalize_profile_sources,
+            evaluate_saved_report=evaluate,
+        )
+    finally:
+        if claimed:
+            _running_evaluations.pop(running_id, None)
 
 
 @app.post("/api/reports/idempotency/{idempotency_key}", response_model=Dict[str, str])
@@ -1475,7 +1536,7 @@ async def delete_report(report_id: str, user: AuthenticatedUser = Depends(verify
     except HTTPException:
         raise
     except Exception as e:
-        raise internal_server_error("Failed to delete report", e)
+        raise internal_server_error("Failed to delete report", e, report_id)
 
 
 # Search Endpoints
@@ -1522,6 +1583,7 @@ async def search_reports(
 
         offset = (pagination.page - 1) * pagination.limit
 
+        @checked_reports.request()
         def _run_search() -> tuple[List[ReportResponse], int, int]:
             if _use_batched_search_reports():
                 reports, total_count = report_service.search_reports_page(
@@ -1529,6 +1591,7 @@ async def search_reports(
                     offset=offset,
                     sort_by=pagination.sort_by,
                     sort_order=pagination.sort_order,
+                    checked_reports=checked_reports,
                     **search_params,
                 )
             else:
@@ -1648,7 +1711,7 @@ async def get_analytics(
     """Get comprehensive analytics data"""
     try:
         user_id = get_report_user_id(user)
-        analytics = ReportAnalytics(report_service, _project_report_collection)
+        analytics = ReportAnalytics(report_service, _project_report_collection, checked_reports)
         return await run_in_threadpool(analytics.overview, user_id=user_id, time_range=time_range)
 
     except Exception as e:
@@ -1660,7 +1723,7 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
     """Get dashboard analytics data"""
     try:
         user_id = get_report_user_id(user)
-        analytics = ReportAnalytics(report_service, _project_report_collection)
+        analytics = ReportAnalytics(report_service, _project_report_collection, checked_reports)
         return await run_in_threadpool(analytics.dashboard, user_id=user_id)
 
     except Exception as e:

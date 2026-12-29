@@ -27,11 +27,13 @@ const dispositionSource = await readFile(
   resolve(here, '../src/components/report/analyst-disposition-panel.tsx'),
   'utf8',
 );
+const reportCacheSource = await readFile(resolve(here, '../src/lib/report-cache.ts'), 'utf8');
 const attentionSource = await readFile(resolve(here, '../src/lib/review-attention.ts'), 'utf8');
 
 const expectations = [
-  { name: 'keeps report detail behind the auth boundary', pattern: /<AuthGuard>\s*<ReportDetailContent \/>/ },
-  { name: 'keeps report fetching inside the guarded detail component', pattern: /api\.getReport\(reportId, true,\s*\{\s*signal\s*\}\)/ },
+  { name: 'keeps report detail behind the auth boundary', pattern: /<AuthGuard>\s*<ReportDetailContent key=\{reportId\} \/>/ },
+  { name: 'keeps report fetching inside the guarded detail component', pattern: /function ReportDetailContent\([\s\S]*useQuery\(\{\s*\.\.\.reportDetailQuery\(reportId\)/ },
+  { name: 'reads the full report through a cancellable request', source: reportCacheSource, pattern: /api\.getReport\(reportId, true,\s*\{\s*signal\s*\}\)/ },
   { name: 'anchors the surface as an intelligence record', pattern: /Intelligence record/ },
   { name: 'uses product-specific narrative framing', pattern: /Intelligence narrative/ },
   { name: 'renders the saved narrative through the shared markdown component', pattern: /<ReportNarrative[\s\S]*markdown=\{contentParts\.narrative\}/ },

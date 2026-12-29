@@ -1374,7 +1374,7 @@ def format_exploitation_signal_orientation_note(seed: SiblingSeed) -> str | None
     if signal.pre_auth_network:
         cues.append("pre-auth network")
     if signal.epss_percentile is not None:
-        cues.append(f"EPSS {signal.epss_percentile * 100:.1f}%")
+        cues.append(f"EPSS percentile {signal.epss_percentile * 100:.1f}")
     if signal.frontline_mdr_count > 0:
         unit = "report" if signal.frontline_mdr_count == 1 else "reports"
         cues.append(f"{signal.frontline_mdr_count} frontline MDR {unit}")
