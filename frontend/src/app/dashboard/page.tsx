@@ -91,7 +91,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
 
   const { data: workspaceReports } = useQuery({
     queryKey: ['reports', 'workspace-signal-index', userId],
-    queryFn: ({ signal }) => api.listReports(1, 100, undefined, { signal }),
+    queryFn: ({ signal }) => api.listReports(1, 100, { query: 'CVE-' }, { signal }),
     enabled: isAuthenticated,
   });
 
