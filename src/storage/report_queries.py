@@ -668,8 +668,11 @@ class ReportQueries:
             )
             with self._read_session() as session:
                 reports = self._query_reports(session, filters, limit=limit, offset=offset)
-                total_count = self._query_report_count(session, filters)
-                return reports, total_count
+                # A short page is the last one, so its total is already known. An empty
+                # page past the end still needs the count.
+                if len(reports) < limit and (reports or offset == 0):
+                    return reports, offset + len(reports)
+                return reports, self._query_report_count(session, filters)
 
         except Exception as e:
             logger.error(f"Error listing reports page: {e}")
