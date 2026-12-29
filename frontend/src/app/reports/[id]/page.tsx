@@ -14,7 +14,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeftIcon, ArrowDownTrayIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 
-import { api, getHttpErrorStatus, type GenerationStage, type ReportDetail, type StoredAnalystDisposition } from '@/lib/api';
+import { api, getHttpErrorStatus, isAuthSessionAbortError, type GenerationStage, type ReportDetail } from '@/lib/api';
 import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } from '@/lib/utils';
 import { portableCitations } from '@/lib/portable-markdown';
 import { buildReportBriefing, sourceSummaries } from '@/lib/report-briefing';
@@ -26,6 +26,14 @@ import {
 } from '@/lib/schema-versions';
 import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReportSectionLinks, splitReportContent, type ReportContentParts, type ReportSectionLink } from '@/lib/report-content';
+import {
+  deriveJudgmentEventId,
+  isJudgmentRefusal,
+  isJudgmentSaved,
+  prepareJudgmentAttempt,
+  type JudgmentAttempt,
+  type UnconfirmedJudgment,
+} from '@/lib/judgment-attempt';
 import { getReviewAttentionSummary } from '@/lib/review-attention';
 import { getGenerationFailurePresentation } from '@/lib/generation-failure';
 import {
@@ -44,6 +52,7 @@ import {
   reconcileReportDetailMetadata,
   reportDetailQuery,
 } from '@/lib/report-cache';
+import { useAuth } from '@/contexts/auth-context';
 import { AuthGuard } from '@/components/auth-guard';
 import { BriefingExports } from '@/components/report/briefing-exports';
 import { ExecutiveBriefing } from '@/components/report/executive-briefing';
@@ -600,7 +609,7 @@ export default function ReportDetailPage() {
     <ReportDetailContent fixtureReport={fixtureReport} />
   ) : (
     <AuthGuard>
-      <ReportDetailContent />
+      <ReportDetailContent key={reportId} />
     </AuthGuard>
   );
 }
@@ -612,6 +621,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   const params = useParams();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const reportId = params?.id as string;
   const isFixtureRecord = Boolean(fixtureReport);
 
@@ -639,6 +649,11 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   const [openedThreatDataReportId, setOpenedThreatDataReportId] = React.useState<string | null>(null);
   const [sourceLeadsPending, setSourceLeadsPending] = React.useState(false);
   const [sourceLeadsError, setSourceLeadsError] = React.useState(false);
+  const [unansweredJudgment, setUnansweredJudgment] = React.useState<UnconfirmedJudgment | null>(null);
+  const unansweredJudgmentSaved = Boolean(
+    report && unansweredJudgment && isJudgmentSaved(unansweredJudgment, report.disposition_history),
+  );
+  const unconfirmedJudgment = unansweredJudgmentSaved ? null : unansweredJudgment;
   const appendixOpen = openedAppendixReportId === reportId;
   const threatDataOpen = openedThreatDataReportId === reportId;
 
@@ -709,10 +724,11 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     },
   });
   const dispositionMutation = useMutation({
-    mutationFn: ({ disposition, note }: { disposition: StoredAnalystDisposition; note: string }) => (
-      api.appendReportDisposition(reportId, disposition, note)
+    mutationFn: ({ disposition, note, idempotencyKey }: JudgmentAttempt) => (
+      api.appendReportDisposition(reportId, disposition, note, { idempotencyKey })
     ),
     onSuccess: async () => {
+      setUnansweredJudgment(null);
       await reconcileReportDetailMetadata(
         queryClient,
         reportId,
@@ -720,7 +736,24 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       );
       invalidateReportSummaryQueries(queryClient);
     },
+    onError: async (error, attempt) => {
+      const refused = isJudgmentRefusal(error);
+      // A refusal settles only this request. An earlier unanswered one may still have been saved.
+      if (refused && !unconfirmedJudgment) return;
+      if (!refused) {
+        const eventId = report && user
+          ? await deriveJudgmentEventId(report.id, user.id, attempt.idempotencyKey)
+          : null;
+        setUnansweredJudgment({ ...attempt, eventId });
+      }
+      // Read the history again to see whether it was saved. The page already does so after a sign-out.
+      if (!isAuthSessionAbortError(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['report', reportId], exact: true });
+      }
+    },
   });
+  const judgmentRefused = isJudgmentRefusal(dispositionMutation.error)
+    && !(unansweredJudgmentSaved && dispositionMutation.variables?.idempotencyKey === unansweredJudgment?.idempotencyKey);
 
   const handleDownload = () => {
     if (!report?.markdown_content || !report.eligible_for_handoff) return;
@@ -1113,9 +1146,13 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           report={report}
           disabled={isFixtureRecord}
           pending={dispositionMutation.isPending}
-          failed={dispositionMutation.isError}
+          failed={judgmentRefused}
+          unconfirmed={!dispositionMutation.isPending && unconfirmedJudgment !== null}
           reevaluationPending={evaluationMutation.isPending}
-          onRecord={(disposition, note) => dispositionMutation.mutate({ disposition, note })}
+          onRecord={(disposition, note) => dispositionMutation.mutate(prepareJudgmentAttempt(
+            { evaluationAttempt: report.evaluation_attempts, disposition, note },
+            unconfirmedJudgment,
+          ))}
           onReevaluate={() => evaluationMutation.mutate()}
         />
 

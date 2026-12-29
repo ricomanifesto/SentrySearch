@@ -31,7 +31,7 @@ const reportCacheSource = await readFile(resolve(here, '../src/lib/report-cache.
 const attentionSource = await readFile(resolve(here, '../src/lib/review-attention.ts'), 'utf8');
 
 const expectations = [
-  { name: 'keeps report detail behind the auth boundary', pattern: /<AuthGuard>\s*<ReportDetailContent \/>/ },
+  { name: 'keeps report detail behind the auth boundary', pattern: /<AuthGuard>\s*<ReportDetailContent key=\{reportId\} \/>/ },
   { name: 'keeps report fetching inside the guarded detail component', pattern: /function ReportDetailContent\([\s\S]*useQuery\(\{\s*\.\.\.reportDetailQuery\(reportId\)/ },
   { name: 'reads the full report through a cancellable request', source: reportCacheSource, pattern: /api\.getReport\(reportId, true,\s*\{\s*signal\s*\}\)/ },
   { name: 'anchors the surface as an intelligence record', pattern: /Intelligence record/ },

@@ -282,7 +282,7 @@ export type AppendDispositionOptions = {
   signal?: AbortSignal;
 };
 
-function generateDispositionIdempotencyKey(): string {
+export function generateDispositionIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `disp-${globalThis.crypto.randomUUID()}`;
   }
