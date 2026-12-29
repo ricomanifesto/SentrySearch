@@ -572,6 +572,26 @@ def test_dashboard_quality_scores_match_the_standalone_query(database):
         assert service.get_quality_score_distribution(user_id=user_id) == expected
 
 
+def test_detail_reads_side_rows_with_the_report(database):
+    from src.domain.report_access import ReportAccessScope
+    from tests.test_report_detail_query import assert_detail_read, insert_detail_reports
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        ids = insert_detail_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    for (case, judged), report_id in ids.items():
+        for scope in ("owner", ReportAccessScope.ALL, "stranger"):
+            assert_detail_read(service, database.engine, str(report_id), scope, case, judged)
+
+    # An evaluation retry locks the report, so it reads the judgments separately.
+    report_id = str(ids["several-kinds", True])
+    report = service.get_report(report_id, owner_user_id="owner")
+    assert service.prepare_evaluation_retry(report_id, access_scope="owner").report == report
+
+
 def datetime_epoch():
     from datetime import datetime, timezone
 

@@ -17,7 +17,7 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import declarative_base, query_expression, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 import uuid
@@ -208,6 +208,8 @@ class Report(Base):
         viewonly=True,
         order_by="(ReportDispositionEvent.created_at, ReportDispositionEvent.id)",
     )
+    # Set only by reads that ask for it. None means unknown, so query the judgments.
+    has_dispositions = query_expression()
 
     def to_dict(self):
         """Convert model to dictionary for API responses"""
