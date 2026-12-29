@@ -103,34 +103,50 @@ jobs:
             --canonical-artifact "$RUNNER_TEMP/portfolio-primitives-v1.json"
 
   application-checks:
-    name: Application (${{ matrix.target }})
+    name: Application (${{ matrix.checks }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        target: [check-backend, check-frontend-tests, check-frontend-build]
+        include:
+          - checks: check-backend-static check-evals
+            setup: setup-backend
+          - checks: check-backend-tests
+            setup: setup-backend
+          # The browser tests start the offline API, so they need both toolchains.
+          - checks: check-frontend-tests
+            setup: setup
+          - checks: check-frontend-static
+            setup: setup-frontend
+          - checks: check-frontend-build
+            setup: setup-frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        if: matrix.setup != 'setup-frontend'
         with:
           version: "0.13.4"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.setup != 'setup-frontend'
         with:
           python-version-file: .python-version
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: matrix.setup != 'setup-backend'
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      # The frontend browser tests start the offline API, so that part needs Python too.
-      - run: make setup
-      - name: Run application checks
+      - name: Install dependencies
         env:
-          CHECK_TARGET: ${{ matrix.target }}
-        run: make "$CHECK_TARGET"
+          # The backend tests run with bytecode off. Without this, each test process
+          # would compile the installed packages again.
+          UV_COMPILE_BYTECODE: "1"
+        run: make --jobs ${{ matrix.setup }}
+      - name: Run application checks
+        run: make ${{ matrix.checks }}
 
   application:
     name: Backend and frontend validation

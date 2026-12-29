@@ -1,3 +1,4 @@
+// Test files start in name order. This is the slowest one, so its name puts it near the start.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

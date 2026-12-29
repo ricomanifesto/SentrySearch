@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -132,7 +133,7 @@ def run_command(command: list[str]) -> None:
     subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)
 
 
-async def main() -> int:
+def check_static() -> None:
     validate_api_url_contract()
     validate_auth_env_contract()
     validate_python_tooling_contract()
@@ -145,6 +146,9 @@ async def main() -> int:
     run_command(["mypy", "--cache-dir", os.devnull])
     run_command(["vulture", "run_api.py", "src", "dev", "--min-confidence", "90"])
     run_command(["bandit", "-q", "-ll", "-r", "run_api.py", "src"])
+
+
+async def check_tests() -> None:
     run_command([sys.executable, "-B", "-m", "dev.openapi"])
     run_command(
         [sys.executable, "-B", "-m", "pytest", "--cov", "--cov-report=", "-n", "auto", "tests"]
@@ -154,6 +158,16 @@ async def main() -> int:
     from dev.smoke_api import run_checks  # pylint: disable=import-outside-toplevel
 
     await run_checks()
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("part", nargs="?", choices=["static", "tests"], help="default: both")
+    part = parser.parse_args().part
+    if part != "tests":
+        check_static()
+    if part != "static":
+        await check_tests()
     print("Local setup contract checks passed")
     return 0
 
