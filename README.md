@@ -190,7 +190,8 @@ for validation only.
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
 
-CI runs `make check-backend`, `make check-frontend-tests` and `make check-frontend-build` at the same time.
+CI runs the parts of `make check` at the same time. The backend tests, the frontend
+tests and the production build each have their own job, separate from the static checks.
 
 ### Regenerate the social preview
 
