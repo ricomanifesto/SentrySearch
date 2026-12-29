@@ -190,6 +190,8 @@ for validation only.
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
 
+CI runs `make check-backend`, `make check-frontend-tests` and `make check-frontend-build` at the same time.
+
 ### Regenerate the social preview
 
 Only the optional `social-preview` group builds Pillow from source. Install a C
