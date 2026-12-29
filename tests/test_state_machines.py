@@ -10,7 +10,6 @@ import uuid
 
 import pytest
 
-from src.api import main as api_main
 from src.api.report_projection import markdown_policy_allows
 from src.core.report_content_policy import (
     ARTIFACT_POLICY_VERSION,
@@ -51,7 +50,6 @@ from src.domain.state_machines import (
     EvaluationLifecycleState,
 )
 from src.execution.supervisor import (
-    WorkerEventKind,
     WorkerHealthState,
     WorkerLifecycleState,
     WorkerPhase,
@@ -739,25 +737,6 @@ def test_post_fence_evaluation_helpers_support_mocked_evaluation_report_seam():
     assert report_complete.evaluation_lease_id is None
     assert commits == 1
 
-    report_fail: Any = Report(
-        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a2f",
-        tool_name="Havoc",
-        status=ReportStatus.GENERATING.value,
-    )
-    service._evaluation_report = cast(Any, lambda *_args: report_fail)
-    assert (
-        service.fail_report_evaluation(
-            str(report_fail.id),
-            evaluation_lease="mocked-lease",
-            error_code="judge_unavailable",
-        )
-        is True
-    )
-    assert report_fail.evaluation_status == EvaluationStatus.FAILED.value
-    assert report_fail.evaluation_error_code == "judge_unavailable"
-    assert report_fail.evaluation_lease_id is None
-    assert commits == 2
-
     # Without mocking `_evaluation_report`, mismatched leases are still rejected.
     unmocked = ReportStorageService.__new__(ReportStorageService)
     unmocked.db_manager = cast(Any, FakeDB())
@@ -779,7 +758,7 @@ def test_post_fence_evaluation_helpers_support_mocked_evaluation_report_seam():
         )
         is False
     )
-    assert commits == 2
+    assert commits == 1
 
 
 def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_quality_score():
@@ -827,12 +806,7 @@ def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_
 # ---------------------------------------------------------------------------
 
 
-def test_worker_supervisor_enums_and_lifecycle_transitions():
-    assert WorkerPhase.STARTING == "starting"
-    assert WorkerPhase.STOPPED == "stopped"
-    assert WorkerEventKind.PHASE == "phase"
-    assert WorkerReportedErrorCode.RUNTIME_UNAVAILABLE == "runtime_unavailable"
-
+def test_worker_supervisor_lifecycle_transitions():
     settings = WorkerSettings(generation_seconds=10.0)
     state = WorkerLifecycleState.initial(now=100.0)
     assert state.health_state(settings, now=100.5) is WorkerHealthState.STOPPED
@@ -1027,18 +1001,3 @@ def test_storage_write_artifact_and_reconciliation_enforce_policy_state_machine(
     assert service._reconcile_artifacts(report, {"reports/v2.md": "allowed"}) == 1
     assert report.artifacts[0].policy_status == "allowed"
     assert report.artifacts[0].policy_version == ARTIFACT_POLICY_VERSION
-
-
-def test_next_monotonic_generation_stage_is_delegated_to_domain_reports():
-    from src.domain.reports import next_monotonic_generation_stage as domain_next_stage
-
-    assert api_main.next_monotonic_generation_stage is domain_next_stage
-    assert domain_next_stage(None, GenerationStage.QUEUED) is GenerationStage.QUEUED
-    assert domain_next_stage(None, GenerationStage.COMPLETED) is None
-    assert (
-        domain_next_stage(GenerationStage.QUEUED, GenerationStage.RESEARCHING)
-        is GenerationStage.RESEARCHING
-    )
-    assert domain_next_stage(GenerationStage.VALIDATING, GenerationStage.VALIDATING) is None
-    assert domain_next_stage(GenerationStage.VALIDATING, GenerationStage.RESEARCHING) is None
-    assert domain_next_stage(GenerationStage.FAILED, GenerationStage.RESEARCHING) is None

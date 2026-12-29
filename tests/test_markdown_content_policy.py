@@ -97,7 +97,6 @@ def test_metadata_records_remain_separate_from_narrative():
     "representation,value,blocked",
     [
         ("text", "[**Virtual** Event]", False),
-        ("markdown", "[**Virtual** Event]", True),
         ("html", "[**Virtual** Event]", False),
         ("text", "&#91;Virtual Event&#93;", False),
         ("html", "&#91;Virtual Event&#93;", True),

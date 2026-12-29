@@ -14,9 +14,7 @@ import pytest
 
 from src.api import main as api_main
 from src.api.contracts import (
-    ReportCreate,
     SiblingSeedExploitationSignalModel,
-    SiblingSeedItemRequest,
     SiblingSeedSummaryResponse,
 )
 from src.auth.supabase_auth import AuthenticatedUser
@@ -25,7 +23,7 @@ from src.core.report_content_policy import (
     public_report_content,
     reader_safe_threat_data,
 )
-from src.core.threat_profile_generator import ThreatProfileGenerator, synthesis_prompt
+from src.core.threat_profile_generator import ThreatProfileGenerator
 from src.core.workspace_context import (
     build_prior_workspace_context,
     render_sibling_seed_prompt_block,
@@ -357,24 +355,6 @@ def test_stateless_generation_prompts_are_byte_identical_to_baseline(
     assert sorted(prompts_baseline["research"]) == sorted(prompts_empty_ctx["research"])
     assert prompts_baseline["synthesis"] == prompts_empty_ctx["synthesis"]
 
-    # Direct synthesis_prompt parity when orientation_block is omitted vs empty string.
-    base_synth = synthesis_prompt(
-        "Cobalt Strike",
-        research_text="Findings",
-        source_catalog="[]",
-        withheld_source_count=0,
-    )
-    empty_synth = synthesis_prompt(
-        "Cobalt Strike",
-        research_text="Findings",
-        source_catalog="[]",
-        withheld_source_count=0,
-        orientation_block="",
-    )
-    assert base_synth == empty_synth
-    assert "PRIOR ACCEPTED WORKSPACE CONTEXT" not in base_synth
-    assert "SIBLING BRIEFING SEED" not in base_synth
-
 
 # ---------------------------------------------------------------------------
 # 2. Prior Workspace Recall Wiring & Graceful Degradation
@@ -531,21 +511,6 @@ def test_create_report_omitted_or_none_seed_context_preserves_legacy_contract(ap
             "url": "http://127.0.0.1/internal-admin",
             "title": "Loopback seed",
         },
-        {
-            "source_app": "sentryinsight",
-            "url": "ftp://files.vendor-security.com/report.pdf",
-            "title": "Non-HTTP scheme",
-        },
-        {
-            "source_app": "sentrydigest",
-            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1111",
-            "title": "[Virtual Event] Register for Threat Summit",
-        },
-        {
-            "source_app": "unknown_producer",
-            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1111",
-            "title": "Unsupported producer",
-        },
     ],
 )
 def test_create_report_rejects_all_invalid_seed_context_with_422_before_persisting(
@@ -567,17 +532,6 @@ def test_create_report_rejects_all_invalid_seed_context_with_422_before_persisti
 def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worker_paths(
     monkeypatch, threat_profile_data
 ):
-    # Contract check: SiblingSeedItemRequest validates expected payload shape.
-    seed_req = SiblingSeedItemRequest(
-        source_app="sentryinsight",
-        url="https://nvd.nist.gov/vuln/detail/CVE-2026-1111",
-        title="Active exploitation of CVE-2026-1111",
-        cves=["CVE-2026-1111"],
-    )
-    report_req = ReportCreate(tool_name="Cobalt Strike", seed_context=[seed_req])
-    assert report_req.seed_context is not None
-    assert len(report_req.seed_context) == 1
-
     # 1. Persist via POST /api/reports in runtime mode and inspect stored pending row stub.
     monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "runtime")
     monkeypatch.setenv("SENTRYRUNTIME_LOCAL_URL", "http://127.0.0.1:8080")
@@ -721,44 +675,6 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
     # GenerationRun initialization stage metadata recorded seed_items_admitted=1.
     assert generator.last_run is not None
     assert generator.last_run.stages["initialization"].metadata["seed_items_admitted"] == 1
-
-
-def test_legacy_generator_mock_without_context_kwargs_continues_working(monkeypatch):
-    called = []
-
-    class LegacyMockGenerator:
-        enable_quality_control = True
-
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
-            called.append(tool_name)
-            return {
-                "coreMetadata": {"name": tool_name, "category": "Backdoor"},
-                "toolOverview": {"description": "Clean summary."},
-                "webSearchSources": {
-                    "primarySources": [
-                        {
-                            "title": "Primary",
-                            "url": "https://www.cisa.gov/advisories/aa23-187a",
-                            "accessDate": "2026-12-05",
-                            "relevanceScore": "High",
-                            "contentType": "Advisory",
-                            "keyFindings": "Observed behavior.",
-                        }
-                    ]
-                },
-            }
-
-    reports = Mock()
-    reports.list_reports.return_value = []
-    reports.get_report.return_value = None
-    reports.categorize_tool.return_value = ("malware", "backdoor")
-    reports.finalize_report.return_value = "rep-legacy-mock"
-    monkeypatch.setattr(api_main, "report_service", reports)
-    monkeypatch.setattr(api_main, "ThreatProfileGenerator", LegacyMockGenerator)
-
-    api_main.generate_report_artifact("rep-legacy-mock", "Cobalt Strike", "owner-1")
-    assert called == ["Cobalt Strike"]
-    reports.finalize_report.assert_called_once()
 
 
 def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(

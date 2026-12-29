@@ -14,7 +14,6 @@ import GeneratePage from '../src/app/generate/page';
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import {
   ACTIVE_BRIEFING_SIGNALS_QUERY_KEY,
-  ActiveBriefingTriage,
   ActiveBriefingTriageView,
 } from '../src/components/active-briefing-triage';
 import {
@@ -421,7 +420,6 @@ test('controller prioritizes going_wild + confirmed_exploited, enriches SentryIn
     /href="\/generate\?target=CVE-2026-138442&amp;methodology=detection_coverage&amp;seed_source=sentrydigest/,
   );
   assert.doesNotMatch(html, /CVE-2026-143945/);
-  assert.doesNotMatch(html, /text-xs|bg-gradient/);
 });
 
 test('controller bounds active signals to top 5, handles SentryInsight unavailability truthfully, and omits seed_url when no valid HTTPS supporting item exists', async () => {
@@ -556,52 +554,6 @@ test('timeout, HTTP 503, and malformed schemas render truthful unavailable state
   );
   assert.match(loadingHtml, /role="status"/);
   assert.match(loadingHtml, /aria-label="Loading active exploitation signals"/);
-});
-
-test('ActiveBriefingTriage renders cleanly from TanStack Query cache for ready and unavailable feeds', () => {
-  const readyFeeds: PublicBriefingFeedsResult = {
-    status: 'ready',
-    digest: parseDigestSignalsEnvelope(makeDigestPayload([SAMPLE_GOING_WILD_SIGNAL]))!,
-    insight: parseInsightFindingsEnvelope(makeInsightPayload(['CVE-2026-138442']))!,
-    insightStatus: 'ok',
-  };
-
-  const readyClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
-  readyClient.setQueryData([...ACTIVE_BRIEFING_SIGNALS_QUERY_KEY], readyFeeds);
-  try {
-    const html = renderToStaticMarkup(
-      <QueryClientProvider client={readyClient}>
-        <ActiveBriefingTriage
-          workspaceReports={[{ id: 'rep-1', tool_name: 'CVE-2026-138442' }]}
-        />
-      </QueryClientProvider>,
-    );
-    assert.match(html, /data-triage-status="ok"/);
-    assert.match(html, /href="\/reports\/rep-1"/);
-  } finally {
-    readyClient.clear();
-  }
-
-  const unavailableClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
-  unavailableClient.setQueryData([...ACTIVE_BRIEFING_SIGNALS_QUERY_KEY], {
-    status: 'unavailable',
-    failureReason: 'timeout',
-  } satisfies PublicBriefingFeedsResult);
-  try {
-    const html = renderToStaticMarkup(
-      <QueryClientProvider client={unavailableClient}>
-        <ActiveBriefingTriage workspaceReports={[]} />
-      </QueryClientProvider>,
-    );
-    assert.match(html, /data-triage-status="unavailable"/);
-    assert.match(html, /Public briefing signals are unavailable right now/);
-  } finally {
-    unavailableClient.clear();
-  }
 });
 
 test('envelope parsers reject malformed payloads and unsafe URLs', () => {

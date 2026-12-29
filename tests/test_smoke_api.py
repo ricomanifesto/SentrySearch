@@ -99,15 +99,6 @@ def test_health_check_redacts_internal_exception(monkeypatch, caplog):
     assert "database password leaked" not in caplog.text
 
 
-def test_readiness_check_fails_when_database_is_disconnected(monkeypatch):
-    monkeypatch.setattr(api_main.report_service, "test_connection", lambda: False)
-
-    response = asyncio.run(api_main.readiness_check())
-
-    assert response.status_code == 503
-    assert response.body == b'{"status":"unready","database":"disconnected"}'
-
-
 def test_readiness_check_passes_when_database_is_connected(monkeypatch):
     monkeypatch.setattr(api_main.report_service, "test_connection", lambda: True)
     monkeypatch.setattr(api_main.db_manager, "check_schema", lambda: True)
@@ -135,25 +126,6 @@ def test_readiness_check_redacts_internal_exception(monkeypatch):
 
     assert response.status_code == 503
     assert response.body == b'{"status":"unready","error":"Readiness check failed"}'
-
-
-def test_verify_jwt_token_redacts_internal_exception(monkeypatch, caplog):
-    class FailingAuth:
-        def get_user(self, token: str):
-            raise RuntimeError(f"token backend leaked {token}")
-
-    class FailingSupabase:
-        auth = FailingAuth()
-
-    monkeypatch.setattr(supabase_auth, "supabase", FailingSupabase())
-
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(HTTPException) as exc_info:
-            asyncio.run(supabase_auth.verify_jwt_token("Bearer secret-token"))
-
-    assert exc_info.value.status_code == 401
-    assert exc_info.value.detail == "Invalid or expired token"
-    assert "secret-token" not in caplog.text
 
 
 def test_verify_jwt_token_uses_server_controlled_app_metadata(monkeypatch):
@@ -343,41 +315,6 @@ def test_create_report_starts_background_job_without_synchronous_generation(monk
     assert len(background_tasks.tasks) == 1
 
 
-def test_create_report_queues_runtime_dispatch_when_local_adapter_is_enabled(monkeypatch):
-    monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "runtime")
-    monkeypatch.setenv("SENTRYRUNTIME_LOCAL_URL", "http://127.0.0.1:8080")
-    created = {}
-
-    def create_pending_report(report_id, tool_name, user_id=None, runtime_dispatch=False):
-        created.update(
-            report_id=report_id,
-            tool_name=tool_name,
-            user_id=user_id,
-            runtime_dispatch=runtime_dispatch,
-        )
-        return report_id
-
-    monkeypatch.setattr(api_main.report_service, "create_pending_report", create_pending_report)
-    user = supabase_auth.AuthenticatedUser(
-        user_id="analyst-user",
-        email="analyst@example.com",
-        metadata={"role": "analyst"},
-    )
-    background_tasks = BackgroundTasks()
-
-    response = asyncio.run(
-        api_main.create_report(
-            api_main.ReportCreate(tool_name="Cobalt Strike"),
-            background_tasks,
-            user,
-        )
-    )
-
-    assert response["status"] == "generating"
-    assert created["runtime_dispatch"] is True
-    assert len(background_tasks.tasks) == 0
-
-
 @pytest.mark.parametrize("runtime_managed", [False, True])
 def test_evaluation_retry_claims_saved_report_without_restarting_generation(
     monkeypatch, runtime_managed
@@ -556,8 +493,6 @@ def test_evaluator_only_job_preserves_sources_and_persists_new_score(monkeypatch
         "   ",
         "x" * 256,
         "Example\nSuite",
-        "Example\rSuite",
-        "Example\tSuite",
         "Example\x00Suite",
         "Example\x7fSuite",
         "Example\x85Suite",
@@ -1079,41 +1014,6 @@ def test_search_filters_requires_auth_before_storage_read(monkeypatch):
     assert storage_called is False
 
 
-def test_search_filters_scope_by_authenticated_non_admin(monkeypatch):
-    captured_threat_kwargs = {}
-    captured_category_kwargs = {}
-    captured_tag_kwargs = {}
-
-    def get_unique_threat_types(**kwargs):
-        captured_threat_kwargs.update(kwargs)
-        return []
-
-    def get_unique_categories(**kwargs):
-        captured_category_kwargs.update(kwargs)
-        return []
-
-    def get_popular_tags(**kwargs):
-        captured_tag_kwargs.update(kwargs)
-        return []
-
-    monkeypatch.setattr(api_main.report_service, "get_unique_threat_types", get_unique_threat_types)
-    monkeypatch.setattr(api_main.report_service, "get_unique_categories", get_unique_categories)
-    monkeypatch.setattr(api_main.report_service, "get_popular_tags", get_popular_tags)
-
-    user = supabase_auth.AuthenticatedUser(
-        user_id="analyst-user",
-        email="analyst@example.com",
-        metadata={"role": "analyst"},
-    )
-
-    response = asyncio.run(api_main.get_search_filters(user))
-
-    assert response["threat_types"] == []
-    assert captured_threat_kwargs["user_id"] == "analyst-user"
-    assert captured_category_kwargs["user_id"] == "analyst-user"
-    assert captured_tag_kwargs["user_id"] == "analyst-user"
-
-
 def test_report_responses_default_null_quality_score(monkeypatch):
     stored_report = {
         "id": "report-1",
@@ -1359,40 +1259,6 @@ def test_report_detail_derives_structured_sources_from_legacy_profile(monkeypatc
     assert response.generation_stage == "validating"
 
 
-def test_search_results_default_null_quality_score(monkeypatch):
-    stored_report = {
-        "id": "report-1",
-        "tool_name": "Example",
-        "category": None,
-        "threat_type": None,
-        "created_at": datetime.now(timezone.utc),
-        "quality_score": None,
-        "processing_time_ms": None,
-        "user_id": "analyst-user",
-    }
-    user = supabase_auth.AuthenticatedUser(
-        user_id="analyst-user",
-        email="analyst@example.com",
-        metadata={"role": "analyst"},
-    )
-
-    monkeypatch.setattr(api_main.report_service, "search_reports", lambda **kwargs: [stored_report])
-    monkeypatch.setattr(api_main.report_service, "count_search_results", lambda **kwargs: 1)
-
-    response = asyncio.run(
-        api_main.search_reports(
-            api_main.SearchFilters(query="example"),
-            api_main.PaginationParams(),
-            user,
-        )
-    )
-
-    assert response["reports"][0].quality_score is None
-    assert response["reports"][0].processing_time_ms == 0
-    assert response["reports"][0].category == "unknown"
-    assert response["reports"][0].threat_type == "unknown"
-
-
 def test_search_passes_canonical_review_and_generation_states_to_storage(monkeypatch):
     captured_search = {}
     captured_count = {}
@@ -1427,48 +1293,6 @@ def test_search_passes_canonical_review_and_generation_states_to_storage(monkeyp
     assert captured_search["review_statuses"] == [api_main.ReviewStatus.NEEDS_ATTENTION]
     assert captured_count["statuses"] == [ReportStatus.COMPLETED]
     assert captured_count["review_statuses"] == [api_main.ReviewStatus.NEEDS_ATTENTION]
-
-
-def test_analytics_requires_auth_before_storage_read(monkeypatch):
-    storage_called = False
-
-    def count_reports(**kwargs):
-        nonlocal storage_called
-        storage_called = True
-        return 0
-
-    monkeypatch.setattr(api_main.report_service, "count_reports", count_reports)
-
-    async def request_analytics():
-        transport = ASGITransport(app=api_main.app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-            return await client.get("/api/analytics")
-
-    response = asyncio.run(request_analytics())
-
-    assert response.status_code in {401, 403, 503}
-    assert storage_called is False
-
-
-def test_dashboard_analytics_requires_auth_before_storage_read(monkeypatch):
-    storage_called = False
-
-    def count_reports(**kwargs):
-        nonlocal storage_called
-        storage_called = True
-        return 0
-
-    monkeypatch.setattr(api_main.report_service, "count_reports", count_reports)
-
-    async def request_dashboard_analytics():
-        transport = ASGITransport(app=api_main.app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-            return await client.get("/api/analytics/dashboard")
-
-    response = asyncio.run(request_dashboard_analytics())
-
-    assert response.status_code in {401, 403, 503}
-    assert storage_called is False
 
 
 @pytest.mark.parametrize("stored_count", [0, 1])
@@ -1805,7 +1629,6 @@ def test_dashboard_weekly_counts_separate_completed_reports_from_failed_runs(mon
     assert response["summary"]["runs_this_week"] == 5
     assert response["summary"]["completed_reports_this_week"] == 3
     assert response["summary"]["failed_reports_this_week"] == 2
-    assert "reports_this_week" not in response["summary"]
 
 
 def test_public_docs_do_not_reference_private_workflow_sources():

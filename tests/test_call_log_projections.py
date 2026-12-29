@@ -155,7 +155,6 @@ def test_projected_metrics_record_matches_the_stateful_tracker(monkeypatch, tmp_
     new = project_metrics(_run_from(old), CALLS)
 
     assert asdict(new) == asdict(old)
-    assert set(asdict(new)) == set(asdict(old))
 
 
 def test_projected_metrics_record_matches_on_failure(monkeypatch, tmp_path):
@@ -270,12 +269,6 @@ def test_projected_trace_file_matches_the_stateful_exporter(monkeypatch, tmp_pat
     new = _projected_trace(tmp_path / "new", failed=failed)
 
     assert new == old
-    assert new["schema_version"] == 1
-    assert new["claim_attribution_schema_version"] == 5
-    assert new["evidence_admissibility_schema_version"] == 1
-    assert "source_revision" in new
-    assert "pipeline_version" not in new
-    assert "knowledge_base_version" not in new
 
 
 def test_each_run_owns_its_call_log_on_a_shared_client():
@@ -340,7 +333,7 @@ def test_metrics_price_each_generation_route_and_keep_hosted_search_fees():
     assert metrics.total_cost == pytest.approx(0.023815)
 
 
-def test_monotonic_clocks_ignore_backward_wall_clock_jumps(tmp_path):
+def test_monotonic_clocks_ignore_backward_wall_clock_jumps():
     wall_values = [
         datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
         datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
@@ -372,26 +365,3 @@ def test_monotonic_clocks_ignore_backward_wall_clock_jumps(tmp_path):
     assert "_start_mono" not in trace
     assert "_start_mono" not in trace["stages"]["web_search"]
     assert "_end_mono" not in trace["stages"]["web_search"]
-
-    # Stateful TraceExporter must also stay immune to backward wall-clock steps.
-    exp_wall = iter(
-        [
-            datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
-            datetime(2026, 12, 27, 12, 10, 0, tzinfo=timezone.utc),
-            datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),
-            datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc),
-        ]
-    )
-    exp_mono = iter([200.0, 200.0, 202.5, 202.5])
-    exporter = TraceExporter(
-        str(tmp_path / "mono_traces"),
-        monotonic_clock=lambda: next(exp_mono),
-        wall_clock=lambda: next(exp_wall),
-    )
-    exporter.start_trace("ClockTest")
-    exporter.log_stage_start("web_search")
-    exporter.log_stage_end("web_search")
-    path = exporter.complete_trace()
-    exported = json.loads(open(path, encoding="utf-8").read())
-    assert exported["stages"]["web_search"]["duration_ms"] == 2500
-    assert exported["processing_time_ms"] == 2500

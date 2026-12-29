@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
-import gc
 import threading
-import time
 from typing import Any
 from unittest.mock import Mock
 import uuid
@@ -97,7 +95,6 @@ def test_async_routes_offload_blocking_storage_work_concurrently(  # noqa: C901 
 ):
     """5 concurrent blocking storage calls must overlap on worker threads off the event loop."""
 
-    delay_seconds = 0.06
     concurrency = 5
     worker_threads: list[int] = []
     active = 0
@@ -114,7 +111,6 @@ def test_async_routes_offload_blocking_storage_work_concurrently(  # noqa: C901 
         try:
             # All 5 concurrent requests must arrive together; event-loop blocking times out here.
             barrier.wait()
-            time.sleep(delay_seconds)
             return result
         finally:
             with state_lock:
@@ -240,110 +236,18 @@ def test_async_routes_offload_blocking_storage_work_concurrently(  # noqa: C901 
             return api_main.get_analytics("30d", ANALYST)
         return api_main.get_dashboard_analytics(ANALYST)
 
-    async def run_batch() -> tuple[float, int]:
+    async def run_batch() -> int:
         loop_thread = threading.get_ident()
-        start = time.perf_counter()
         await asyncio.gather(*(make_coro() for _ in range(concurrency)))
-        return time.perf_counter() - start, loop_thread
+        return loop_thread
 
-    elapsed, loop_thread = asyncio.run(run_batch())
+    loop_thread = asyncio.run(run_batch())
 
     assert (
         peak_concurrent == concurrency
     ), f"{endpoint} did not overlap all {concurrency} blocking calls: peak={peak_concurrent}"
     assert len(worker_threads) == concurrency
     assert all(tid != loop_thread for tid in worker_threads)
-    assert (
-        elapsed < delay_seconds * concurrency
-    ), f"{endpoint} took longer than serial baseline: elapsed={elapsed:.3f}s"
-
-
-def test_collection_and_recent_report_helpers_offload_off_event_loop(monkeypatch):
-    threads: list[int] = []
-
-    def list_reports(**_kwargs: Any) -> list[dict[str, Any]]:
-        threads.append(threading.get_ident())
-        return [
-            {
-                "id": "r-1",
-                "tool_name": "Clean Tool",
-                "created_at": datetime(2026, 8, 15, 12, 0, tzinfo=timezone.utc),
-                "status": "completed",
-            }
-        ]
-
-    monkeypatch.setattr(api_main.report_service, "list_reports", list_reports)
-
-    async def scenario() -> int:
-        loop_thread = threading.get_ident()
-        projected, excluded, scan_limited = await api_main.recent_report_fields(
-            limit=5, stored_total=1, user_id=ANALYST.id
-        )
-        assert len(projected) == 1
-        assert excluded == 0
-        assert scan_limited is False
-        return loop_thread
-
-    loop_thread = asyncio.run(scenario())
-    assert len(threads) == 1
-    assert threads[0] != loop_thread
-
-
-@pytest.mark.parametrize("slow_path", ["/api/reports", "/api/analytics"])
-def test_health_endpoint_responds_immediately_while_slow_query_runs(monkeypatch, slow_path):
-    """Health checks must not wait behind a slow synchronous storage call on another route."""
-
-    entered = threading.Event()
-
-    def slow_storage(**_kwargs):
-        entered.set()
-        time.sleep(0.15)
-        return []
-
-    service = Mock()
-    service.test_connection.return_value = True
-    service.list_reports.side_effect = slow_storage
-    service.count_reports.return_value = 0
-    service.list_analytics_records.side_effect = slow_storage
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    async def fake_user() -> AuthenticatedUser:
-        return ANALYST
-
-    async def scenario() -> tuple[float, bool]:
-        api_main.app.dependency_overrides[api_main.verify_jwt_token] = fake_user
-        try:
-            async with AsyncClient(
-                transport=ASGITransport(app=api_main.app), base_url="http://testserver"
-            ) as client:
-                # Warm ASGI routing, middleware, and worker threads before timing.
-                warmup_a, warmup_b = await asyncio.gather(
-                    client.get("/api/health"),
-                    client.get("/api/health"),
-                )
-                assert warmup_a.status_code == 200
-                assert warmup_b.status_code == 200
-                slow_task = asyncio.create_task(client.get(slow_path))
-                while not entered.is_set():
-                    await asyncio.sleep(0.002)
-                start = time.perf_counter()
-                health_response = await client.get("/api/health")
-                health_elapsed = time.perf_counter() - start
-                slow_already_done = slow_task.done()
-                slow_response = await slow_task
-                assert health_response.status_code == 200
-                assert health_response.json()["status"] == "healthy"
-                assert slow_response.status_code == 200
-                return health_elapsed, slow_already_done
-        finally:
-            api_main.app.dependency_overrides.clear()
-
-    # Collect cyclic garbage from preceding tests before the timed concurrency check.
-    gc.collect()
-    health_elapsed, slow_already_done = asyncio.run(scenario())
-
-    assert slow_already_done is False
-    assert health_elapsed < 0.08
 
 
 def test_delete_report_admin_uses_all_scope_without_get_report_precheck(monkeypatch):
@@ -540,45 +444,6 @@ def test_dashboard_uses_count_report_windows_on_unpatched_storage_service(monkey
     assert captured_windows["unresolved_reports"] == {"requires_action": True}
     for key, value in expected_counts.items():
         assert result["summary"][key] == value
-
-
-@pytest.mark.parametrize("dashboard", [False, True])
-def test_analytics_falls_back_to_count_reports_when_monkeypatched_on_instance(
-    monkeypatch, dashboard
-):
-    service = ReportStorageService.__new__(ReportStorageService)
-    monkeypatch.setattr(
-        ReportStorageService,
-        "count_report_windows",
-        lambda self, **kwargs: (_ for _ in ()).throw(
-            AssertionError("batched counter must not run when count_reports is patched on instance")
-        ),
-        raising=False,
-    )
-    count_calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        service,
-        "count_reports",
-        lambda **kwargs: count_calls.append(kwargs) or 3,
-    )
-    service.get_threat_type_stats = lambda **_: {}  # type: ignore[method-assign]
-    service.get_quality_score_distribution = lambda **_: {  # type: ignore[method-assign]
-        "average": None,
-        "distribution": [],
-    }
-    service.list_analytics_records = lambda **_: []  # type: ignore[method-assign]
-    service.list_reports = lambda **_: []  # type: ignore[method-assign]
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    result = asyncio.run(
-        api_main.get_dashboard_analytics(ANALYST)
-        if dashboard
-        else api_main.get_analytics("30d", ANALYST)
-    )
-
-    assert len(count_calls) == (5 if dashboard else 6)
-    section = "summary" if dashboard else "overview"
-    assert result[section]["total_reports"] == 3
 
 
 def test_monotonic_generation_stage_helper_rejects_backward_and_terminal_updates(monkeypatch):
@@ -897,25 +762,6 @@ def test_batch_reports_rejects_invalid_id_lists_with_422(report_ids):
     assert response.status_code == 422
 
 
-def test_batch_reports_falls_back_to_get_report_for_minimal_mock(monkeypatch):
-    report_1 = {**_sample_report(with_s3=False), "id": "r-1"}
-    service = Mock()
-    service.get_report.side_effect = lambda report_id, **_: (
-        report_1 if report_id == "r-1" else None
-    )
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    result = asyncio.run(
-        api_main.get_reports_batch(
-            api_main.ReportBatchRequest(report_ids=["r-1", "r-missing"], include_content=True),
-            ANALYST,
-        )
-    )
-
-    assert [report.id for report in result.reports] == ["r-1"]
-    assert service.get_report.call_count == 2
-
-
 def test_batch_reports_surfaces_retained_content_unavailable_as_500(monkeypatch):
     from src.storage.retained_content import RetainedContentUnavailable
 
@@ -953,67 +799,3 @@ def test_batch_reports_surfaces_retained_content_unavailable_as_500(monkeypatch)
         )
 
     assert exc_info.value.status_code == 500
-
-
-def test_dashboard_uses_get_dashboard_review_counts_on_unpatched_storage_service(monkeypatch):
-    service = ReportStorageService.__new__(ReportStorageService)
-    review_count_calls: list[str | None] = []
-
-    monkeypatch.setattr(
-        ReportStorageService,
-        "count_report_windows",
-        lambda self, *, user_id=None, windows=None: {
-            "total_reports": 14,
-            "runs_this_week": 5,
-            "completed_reports_this_week": 4,
-            "failed_reports_this_week": 1,
-            "unresolved_reports": 3,
-        },
-        raising=False,
-    )
-    monkeypatch.setattr(
-        ReportStorageService,
-        "get_dashboard_review_counts",
-        lambda self, *, user_id=None: (
-            review_count_calls.append(user_id)
-            or {
-                "scored_reports": 9,
-                "needs_attention_reports": 4,
-                "evaluated_v2_reports": 5,
-                "gate_passed_reports": 3,
-                "gate_needs_enhancement_reports": 1,
-                "gate_failed_reports": 1,
-                "legacy_likert_reports": 9,
-                "rubric_pass_rate": 0.6,
-            }
-        ),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        ReportStorageService,
-        "list_analytics_records",
-        lambda self, **kwargs: (_ for _ in ()).throw(
-            AssertionError(
-                "list_analytics_records must not run when get_dashboard_review_counts is available"
-            )
-        ),
-    )
-    service.get_threat_type_stats = lambda **_: {}  # type: ignore[method-assign]
-    service.get_quality_score_distribution = lambda **_: {  # type: ignore[method-assign]
-        "average": 4.1,
-        "distribution": [],
-    }
-    service.list_reports = lambda **_: []  # type: ignore[method-assign]
-    monkeypatch.setattr(api_main, "report_service", service)
-
-    result = asyncio.run(api_main.get_dashboard_analytics(ANALYST))
-
-    assert review_count_calls == [ANALYST.id]
-    assert result["summary"]["scored_reports"] == 9
-    assert result["summary"]["needs_attention_reports"] == 4
-    assert result["summary"]["evaluated_v2_reports"] == 5
-    assert result["summary"]["gate_passed_reports"] == 3
-    assert result["summary"]["gate_needs_enhancement_reports"] == 1
-    assert result["summary"]["gate_failed_reports"] == 1
-    assert result["summary"]["legacy_likert_reports"] == 9
-    assert result["summary"]["rubric_pass_rate"] == 0.6

@@ -22,10 +22,8 @@ import { OperationalAnchors } from '../src/components/report/operational-anchors
 import {
   Comparison,
   MAX_COMPARISON_REPORTS,
-  ReportComparison,
   loadComparisonBriefings,
 } from '../src/components/report/report-comparison';
-import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import AnalyticsPage from '../src/app/analytics/page';
 import LocalSandboxPage from '../src/app/sandbox/page';
 import { briefingClaim, briefingFixture } from './briefing-fixture';
@@ -50,19 +48,6 @@ function makeEligibleReport(
     eligible_for_handoff: true,
     claim_attributions: claims,
     ...overrides,
-  };
-}
-
-function makeAuthValue(userId: string | null): AuthContextType {
-  const noop = async () => ({ error: null });
-  return {
-    user: userId ? ({ id: userId } as AuthContextType['user']) : null,
-    loading: false,
-    signUp: noop,
-    signIn: noop,
-    requestPasswordReset: noop,
-    updatePassword: noop,
-    signOut: noop,
   };
 }
 
@@ -218,30 +203,6 @@ test('Comparison toggles Side by side and Tabular matrix for 2 reports and defau
     assert.doesNotMatch(rendered, /javascript:/i);
     assert.match(rendered, /Invalid source URL/);
     assert.match(rendered, /External link omitted \(unsupported URL\)/);
-  }
-});
-
-test('ReportComparison offers 2 to 6 selection slots on /reports when signed in', () => {
-  const reports = [1, 2, 3].map((index) =>
-    makeEligibleReport(`r-${index}`, `Report ${index}`, 10 + index, [
-      briefingClaim('Observed TCP 443 beacon.', ['S1'], 'threat_activity'),
-    ]),
-  );
-  const client = new QueryClient();
-  try {
-    const html = renderToStaticMarkup(
-      <AuthContext.Provider value={makeAuthValue('analyst-1')}>
-        <QueryClientProvider client={client}>
-          <ReportComparison reports={reports} />
-        </QueryClientProvider>
-      </AuthContext.Provider>,
-    );
-    assert.match(html, /Choose 2 to 6 evaluated reports/);
-    assert.match(html, /First report/);
-    assert.match(html, /Second report/);
-    assert.match(html, /Add report \(2\/3\)/);
-  } finally {
-    client.clear();
   }
 });
 

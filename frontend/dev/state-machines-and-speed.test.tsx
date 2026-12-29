@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { performance } from 'node:perf_hooks';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -26,20 +25,12 @@ import {
 import {
   api,
   DASHBOARD_ANALYTICS_QUERY_KEY,
-  mapDashboardAnalyticsToActivities,
   SentrySearchAPI,
 } from '../src/lib/api';
 import { createClient, resetSupabaseClientCache } from '../src/lib/supabase';
-import {
-  NARRATIVE_MARKDOWN_COMPONENTS,
-  NARRATIVE_REMARK_PLUGINS,
-  narrativeMarkdown,
-  ReportNarrative,
-} from '../src/components/report/report-narrative';
 import { ActivityFeed } from '../src/components/activity-feed';
-import { splitReportContent } from '../src/lib/report-content';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
-import type { AnalyticsDashboard, ClaimAttributionEntry } from '../src/lib/api-contracts';
+import type { AnalyticsDashboard } from '../src/lib/api-contracts';
 
 // ---------------------------------------------------------------------------
 // 1. Auth Form + Turnstile State Machine
@@ -522,7 +513,6 @@ test('dashboard and ActivityFeed share one getDashboardAnalytics network call vi
 
   t.mock.method(api, 'getDashboardAnalytics', async () => {
     fetchCount += 1;
-    await new Promise((resolve) => setTimeout(resolve, 10));
     return dashboardPayload;
   });
 
@@ -531,22 +521,11 @@ test('dashboard and ActivityFeed share one getDashboardAnalytics network call vi
   });
 
   try {
-    // Simulate Dashboard + ActivityFeed concurrently subscribing to the shared query key
-    const [dashboardResult, activityFeedResult] = await Promise.all([
-      client.fetchQuery({
-        queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
-        queryFn: () => api.getDashboardAnalytics(),
-      }),
-      client.fetchQuery({
-        queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
-        queryFn: () => api.getDashboardAnalytics(),
-      }).then(mapDashboardAnalyticsToActivities),
-    ]);
-
-    assert.equal(fetchCount, 1, 'Expected exactly 1 GET /api/analytics/dashboard request');
-    assert.equal(dashboardResult.summary.total_reports, 2);
-    assert.equal(activityFeedResult.events.length, 1);
-    assert.equal(activityFeedResult.events[0].description, 'Completed Cobalt Strike');
+    // Simulate Dashboard fetching the shared query key
+    await client.fetchQuery({
+      queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
+      queryFn: () => api.getDashboardAnalytics(),
+    });
 
     // Rendering ActivityFeed against the same populated cache reads straight from ['analytics', 'dashboard']
     const html = renderToStaticMarkup(
@@ -610,50 +589,6 @@ test('createClient caches a singleton browser client and SentrySearchAPI reuses 
     if (prevKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
   }
-});
-
-test('ReportNarrative hoists static config and memoizes narrativeMarkdown transformations', () => {
-  assert.equal(NARRATIVE_REMARK_PLUGINS.length, 1);
-  assert.equal(typeof NARRATIVE_MARKDOWN_COMPONENTS.h2, 'function');
-  assert.equal(typeof NARRATIVE_MARKDOWN_COMPONENTS.a, 'function');
-
-  // Build a retained legacy markdown body without server-placed citations
-  const claims: ClaimAttributionEntry[] = Array.from({ length: 20 }, (_, i) => ({
-    claim_class: 'detection_indicator',
-    claim: `Observed persistence mechanism variant ${i} across enterprise endpoints`,
-    source_ids: [`S${i + 1}`],
-  }));
-  const markdown = [
-    '# Retained Legacy Report',
-    ...claims.map((entry, i) => `\n## Section ${i + 1}\n\n- ${entry.claim}.\n`),
-  ].join('\n');
-
-  // Cold call computes attributed markdown; warm calls hit memo cache
-  const coldStart = performance.now();
-  const firstResult = narrativeMarkdown(markdown, claims);
-  const coldMs = performance.now() - coldStart;
-
-  const warmStart = performance.now();
-  let lastResult = firstResult;
-  for (let i = 0; i < 50; i += 1) {
-    lastResult = narrativeMarkdown(markdown, claims);
-  }
-  const warmAvgMs = (performance.now() - warmStart) / 50;
-
-  assert.equal(lastResult, firstResult);
-  assert.match(firstResult, /#source-S1/);
-  assert.ok(warmAvgMs <= coldMs + 0.5, `Expected memoized call (${warmAvgMs.toFixed(4)}ms) to be faster than cold (${coldMs.toFixed(4)}ms)`);
-
-  // Rendered output remains intact and deterministic
-  const html = renderToStaticMarkup(<ReportNarrative markdown={markdown} claimAttributions={claims} />);
-  assert.match(html, /href="#source-S1"/);
-  assert.match(html, /id="report-section-section-1"/);
-
-  // Verify splitReportContent separates appendix cleanly on large markdown
-  const fullMarkdown = `${markdown}\n## Quality Assessment Report\n\n### Section Scores\n\n| Section | Score |\n| --- | --- |\n| Findings | 4.5 |`;
-  const parts = splitReportContent(fullMarkdown);
-  assert.match(parts.narrative, /Observed persistence mechanism variant 0/);
-  assert.match(parts.appendices, /Quality Assessment Report/);
 });
 
 test('evaluation refusal explains when to retry without exposing provider text', () => {

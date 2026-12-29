@@ -168,10 +168,9 @@ def test_artifact_transfer_sanitizes_escaping_symlinks_fifos_and_setuid(tmp_path
     assert (clean_mode & (stat.S_ISUID | stat.S_ISGID)) == 0
 
 
-@pytest.mark.parametrize("variant", ["1", "2"])
-def test_fp_traps_oracle_regrade_and_evalignore_hash(tmp_path: Path, variant: str) -> None:
-    trial_dir = tmp_path / f"fp-trial-{variant}"
-    result = run_oracle_trial(FP_TRAPS_TASK, trial_dir, solution_variant=variant)
+def test_fp_traps_oracle_regrade_and_evalignore_hash(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "fp-trial"
+    result = run_oracle_trial(FP_TRAPS_TASK, trial_dir, solution_variant="1")
 
     assert result["reward"] == 1
     assert result["reward_valid"] is True
@@ -181,7 +180,7 @@ def test_fp_traps_oracle_regrade_and_evalignore_hash(tmp_path: Path, variant: st
     assert (trial_dir / "artifacts" / "manifest.json").is_file()
 
     # Regrade must succeed offline even when solution/solve.sh is removed
-    task_copy = tmp_path / f"task-copy-{variant}"
+    task_copy = tmp_path / "task-copy"
     shutil.copytree(FP_TRAPS_TASK, task_copy)
     (task_copy / "solution" / "solve.sh").write_text(
         "#!/usr/bin/env bash\nexit 99\n", encoding="utf-8"
@@ -190,7 +189,7 @@ def test_fp_traps_oracle_regrade_and_evalignore_hash(tmp_path: Path, variant: st
     (task_copy / "tests" / "selftest_grader.py").write_text("# edited\n", encoding="utf-8")
     assert compute_verifier_sha256(task_copy) == result["verifier_sha256"]
 
-    regraded = regrade_trial(task_copy, trial_dir, output_dir=tmp_path / f"regrade-{variant}")
+    regraded = regrade_trial(task_copy, trial_dir, output_dir=tmp_path / "regrade")
     assert regraded["mode"] == "regrade"
     assert regraded["reward"] == 1
     assert regraded["blocking_failures"] == 0

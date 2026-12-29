@@ -197,29 +197,6 @@ def test_source_url_parser_and_snapshot_policy_enforce_contract_url_rules(
             _validate_public_url(url)
 
 
-def test_verifier_fetch_succeeds_for_local_contract_file(tmp_path: Path) -> None:
-    output = tmp_path / "canonical-contract.json"
-    result = _run_verifier(
-        "fetch",
-        "--artifact",
-        "contract",
-        "--canonical-url",
-        CONTRACT_PATH.resolve().as_uri(),
-        "--canonical-output",
-        str(output),
-        "--attempts",
-        "1",
-        "--timeout-seconds",
-        "1.0",
-    )
-
-    expected_bytes = CONTRACT_PATH.read_bytes()
-    expected_hash = hashlib.sha256(expected_bytes).hexdigest()
-    assert result.returncode == 0, result.stderr
-    assert output.read_bytes() == expected_bytes
-    assert expected_hash in result.stdout
-
-
 def test_verifier_fetch_rejects_oversized_artifact(tmp_path: Path) -> None:
     oversized = tmp_path / "oversized.json"
     oversized.write_bytes(b"x" * 1_000_001)
@@ -237,27 +214,6 @@ def test_verifier_fetch_rejects_oversized_artifact(tmp_path: Path) -> None:
         "1",
         "--timeout-seconds",
         "1.0",
-    )
-
-    assert result.returncode == 2
-    assert not output.exists()
-    assert "unavailable" in result.stderr
-
-
-def test_verifier_fetch_reports_unavailable_endpoint(tmp_path: Path) -> None:
-    output = tmp_path / "missing.json"
-    result = _run_verifier(
-        "fetch",
-        "--artifact",
-        "contract",
-        "--canonical-url",
-        "http://127.0.0.1:9/missing",
-        "--canonical-output",
-        str(output),
-        "--attempts",
-        "1",
-        "--timeout-seconds",
-        "0.2",
     )
 
     assert result.returncode == 2

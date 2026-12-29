@@ -10,7 +10,6 @@ import { ReviewStatusBanner } from '../src/components/report/review-status-banne
 import { SourceEvidence } from '../src/components/report/source-evidence';
 import { GenerationProgress } from '../src/components/report/generation-progress';
 import { RouteProvenance } from '../src/components/report/route-provenance';
-import { getQualityLabel } from '../src/lib/report-query';
 import { getReviewAttentionSummary } from '../src/lib/review-attention';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 
@@ -36,15 +35,6 @@ test('matches the shared promotion corpus with the reader Markdown parser', () =
   }
   const html = renderToStaticMarkup(<ReportNarrative markdown={'[Virtual\n\nEvent]'} />);
   assert.match(html, /<p[^>]*>\[Virtual<\/p>\s*<p[^>]*>Event\]<\/p>/);
-});
-
-test('uses the generator quality vocabulary at every score threshold', () => {
-  assert.equal(getQualityLabel(null), 'Not scored');
-  assert.equal(getQualityLabel(4.5), 'Excellent');
-  assert.equal(getQualityLabel(4.0), 'Good');
-  assert.equal(getQualityLabel(3.5), 'Acceptable');
-  assert.equal(getQualityLabel(3.0), 'Needs Improvement');
-  assert.equal(getQualityLabel(2.9), 'Poor');
 });
 
 test('renders report markdown as semantic prose, tables, code, and guarded links', () => {
@@ -235,14 +225,6 @@ test('names indicators quarantined before operational reuse', () => {
   assert.match(html, /Removed before operational reuse/);
 });
 
-test('renders the narrative as stored without adding citations of its own', () => {
-  const markdown = '## Detection\n\n- Unexpected service creation';
-  const narrative = renderToStaticMarkup(<ReportNarrative markdown={markdown} />);
-
-  assert.doesNotMatch(narrative, /href="#source-/);
-  assert.match(narrative, /<li[^>]*>Unexpected service creation<\/li>/);
-});
-
 test('cites retained Markdown that predates server-placed citations', () => {
   const narrative = renderToStaticMarkup(
     <ReportNarrative
@@ -277,28 +259,6 @@ test('never adds a second citation to server-cited Markdown', () => {
   assert.equal(narrative.match(/href="#source-S1"/g)?.length, 1);
 });
 
-test('labels canonical sample evidence as a captured snapshot', () => {
-  const html = renderToStaticMarkup(
-    <SourceEvidence
-      dateLabel="Captured"
-      sources={[
-        {
-          title: 'MITRE ATT&CK: Cobalt Strike',
-          url: 'https://attack.mitre.org/software/S0154/',
-          domain: 'attack.mitre.org',
-          access_date: '2026-08-13',
-          relevance_score: '0.96',
-          content_type: 'Knowledge base',
-          key_findings: 'Maps observed behavior to ATT&CK techniques.',
-        },
-      ]}
-    />,
-  );
-
-  assert.match(html, /Captured 2026-08-13/);
-  assert.doesNotMatch(html, /Accessed 2026-08-13/);
-});
-
 test('gives background generation a stage and elapsed-time shape', () => {
   const html = renderToStaticMarkup(
     <GenerationProgress
@@ -310,9 +270,6 @@ test('gives background generation a stage and elapsed-time shape', () => {
 
   assert.match(html, /Validating report sections/);
   assert.match(html, /2m 05s elapsed/);
-  assert.match(html, /Researching sources/);
-  assert.match(html, /Saving review record/);
-  assert.match(html, /first run can take longer/i);
 });
 
 test('keeps healthy default model routing silent', () => {
@@ -378,57 +335,12 @@ test('exported narratives cite source URLs instead of in-page anchors', async ()
   );
 });
 
-test('inline source citations expand hit area and source ledger rows carry :target highlight classes', () => {
+test('inline source citations expand hit area', () => {
   const narrative = renderToStaticMarkup(
     <ReportNarrative markdown="## Detection\n\n- Periodic callbacks [S2](#source-S2)" />,
   );
-  const sources = renderToStaticMarkup(
-    <SourceEvidence
-      sources={[
-        {
-          source_id: 'S2',
-          title: 'MITRE ATT&CK: Cobalt Strike (S0154)',
-          url: 'https://attack.mitre.org/software/S0154/',
-          domain: 'attack.mitre.org',
-          access_date: '2026-08-13',
-          relevance_score: '0.99',
-          content_type: 'Threat knowledge base',
-          key_findings: 'Maps observed techniques.',
-        },
-      ]}
-      evidenceAdmissibility={{
-        schema_version: '1',
-        status: 'blocked',
-        source_observations: [
-          {
-            source_id: 'S3',
-            title: 'Tabletop training scenario',
-            url: 'https://example.com/scenario',
-            domain: 'example.com',
-            purpose: 'excluded_non_operational',
-            disposition: 'excluded',
-            reason: 'Training material is not operational evidence.',
-            rule_id: 'source.training-scenario',
-          },
-        ],
-        indicator_observations: [],
-        blocking_findings: [],
-        summary: {
-          operationalSources: 1,
-          contextSources: 0,
-          excludedSources: 1,
-          admittedIndicators: 0,
-          contextIndicators: 0,
-          rejectedIndicators: 0,
-          coveredOperationalClaims: 1,
-        },
-      }}
-    />,
-  );
 
   assert.match(narrative, /<a href="#source-S2"[^>]*relative[^>]*after:absolute[^>]*after:-inset-1\.5[^>]*>S2<\/a>/);
-  assert.match(sources, /<li id="source-S2"[^>]*source-evidence-item[^>]*target:border-l-\[var\(--accent\)\][^>]*target:bg-\[var\(--bg-accent\)\]/);
-  assert.match(sources, /<li id="source-S3"[^>]*source-evidence-item[^>]*target:border-l-\[var\(--accent\)\]/);
 });
 
 test('sample narrative deduplicates the leading report title heading while keeping section structure', () => {

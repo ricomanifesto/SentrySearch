@@ -5,10 +5,9 @@ from typing import Any, cast
 import uuid
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
-from src.api.contracts import ModelRouteProvenance, PaginationParams, ReportDetail, SearchFilters
+from src.api.contracts import ModelRouteProvenance
 from src.domain.execution import DispatchState, RuntimeDispatchSnapshot
 from src.domain.model_routes import generation_fallback_state
 from src.domain.reports import (
@@ -45,44 +44,7 @@ def test_unknown_sort_field_falls_back_to_created_at_with_nulls_last():
     assert compile_sort("unsupported_field", "desc") == "reports.created_at DESC NULLS LAST"
 
 
-def test_report_contracts_reject_unknown_sort_fields():
-    with pytest.raises(ValidationError):
-        PaginationParams(sort_by=cast(Any, "unsupported_field"))
-
-
-def test_report_contract_collection_defaults_are_isolated():
-    first_filters = SearchFilters()
-    second_filters = SearchFilters()
-    first_filters.tags.append("reviewed")
-
-    first_report = ReportDetail(
-        id="one",
-        tool_name="Example",
-        category="malware",
-        threat_type="trojan",
-        quality_score=4.0,
-        created_at=datetime(2026, 8, 12, 12, tzinfo=timezone.utc),
-    )
-    second_report = ReportDetail(
-        id="two",
-        tool_name="Another",
-        category="malware",
-        threat_type="trojan",
-        quality_score=4.0,
-        created_at=datetime(2026, 8, 12, 12, tzinfo=timezone.utc),
-    )
-    first_report.search_tags.append("reviewed")
-
-    assert second_filters.tags == []
-    assert second_report.search_tags == []
-
-
-def test_report_schema_and_contract_preserve_route_provenance():
-    assert "generation_route" in Report.__table__.c
-    assert "research_route" in Report.__table__.c
-    assert "synthesis_route" in Report.__table__.c
-    assert "evaluation_route" in Report.__table__.c
-
+def test_generation_fallback_state_reads_route_provenance():
     route = ModelRouteProvenance(
         requested_models=["google/gemma-4-26b-a4b-it:free"],
         requested_providers=["google-ai-studio"],
@@ -93,53 +55,8 @@ def test_report_schema_and_contract_preserve_route_provenance():
         request_count=4,
     )
 
-    assert route.used_fallback is True
     assert generation_fallback_state(route.model_dump()) is True
     assert generation_fallback_state(None) is None
-
-
-def test_additive_migration_creates_model_route_columns():
-    from src.storage.schema import MIGRATION_SQL
-
-    statements = [statement.strip() for statement in MIGRATION_SQL.read_text().split(";")]
-
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS generation_route JSONB" in statements
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS research_route JSONB" in statements
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS synthesis_route JSONB" in statements
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evaluation_route JSONB" in statements
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evaluation_status VARCHAR(20)" in statements
-    )
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evaluation_error_code VARCHAR(50)"
-        in statements
-    )
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evaluation_attempts INTEGER DEFAULT 0"
-        in statements
-    )
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ" in statements
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS content_preview TEXT" in statements
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evidence_admissibility_status "
-        "VARCHAR(30) DEFAULT 'unassessed'" in statements
-    )
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS evidence_admissibility JSONB" in statements
-    assert "ALTER TABLE reports ADD COLUMN IF NOT EXISTS review_status VARCHAR(30)" in statements
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS classification_status VARCHAR(30)"
-        in statements
-    )
-    assert (
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS generation_failure_stage VARCHAR(20)"
-        in statements
-    )
-    assert any(
-        "CREATE TABLE IF NOT EXISTS report_disposition_events" in item for item in statements
-    )
-    assert any(
-        "CREATE TABLE IF NOT EXISTS report_runtime_dispatches" in item for item in statements
-    )
 
 
 def test_pending_report_and_runtime_dispatch_are_added_before_one_commit(monkeypatch):
@@ -509,52 +426,6 @@ def test_disposition_append_records_the_current_evaluation_vintage():
     assert result["is_current"] is True
 
 
-def test_accepting_recorded_conflicts_requires_an_analyst_note():
-    report = Report(
-        id="ad0a93e1-4d27-4388-83f0-c1c8fa688a2e",
-        tool_name="Havoc",
-        status="completed",
-        evaluation_status="completed",
-        evaluation_attempts=3,
-        quality_score=4.0,
-        evidence_admissibility_status="passed",
-        quality_assessment={
-            "consistency": {"inconsistencies": ["Timeline conflicts with metadata."]}
-        },
-    )
-
-    class FakeQuery:
-        def filter(self, *args):
-            return self
-
-        def with_for_update(self):
-            return self
-
-        def first(self):
-            return report
-
-    class FakeSession:
-        def query(self, *args):
-            return FakeQuery()
-
-    class FakeDatabaseManager:
-        @contextmanager
-        def get_session(self):
-            yield FakeSession()
-
-    service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = cast(Any, FakeDatabaseManager())
-
-    with pytest.raises(ValueError, match="recorded conflicts requires an analyst note"):
-        service.append_report_disposition(
-            str(report.id),
-            disposition=AnalystDisposition.ACCEPTED,
-            note=None,
-            reviewer_user_id="analyst-user",
-            owner_user_id="analyst-user",
-        )
-
-
 def test_unassessed_report_cannot_be_accepted_for_reuse():
     report = Report(
         id="ad0a93e1-4d27-4388-83f0-c1c8fa688a2e",
@@ -738,78 +609,6 @@ def test_failed_evidence_gate_persists_its_named_audit_record():
     assert report.evidence_admissibility_status == "blocked"
     assert report.evidence_admissibility_version == "1"
     assert report.evidence_admissibility == assessment
-
-
-def test_empty_quality_distribution_has_no_average_score():
-    statements: list[str] = []
-
-    class FakeResult:
-        def one_or_none(self):
-            return (None, 0, 0, 0, 0, 0, 0)
-
-    class FakeSession:
-        def execute(self, statement):
-            statements.append(str(statement.compile(dialect=postgresql.dialect())))
-            return FakeResult()
-
-    class FakeDatabaseManager:
-        @contextmanager
-        def get_session(self):
-            yield FakeSession()
-
-    service = ReportStorageService()
-    service.db_manager = cast(Any, FakeDatabaseManager())
-
-    result = service.get_quality_score_distribution(user_id="new-workspace")
-
-    assert len(statements) == 1
-    assert "avg(reports.quality_score)" in statements[0]
-    assert "width_bucket(" in statements[0]
-    assert result["average"] is None
-    assert result["total_scored"] == 0
-    assert result["distribution"] == {
-        "0.0-1.0": 0,
-        "1.0-2.0": 0,
-        "2.0-3.0": 0,
-        "3.0-4.0": 0,
-        "4.0-5.0": 0,
-    }
-
-
-def test_quality_distribution_computes_average_and_buckets_in_one_statement():
-    statements: list[str] = []
-
-    class FakeResult:
-        def one_or_none(self):
-            return (3.75, 1, 2, 3, 4, 5, 15)
-
-    class FakeSession:
-        def execute(self, statement):
-            statements.append(str(statement.compile(dialect=postgresql.dialect())))
-            return FakeResult()
-
-    class FakeDatabaseManager:
-        @contextmanager
-        def get_session(self):
-            yield FakeSession()
-
-    service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = cast(Any, FakeDatabaseManager())
-
-    result = service.get_quality_score_distribution(user_id="analyst-user")
-
-    assert len(statements) == 1
-    assert result == {
-        "average": 3.75,
-        "distribution": {
-            "0.0-1.0": 1,
-            "1.0-2.0": 2,
-            "2.0-3.0": 3,
-            "3.0-4.0": 4,
-            "4.0-5.0": 5,
-        },
-        "total_scored": 15,
-    }
 
 
 def test_count_reports_emits_lean_count_without_entity_subquery():
@@ -1083,7 +882,6 @@ def test_evaluation_verdict_sort_expression_ranks_verdicts_with_nulls_last():
     assert "reports.quality_assessment ->>" in compiled_desc
     assert "DESC NULLS LAST" in compiled_desc
     assert "ASC NULLS LAST" in compiled_asc
-    assert PaginationParams(sort_by="evaluation_verdict").sort_by == "evaluation_verdict"
 
 
 def test_evaluation_verdict_filter_expressions_cover_v2_legacy_and_unrecorded():

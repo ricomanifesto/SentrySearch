@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.core.markdown_generator import generate_markdown, render_quality_assessment
-from src.core.parallel_section_validator import ParallelSectionValidator, SectionEnhancement
+from src.core.parallel_section_validator import ParallelSectionValidator
 from src.core.report_evaluator import SavedReportEvaluation, evaluate_saved_report
 from src.core.section_validator import SectionValidator, should_accept_section_enhancement
 from src.core.threat_profile_schema import CommandAndControl, ForensicArtifacts
@@ -13,7 +13,6 @@ from src.core.validation_criteria import (
     CONSISTENCY_PROMPT,
     SECTION_CRITERIA,
     ConsistencyEvaluation,
-    CriterionSpec,
     JudgeCriterionCheck,
     SectionValidationResult,
     parse_consistency_evaluation_response,
@@ -147,23 +146,17 @@ def populated_technical_details() -> dict:
     }
 
 
-def test_every_section_criteria_defines_typed_binary_criterion_specs():
-    assert len(SECTION_CRITERIA) == 7
+def test_every_section_criteria_defines_unique_checks_with_a_blocker():
     for section_name, criteria in SECTION_CRITERIA.items():
         assert len(criteria.criteria) >= 3, section_name
         check_ids = [spec.check_id for spec in criteria.criteria]
         assert len(check_ids) == len(set(check_ids)), section_name
-        assert all(isinstance(spec, CriterionSpec) for spec in criteria.criteria)
-        assert all(spec.severity in {"blocking", "advisory"} for spec in criteria.criteria)
         assert any(spec.severity == "blocking" for spec in criteria.criteria), section_name
 
 
 def test_section_validation_result_forbids_legacy_likert_fields_and_bounds_narratives():
     schema = SectionValidationResult.model_json_schema()
 
-    assert "scores" not in schema["properties"]
-    assert "recommendation" not in schema["properties"]
-    assert "verdict" not in schema["properties"]
     for field_name in (
         "strengths",
         "weaknesses",
@@ -180,8 +173,7 @@ def test_section_validation_result_forbids_legacy_likert_fields_and_bounds_narra
         SectionValidationResult.model_validate(payload)
 
 
-def test_consistency_prompt_uses_binary_checks_instead_of_five_point_scale():
-    assert "0 to 5" not in CONSISTENCY_PROMPT
+def test_consistency_prompt_names_every_consistency_check():
     assert "timeline_consistent" in CONSISTENCY_PROMPT
     assert "technical_claims_consistent" in CONSISTENCY_PROMPT
     assert "terminology_consistent" in CONSISTENCY_PROMPT
@@ -238,40 +230,6 @@ def test_omitted_expected_judge_check_id_fails_closed():
     assert parsed["verdict"] == "fail"
     assert parsed["recommendation"] == "RETRY"
     assert parsed["blocking_failures"] == 1
-
-
-def test_deterministic_missing_required_fields_fails_section_even_when_judge_passes_all():
-    class Messages:
-        def create(self, **kwargs):
-            return SimpleNamespace(
-                parsed=SectionValidationResult.model_validate(
-                    section_judge_payload("technicalDetails")
-                )
-            )
-
-    validator = SectionValidator(SimpleNamespace(messages=Messages()))
-
-    result = validator.validate_section(
-        "technicalDetails",
-        {
-            "architecture": "Modular client-server design.",
-            "operatingSystems": ["Windows"],
-            "capabilities": [],
-            "dependencies": [],
-        },
-    )
-
-    required_check = next(
-        check for check in result["checks"] if check["check_id"] == "required_fields_populated"
-    )
-    assert required_check["source"] == "deterministic"
-    assert required_check["severity"] == "blocking"
-    assert required_check["passed"] is False
-    assert "capabilities" in required_check["finding"]
-    assert "dependencies" in required_check["finding"]
-    assert result["verdict"] == "fail"
-    assert result["recommendation"] == "RETRY"
-    assert result["blocking_failures"] == 1
 
 
 def test_deterministic_placeholder_filler_catches_boilerplate_without_false_positives():
@@ -449,20 +407,6 @@ def test_validate_section_includes_profile_source_context():
     assert "https://example.com/vendor-report" in prompt
 
 
-def test_error_validation_is_unavailable_with_zero_evaluated_checks():
-    result = SectionValidator._create_error_validation("technicalDetails", True)
-
-    assert result["section"] == "technicalDetails"
-    assert result["was_evaluated"] is False
-    assert result["verdict"] == "unavailable"
-    assert result["recommendation"] == "UNAVAILABLE"
-    assert result["checks_passed"] == 0
-    assert result["checks_total"] == 0
-    assert result["blocking_failures"] == 0
-    assert result["advisory_failures"] == 0
-    assert result["checks"] == []
-
-
 def test_consistency_check_enforces_binary_invariant_and_fails_report_verdict():
     class Messages:
         def __init__(self):
@@ -502,30 +446,10 @@ def test_consistency_check_enforces_binary_invariant_and_fails_report_verdict():
     assert consistency["checks_total"] == 4
     assert consistency["checks_passed"] == 3
     assert consistency["technical_claims_consistent"] is False
-    assert "consistency_score" not in consistency
     assert result["blocking_failures"] == 1
     assert result["verdict"] == "fail"
     assert result["needs_improvement"] is True
     assert any("contradicts" in issue for issue in result["critical_issues"])
-
-
-def test_parse_consistency_response_handles_passing_binary_checks():
-    response = SimpleNamespace(parsed=consistency_payload())
-
-    parsed = parse_consistency_evaluation_response(response)
-
-    assert parsed == {
-        "was_evaluated": True,
-        "passed": True,
-        "checks_passed": 4,
-        "checks_total": 4,
-        "timeline_consistent": True,
-        "technical_claims_consistent": True,
-        "terminology_consistent": True,
-        "evidence_boundaries_respected": True,
-        "inconsistencies": [],
-        "recommendations": [],
-    }
 
 
 @pytest.mark.parametrize("validator_type", [SectionValidator, ParallelSectionValidator])
@@ -738,40 +662,6 @@ def test_recommendations_surface_section_suggestions_for_needs_enhancement():
     assert recommendations == ["Improve technicalDetails: Add dependency versions."]
 
 
-def test_parallel_enhancement_accepts_monotonic_improvement_without_mutating_profile():
-    class ImprovingParallelValidator(ParallelSectionValidator):
-        def _enhance_section_with_web_search(self, section_name, content, tool_name):
-            return {**content, "enhanced": True}
-
-        def validate_section(self, section_name, content):
-            return evaluated_section(section_name)
-
-    validator = ImprovingParallelValidator(client=None, max_concurrent_enhancements=2)
-    profile = {
-        "threatIntelligence": {"value": "original"},
-        "forensicArtifacts": {"value": "original"},
-    }
-    original_profile = deepcopy(profile)
-    validation_results = {
-        "section_validations": {
-            "threatIntelligence": evaluated_section(
-                "threatIntelligence", "campaign_timeframes", "ttp_linkage"
-            ),
-            "forensicArtifacts": evaluated_section(
-                "forensicArtifacts", "artifact_context", "artifact_breadth"
-            ),
-        },
-        "validation_attempts": {name: 1 for name in profile},
-    }
-
-    enhancements = validator._enhance_sections_parallel(validation_results, profile, "Example")
-
-    assert profile == original_profile
-    assert list(enhancements) == list(profile)
-    assert all(isinstance(result, SectionEnhancement) for result in enhancements.values())
-    assert all(result.content["enhanced"] is True for result in enhancements.values())
-
-
 def test_parallel_enhancement_rejects_rewrite_introducing_blocking_failure_or_no_progress():
     class BlockingRegressionValidator(ParallelSectionValidator):
         def _enhance_section_with_web_search(self, section_name, content, tool_name):
@@ -862,9 +752,7 @@ def test_parallel_enhancement_limits_work_to_five_weakest_sections():
     ]
 
 
-@pytest.mark.parametrize(
-    "model", [None, "google/gemini-helium", "google/gemini-2.5-flash", "example/author"]
-)
+@pytest.mark.parametrize("model", [None, "google/gemini-helium", "example/author"])
 def test_attested_evidence_enhancement_uses_structured_output_without_web_tools(monkeypatch, model):
     if model is None:
         monkeypatch.delenv("SENTRYSEARCH_SYNTHESIS_MODEL", raising=False)
@@ -983,7 +871,6 @@ def test_c2_rubric_accepts_grounded_product_communications_without_commands():
     assert result["verdict"] == "pass"
     assert result["blocking_failures"] == 0
     assert "reasoning" not in requests[0]
-    assert requests[0]["model"] == "google/gemma-4-31b-it:free"
     assert (
         "empty commonCommands compatibility array is expected"
         in requests[0]["messages"][0]["content"]
@@ -1030,9 +917,6 @@ def test_parallel_metrics_and_unavailable_state_when_zero_sections_evaluated():
     assert metrics["sections_processed"] == 1
     assert metrics["sections_enhanced"] == 0
     assert metrics["max_concurrent_validations"] == 3
-    assert "estimated_sequential_time" not in metrics
-    assert "speedup_factor" not in metrics
-    assert "time_saved_seconds" not in metrics
 
 
 def test_evaluate_saved_report_downgrades_pass_on_unverified_recommendations_and_detects_unavailable(

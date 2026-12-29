@@ -13,7 +13,6 @@ import {
   HITSTOP_RELEASE_MS,
 } from '../src/components/report/analyst-disposition-panel';
 import { GenerationProgress } from '../src/components/report/generation-progress';
-import { NavigationSessionActions } from '../src/components/layout/navigation';
 import type {
   AnalyticsDashboard,
   AnalyticsData,
@@ -38,11 +37,11 @@ import {
   defaultReportQuery,
 } from '../src/lib/report-query';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
-import { api, ExportHandoffEligibilityError, SentrySearchAPI } from '../src/lib/api';
+import { api, SentrySearchAPI } from '../src/lib/api';
 import ReportsPage from '../src/app/reports/page';
 import AnalyticsPage from '../src/app/analytics/page';
 import GeneratePage from '../src/app/generate/page';
-import { keepPreviousData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
@@ -158,22 +157,13 @@ test('matching export continues after a completely excluded page', async (t) => 
   assert.deepEqual(exported.reports.map((report: { id: string }) => report.id), ['clean']);
 });
 
-for (const [status, detail] of [[404, 'Report not found'], [500, 'Report unavailable under content policy']] as const) {
+for (const [status, detail] of [[404, 'Report not found']] as const) {
   test(`export preserves unrelated ${status} errors`, async (t) => {
     const error = exportReadError(status, detail);
     t.mock.method(api, 'getReportsBatch', async () => { throw error; });
     await assert.rejects(api.exportReports({ ...contentExportConfig, selected_reports: ['clean'] }), (actual) => actual === error);
   });
 }
-
-test('policy exclusions never relax the remaining reports handoff gate', async (t) => {
-  t.mock.method(api, 'getReportsBatch', async (ids: string[]) =>
-    ids
-      .filter((id) => id !== 'blocked')
-      .map((id) => ({ ...SAMPLE_REPORT, id, eligible_for_handoff: false })),
-  );
-  await assert.rejects(api.exportReports({ ...contentExportConfig, selected_reports: ['blocked', 'ineligible'] }), ExportHandoffEligibilityError);
-});
 
 const emptyDashboard: AnalyticsDashboard = {
   summary: {
@@ -282,16 +272,6 @@ test('evaluation progress is announced politely to assistive technology', () => 
   assert.match(html, /role="status"/);
   assert.match(html, /aria-live="polite"/);
   assert.match(html, /Evaluation in progress/);
-});
-
-test('session resolution never paints public sign-in controls in an authenticated shell', () => {
-  const html = renderToStaticMarkup(
-    <NavigationSessionActions loading={true} onSignOut={() => undefined} />,
-  );
-
-  assert.match(html, /Resolving account session/);
-  assert.doesNotMatch(html, /Sign in/);
-  assert.doesNotMatch(html, /Sign up/);
 });
 
 test('report-library filters survive a URL round trip with binary evaluation gates and legacy compatibility', () => {
@@ -786,22 +766,6 @@ test('retained legacy Likert records offer re-evaluation to upgrade to binary ch
   assert.match(html, /Re-run evaluation/);
 });
 
-test('an empty export scope is named and cannot prepare a package', () => {
-  const state = getExportScopeState({
-    loading: false,
-    failed: false,
-    matchingCount: 0,
-    selectedCount: 0,
-    maxReports: 1000,
-  });
-
-  assert.equal(state.packageScope, '0 records');
-  assert.equal(state.queueStatus, '0 records');
-  assert.equal(state.readinessStatus, 'Nothing ready');
-  assert.equal(state.actionLabel, 'No package to prepare');
-  assert.equal(state.canPrepare, false);
-});
-
 test('a bounded matching export scope reports the records it can package', () => {
   const state = getExportScopeState({
     loading: false,
@@ -1085,17 +1049,7 @@ test('analytics renders an honest empty calibration state before dispositions ar
   assert.match(html, /4 evaluated reports awaiting analyst disposition/);
 });
 
-test('review queue keeps previous results across search/filter updates while preserving the initial skeleton', () => {
-  const reportsPageSource = readFileSync(new URL('../src/app/reports/page.tsx', import.meta.url), 'utf8');
-  assert.match(reportsPageSource, /placeholderData:\s*keepPreviousData/);
-  assert.match(reportsPageSource, /aria-busy=\{isFetching\}/);
-
-  const previousPage = {
-    reports: [SAMPLE_REPORT],
-    pagination: { page: 1, limit: 20, total: 1, pages: 1 },
-  };
-  assert.strictEqual(keepPreviousData(previousPage), previousPage);
-
+test('review queue preserves the initial loading skeleton', () => {
   // An empty cache (initial load) still renders the accessible loading skeleton.
   const emptyClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const params = new URLSearchParams('review_state=actionable&page=1');

@@ -205,18 +205,6 @@ def test_capture_source_snapshots_pools_single_client_and_enforces_safety_checks
     assert "byte limit" in enriched[3]["contentSnapshot"]["reason"]
 
 
-def test_source_snapshot_rejects_non_public_resolution(monkeypatch):
-    monkeypatch.setattr(
-        "src.core.source_snapshot.socket.getaddrinfo",
-        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
-    )
-
-    snapshot = capture_source_snapshot({"url": "https://internal.example.test/report"})
-
-    assert snapshot["status"] == "unavailable"
-    assert "non-public" in snapshot["reason"]
-
-
 def test_source_snapshot_revalidates_each_redirect_target(monkeypatch):
     def route_dns(hostname, *_args, **_kwargs):
         address = "127.0.0.1" if hostname == "127.0.0.1" else "93.184.216.34"

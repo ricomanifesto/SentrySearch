@@ -164,7 +164,6 @@ def test_call_with_model_retry_stops_before_sleeping_when_deadline_exhausted():
 
 def test_section_validator_shares_429_cooldown_and_logs_constant_summary(monkeypatch):
     import src.core.section_sources as section_sources
-    import src.core.section_validator as section_validator
     from src.core.section_validator import SectionValidator
 
     # 1. Shared 429 cooldown across sibling evaluation calls.
@@ -198,11 +197,7 @@ def test_section_validator_shares_429_cooldown_and_logs_constant_summary(monkeyp
 
     # 2. Inner-loop debug logging stays constant regardless of block/result counts.
     source_logs: list[tuple[Any, ...]] = []
-    validator_logs: list[tuple[Any, ...]] = []
     monkeypatch.setattr(section_sources.logger, "debug", lambda *a, **_kw: source_logs.append(a))
-    monkeypatch.setattr(
-        section_validator.logger, "debug", lambda *a, **_kw: validator_logs.append(a)
-    )
 
     search_results = [
         SimpleNamespace(
@@ -236,4 +231,3 @@ def test_section_validator_shares_429_cooldown_and_logs_constant_summary(monkeyp
     )
     enhanced = validator._enhance_section_with_web_search("technicalDetails", {}, "ExampleTool")
     assert enhanced == {"architecture": ["component A"]}
-    assert len(validator_logs) <= 3

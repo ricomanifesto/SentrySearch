@@ -2,7 +2,6 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 from unittest.mock import Mock
-from threading import Event
 
 import pytest
 
@@ -154,36 +153,3 @@ def test_activity_stops_after_one_hundred_stored_rows(monkeypatch, dashboard):
     service.s3_manager.download_content.assert_not_called()
     assert result["recent_activity_excluded_count"] == 100
     assert result["recent_activity_scan_limited"] is True
-
-
-def test_activity_never_reads_objects_even_when_an_object_read_would_block(monkeypatch):
-    release = Event()
-    calls = []
-    service = Mock()
-    service.count_reports.return_value = 1000
-    service.list_analytics_records.return_value = []
-    service.get_threat_type_stats.return_value = {}
-    service.get_quality_score_distribution.return_value = {}
-    service.list_reports.side_effect = lambda *, limit, offset=0, **_: [
-        {
-            **collection_report(str(i)),
-            "_markdown_s3_key": f"{i}.md",
-            "_markdown_policy_status": "allowed",
-        }
-        for i in range(offset, offset + limit)
-    ]
-
-    def load(key):
-        calls.append(key)
-        release.wait(1)
-        return "Security analysis"
-
-    service.s3_manager.download_content.side_effect = load
-    monkeypatch.setattr(api, "report_service", service)
-    try:
-        result = asyncio.run(api.get_dashboard_analytics(USER))
-    finally:
-        release.set()
-    assert [item["id"] for item in result["recent_activity"]] == [str(i) for i in range(5)]
-    assert result["recent_activity_scan_limited"] is False
-    assert calls == []

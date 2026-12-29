@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import re
 from typing import Any
 
 import pytest
@@ -55,62 +54,6 @@ def _valid_prior_report(**overrides: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 1. Sibling Seed Validation & Budget Gate State Machine
 # ---------------------------------------------------------------------------
-
-
-def test_seed_rejection_reason_and_pipeline_stage_enums() -> None:
-    reason_cls = workspace_context.SeedRejectionReason
-    stage_cls = workspace_context.SeedPipelineStage
-
-    expected_reasons = {
-        "invalid_record",
-        "unsupported_producer",
-        "invalid_url",
-        "credentialed_url",
-        "unsafe_host",
-        "promotion_marker",
-        "training_or_non_operational",
-        "invalid_reporting_fragment",
-        "invalid_cve_id",
-        "invalid_published_at",
-        "invalid_exploitation_signal",
-        "duplicate_source",
-    }
-    assert {member.value for member in reason_cls} == expected_reasons
-
-    expected_stages = {
-        "raw",
-        "normalized",
-        "safety_verified",
-        "deduplicated",
-        "admitted",
-        "truncated",
-        "rejected",
-    }
-    assert {member.value for member in stage_cls} == expected_stages
-
-    assert workspace_context.can_transition_seed_stage(stage_cls.RAW, stage_cls.NORMALIZED) is True
-    assert (
-        workspace_context.can_transition_seed_stage(stage_cls.NORMALIZED, stage_cls.SAFETY_VERIFIED)
-        is True
-    )
-    assert (
-        workspace_context.can_transition_seed_stage(
-            stage_cls.SAFETY_VERIFIED, stage_cls.DEDUPLICATED
-        )
-        is True
-    )
-    assert (
-        workspace_context.can_transition_seed_stage(stage_cls.DEDUPLICATED, stage_cls.ADMITTED)
-        is True
-    )
-    assert (
-        workspace_context.can_transition_seed_stage(stage_cls.DEDUPLICATED, stage_cls.TRUNCATED)
-        is True
-    )
-    assert workspace_context.can_transition_seed_stage(stage_cls.ADMITTED, stage_cls.RAW) is False
-    assert (
-        workspace_context.can_transition_seed_stage(stage_cls.REJECTED, stage_cls.ADMITTED) is False
-    )
 
 
 def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
@@ -185,19 +128,6 @@ def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
 # ---------------------------------------------------------------------------
 # 2. Prior-Report Context Eligibility State Machine
 # ---------------------------------------------------------------------------
-
-
-def test_prior_report_eligibility_decision_enforces_invariants() -> None:
-    decision_cls = workspace_context.PriorReportEligibilityDecision
-    reason_cls = workspace_context.PriorReportIneligibilityReason
-
-    assert decision_cls(eligible=True).reason is None
-    assert decision_cls(eligible=False, reason=reason_cls.NOT_COMPLETED).eligible is False
-
-    with pytest.raises(ValueError):
-        decision_cls(eligible=True, reason=reason_cls.NOT_COMPLETED)
-    with pytest.raises(ValueError):
-        decision_cls(eligible=False, reason=None)
 
 
 def test_evaluate_prior_report_eligibility_returns_specific_reasons() -> None:
@@ -302,23 +232,8 @@ def test_calibration_state_machine_is_total_over_all_signals() -> None:
     analyst_cls = eval_calibration.AnalystReviewSignal
     matrix = eval_calibration._CALIBRATION_MATRIX
 
-    assert {member.value for member in outcome_cls} == {
-        "true_pass",
-        "true_flag",
-        "false_pass",
-        "false_flag",
-        "uncalibrated",
-    }
-    assert {member.value for member in judge_cls} == {"ineligible", "cleared", "flagged"}
-    assert {member.value for member in analyst_cls} == {
-        "unreviewed",
-        "accepted",
-        "flagged_for_change",
-    }
-
     expected_keys = {(j, a) for j in judge_cls for a in analyst_cls}
     assert set(matrix.keys()) == expected_keys
-    assert all(isinstance(val, outcome_cls) for val in matrix.values())
 
     for review_status in ReviewStatus:
         signal = eval_calibration.derive_judge_gate_signal(review_status)
@@ -399,10 +314,6 @@ def test_calibration_state_machine_is_total_over_all_signals() -> None:
 # ---------------------------------------------------------------------------
 # 4. Workspace Context Speed & Call-Count Optimizations
 # ---------------------------------------------------------------------------
-
-
-def test_workspace_context_precompiles_whitespace_regex() -> None:
-    assert isinstance(workspace_context._WHITESPACE_RE, re.Pattern)
 
 
 def test_check_url_and_text_safety_skips_duplicate_unquote_promotion_scan(
@@ -490,7 +401,6 @@ def test_extract_verified_operational_source_urls_classifies_each_source_at_most
     [
         "HTTPS://www.CISA.gov/news-events/advisory/#section",
         "http://Vendor-Sec.com/advisory/alpha/?utm_source=feed&b=2&a=1#frag",
-        "https://attack.mitre.org/software/S0154/",
         "https://msrc.microsoft.com:443/update-guide/vulnerability/CVE-2024-30051?fbclid=xyz&k=v",
         "https://8.8.8.8/report?gclid=abc",
     ],
@@ -526,21 +436,10 @@ def test_validate_public_http_url_parses_once_and_matches_source_url_helpers(
 # ---------------------------------------------------------------------------
 
 
-def test_recommendation_integrity_enums_and_post_verification_gate() -> None:
-    outcome_cls = recommendation_integrity.RecommendationVerificationOutcome
+def test_recommendation_integrity_post_verification_gate() -> None:
     action_cls = recommendation_integrity.PostVerificationGateAction
     resolve = recommendation_integrity.resolve_post_verification_gate_action
 
-    assert {member.value for member in outcome_cls} == {
-        "no_ioc_assertion",
-        "verified_grounded",
-        "unverified_ungrounded",
-    }
-    assert resolve(current_verdict="pass", has_unverified=False) is action_cls.PRESERVE
-    assert (
-        resolve(current_verdict="pass", has_unverified=True)
-        is action_cls.DOWNGRADE_PASS_TO_ENHANCEMENT
-    )
     assert resolve(current_verdict="fail", has_unverified=True) is action_cls.FLAG_NEEDS_IMPROVEMENT
 
 

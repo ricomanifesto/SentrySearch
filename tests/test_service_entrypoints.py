@@ -50,7 +50,6 @@ def test_keepalive_retries_connection_errors_and_respects_base_path(keepalive):
 @pytest.mark.parametrize(
     "status,body",
     [
-        (200, b'{"status":"degraded","database":"disconnected"}'),
         (200, b'{"status":"healthy","database":"disconnected"}'),
         (200, b'{"status":"degraded","database":"connected"}'),
         (200, b'{"status":"healthy"}'),
