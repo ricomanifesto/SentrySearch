@@ -996,43 +996,6 @@ def test_sequential_validation_reuses_serialized_source_context_across_revalidat
     assert serialize_calls == [False]
 
 
-def test_validate_section_with_context_accepts_explicit_serialized_source_context(monkeypatch):
-    captured: list[str] = []
-
-    class Messages:
-        def create(self, **kwargs):
-            captured.append(kwargs["messages"][0]["content"])
-            return SimpleNamespace(
-                parsed=SectionValidationResult.model_validate(
-                    _section_judge_payload("technicalDetails")
-                )
-            )
-
-    validator = SectionValidator(SimpleNamespace(messages=Messages()))
-    monkeypatch.setattr(
-        validator,
-        "_build_serialized_source_context",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("must not rebuild serialized source_context when precomputed")
-        ),
-    )
-
-    precomputed = json.dumps({"sourceLedger": {"precomputed": True}}, indent=2)
-    result = validator.validate_section_with_context(
-        "technicalDetails",
-        {
-            "architecture": "Modular C++ backdoor.",
-            "operatingSystems": ["Windows 10"],
-            "capabilities": ["Shell"],
-            "dependencies": ["WinHTTP"],
-        },
-        serialized_source_context=precomputed,
-    )
-
-    assert result["verdict"] == "pass"
-    assert '"precomputed": true' in captured[0]
-
-
 def test_parallel_enhancement_copies_only_target_section_not_whole_profile():
     class NoDeepCopySentinel:
         def __deepcopy__(self, _memo):

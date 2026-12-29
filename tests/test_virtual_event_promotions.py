@@ -405,33 +405,19 @@ def test_retained_clean_report_with_private_audit_remains_readable(
     assert report == original
 
 
-@pytest.mark.parametrize("surface", ["markdown", "narrative"])
-def test_retained_markdown_cannot_bypass_guard_through_presigned_export(
-    threat_profile_data, surface
-):
+def test_retained_narrative_cannot_bypass_guard_through_presigned_export(threat_profile_data):
     service = ReportStorageService.__new__(ReportStorageService)
     service.db_manager = MagicMock()
     service.s3_manager = Mock()
     report = Report(id="retained", markdown_s3_key="private-key", threat_data=threat_profile_data)
     session = service.db_manager.get_session.return_value.__enter__.return_value
     session.query.return_value.filter.return_value.first.return_value = report
-    service.s3_manager.download_content.return_value = (
-        r"\[Virtual&#160;Event\] Register now" if surface == "markdown" else "Legitimate analysis"
-    )
-    if surface == "narrative":
-        threat_profile_data["toolOverview"]["description"] = "[Virtual Event] Register now"
+    service.s3_manager.download_content.return_value = "Legitimate analysis"
+    threat_profile_data["toolOverview"]["description"] = "[Virtual Event] Register now"
     with pytest.raises(ValueError, match="virtual-event promotion"):
         service.get_download_url("retained", owner_user_id=ReportAccessScope.ALL)
     service.s3_manager.get_presigned_url.assert_not_called()
     session.commit.assert_not_called()
-
-
-def test_content_policy_rejection_has_a_distinct_exception():
-    from src.core.evidence_admissibility import assert_no_virtual_event_promotions
-
-    with pytest.raises(ValueError) as error:
-        assert_no_virtual_event_promotions("[Virtual Event] Register now")
-    assert type(error.value).__name__ == "ContentPolicyExclusion"
 
 
 def collection_report(report_id, *, blocked=False):

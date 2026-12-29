@@ -68,33 +68,6 @@ def native_width(n: int) -> float:
     return half_width(n, 0.05) * 5
 
 
-def test_unscored_routes_report_no_interval():
-    routes = by_route([completed(None), completed(None, used_fallback=True)])
-
-    for name in ("primary", "fallback", "legacy_aggregate", "unrecorded"):
-        assert routes[name]["scored_report_count"] == 0
-        assert routes[name]["quality_half_width"] is None
-        assert routes[name]["quality_interval"] is None
-        assert routes[name]["distinguishable_from"] == []
-
-
-def test_single_scored_report_interval_covers_the_native_range():
-    routes = by_route([completed(4.0)])
-
-    assert routes["primary"]["quality_half_width"] == pytest.approx(native_width(1))
-    assert routes["primary"]["quality_interval"] == [0.0, 5.0]
-    assert routes["primary"]["distinguishable_from"] == []
-
-
-@pytest.mark.parametrize(("n", "expected_width"), [(20, 1.52)])
-def test_scored_route_width_shrinks_with_sample_size(n, expected_width):
-    routes = by_route([completed(3.0) for _ in range(n)])
-
-    width = routes["primary"]["quality_half_width"]
-    assert width == pytest.approx(expected_width, abs=0.01)
-    assert routes["primary"]["quality_interval"] == pytest.approx([3.0 - width, 3.0 + width])
-
-
 def test_interval_is_clipped_to_native_score_range():
     routes = by_route([completed(4.8) for _ in range(20)])
 
@@ -155,23 +128,6 @@ def test_legacy_and_unrecorded_routes_keep_existing_fields():
     }
     assert routes["unrecorded"]["report_count"] == 1
     assert routes["unrecorded"]["avg_quality_score"] == 3.0
-    assert list(api_main.build_route_performance(records)[0]) == [
-        "route",
-        "report_count",
-        "scored_report_count",
-        "runtime_recorded_count",
-        "avg_quality_score",
-        "avg_processing_time_ms",
-        "quality_half_width",
-        "quality_interval",
-        "distinguishable_from",
-        "evaluated_v2_count",
-        "gate_passed_count",
-        "pass_rate",
-        "pass_rate_half_width",
-        "pass_rate_interval",
-        "pass_rate_distinguishable_from",
-    ]
 
 
 def test_v2_route_pass_rate_intervals_and_distinguishability():

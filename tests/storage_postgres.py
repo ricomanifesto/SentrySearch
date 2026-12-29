@@ -1,20 +1,29 @@
 """Disposable PostgreSQL release proofs; invoked by check_runtime_consistency."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import os
+import random
 import uuid
 import subprocess
 import sys
+from threading import Event
+from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import create_engine, event, insert, text
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from src.domain.report_idempotency import derive_idempotent_report_id
+from src.domain.reports import EvaluationVerdict, ReportSortField, SortOrder
 from src.storage.database import DatabaseManager
 from src.storage.models import Report
 from src.storage.report_service import ReportStorageService
+from tests.test_analytics_assessment_fields import assert_stored_verdicts, insert_evaluated_reports
+from tests.test_report_sort_ties import expected_order, paged_ids, tied_reports
 
 # The restricted application role's grants; docs/storage-release.md lists them.
 APP_TABLES = (
@@ -177,6 +186,9 @@ def test_application_role_can_check_and_write_but_not_migrate(database):
         assert app.check_schema() is True
         with app.get_session() as session:
             session.add(Report(tool_name="Synthetic application-role proof"))
+        # Report lists read the xmin system column, which needs no grant of its own.
+        with app.engine.connect() as conn:
+            assert conn.scalar(text("SELECT CAST(reports.xmin AS text) FROM reports"))
         with app.engine.connect() as conn:
             with pytest.raises(Exception):
                 conn.execute(text("CREATE TABLE forbidden(id int)"))
@@ -572,6 +584,121 @@ def test_dashboard_quality_scores_match_the_standalone_query(database):
         aggregates = service.get_dashboard_aggregates(user_id=user_id, windows=windows)
         assert aggregates["quality_score_distribution"] == expected
         assert service.get_quality_score_distribution(user_id=user_id) == expected
+        threat_types = aggregates["threat_type_stats"]
+        assert threat_types == service.get_threat_type_stats(user_id=user_id)
+        assert list(threat_types) == sorted(threat_types)
+
+
+def test_analytics_reads_two_evaluation_fields_unless_status_is_derived(database):
+    from tests.test_analytics_assessment_fields import (
+        assert_analytics_answer,
+        assert_evaluations_read,
+        insert_evaluated_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_evaluated_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    assert_analytics_answer(service)
+    assert_evaluations_read(service)
+
+
+def assert_large_evaluation_is_read_once(service: ReportStorageService, engine: Engine) -> None:
+    """Compare the pages each statement touches with one plain read of the same evaluation."""
+
+    # Random text does not compress, so the evaluation fills many pages of its own.
+    detail = random.Random(1).randbytes(300_000).hex()
+    with engine.begin() as conn:
+        conn.execute(
+            insert(Report).values(
+                tool_name="large",
+                threat_type="large",
+                user_id="large",
+                status="completed",
+                evaluation_status="completed",
+                quality_assessment={
+                    "evaluation_schema_version": 2,
+                    "verdict": "fail",
+                    "detail": detail,
+                },
+                review_status="needs_attention",
+                reader_state_version=1,
+            )
+        )
+        conn.execute(text("ANALYZE reports"))
+
+    def pages(conn: Connection, statement: str, parameters: Any) -> int:
+        plan = conn.exec_driver_sql(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, parameters
+        ).scalar_one()[0]["Plan"]
+        return plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
+
+    seen: list[tuple[str, Any]] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        if "quality_assessment" in statement:
+            seen.append((statement, parameters))
+
+    requests = {
+        "review counts": lambda: service.get_dashboard_review_counts(user_id="large"),
+        "dashboard": lambda: service.get_dashboard_aggregates(user_id="large", windows={"all": {}}),
+        "filter": lambda: service.count_reports(
+            user_id="large",
+            evaluation_verdicts=[EvaluationVerdict.PASS, EvaluationVerdict.FAIL],
+        ),
+        "legacy filter": lambda: service.count_reports(
+            user_id="large", evaluation_verdicts=[EvaluationVerdict.LEGACY_LIKERT]
+        ),
+    }
+    statements = {}
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for name, request in requests.items():
+            seen.clear()
+            request()
+            [statements[name]] = seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    with engine.connect() as conn:
+        once = pages(
+            conn, "SELECT quality_assessment ->> 'verdict' FROM reports WHERE user_id = 'large'", ()
+        )
+        assert once > 50
+        for name, statement in statements.items():
+            # An unscored report cannot be a legacy one, so its evaluation stays unread.
+            limit = 0.5 if name == "legacy filter" else 1.8
+            assert pages(conn, *statement) < limit * once, name
+
+
+def test_verdicts_match_malformed_evaluations_and_read_each_one_once(database):
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_evaluated_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    assert_stored_verdicts(service)
+    assert_large_evaluation_is_read_once(service, database.engine)
+
+
+def test_filter_options_take_one_statement_and_stay_with_their_owner(database):
+    from tests.test_search_filter_options import (
+        CASES,
+        assert_filter_options,
+        insert_labelled_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_labelled_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    for user_id, limit, expected in CASES.values():
+        assert_filter_options(service, database.engine, user_id, limit, expected)
 
 
 def test_detail_reads_side_rows_with_the_report(database):
@@ -1138,3 +1265,396 @@ def test_failed_release_leaves_no_withheld_or_exposed_tables(database, monkeypat
         assert conn.execute(text("SELECT to_regclass('public.report_claims')")).scalar() is None
     database.migrate_schema()
     assert _exposed_tables(database, NEW_TABLES) == []
+
+
+def test_paging_shows_each_tied_report_once_for_every_sort(database):
+    database.migrate_schema()
+    reports = tied_reports()
+    with database.engine.begin() as conn:
+        conn.execute(insert(Report), reports)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+    for field in ReportSortField:
+        for direction in SortOrder:
+            ids = paged_ids(service, field, direction, len(reports))
+            assert ids == expected_order(reports, field, direction), (field, direction)
+
+
+@pytest.fixture
+def lists(database, monkeypatch):
+    """A migrated database read through the API, and an engine for writes from outside it."""
+
+    from tests.test_report_list_reuse import ListReader
+
+    database.migrate_schema()
+    outside = create_engine(database.engine.url)
+    try:
+        yield ListReader(monkeypatch, database, database.engine), outside
+    finally:
+        outside.dispose()
+
+
+LIST_SURFACES = (
+    "/api/reports",
+    "/api/reports?limit=2&page=2&sort_by=tool_name",
+    "/api/reports?query=e&evaluation_verdict=pass",
+    "/api/reports?requires_action=true",
+    "/api/analytics/dashboard",
+    "/api/analytics?time_range=30d",
+)
+
+
+def _add_varied_reports(conn) -> dict[str, uuid.UUID]:
+    """Current rows, rows that predate stored reader state, and rows withheld for each reason."""
+
+    from tests.conftest import build_threat_profile_data
+    from tests.test_report_list_reuse import PROMOTION, add_judgment, add_report
+
+    profile = build_threat_profile_data()
+    old_state: dict[str, Any] = {
+        "reader_state_version": None,
+        "review_status": None,
+        "eligible_for_handoff": None,
+    }
+    rows: dict[str, dict[str, Any]] = {
+        "current": {},
+        "failed": {"status": "failed", "generation_failure": {"checks": [{"code": "x"}]}},
+        "pending evaluation": {"evaluation_status": "pending"},
+        "old state": old_state,
+        "old state judged": old_state,
+        "old preview": {"content_preview": None},
+        "old route": {"synthesis_route": None, "generation_route": {"used_fallback": True}},
+        "promotion in profile": {"threat_data": {**profile, "notes": [PROMOTION]}},
+        "promotion in sources": {"web_sources": [{"title": PROMOTION}]},
+        "promotion in tags": {"search_tags": [PROMOTION]},
+        "promotion in note": {},
+        "excluded Markdown": {},
+    }
+    ids = {name: add_report(conn, name, **columns) for name, columns in rows.items()}
+    add_report(conn, "another user's", owner="other")
+    add_judgment(conn, ids["old state judged"], "accepted")
+    add_judgment(conn, ids["promotion in note"], "accepted", PROMOTION)
+    conn.execute(
+        text("UPDATE report_artifacts SET policy_status='excluded' WHERE report_id=:id"),
+        {"id": ids["excluded Markdown"]},
+    )
+    return ids
+
+
+@pytest.mark.parametrize("path", LIST_SURFACES)
+def test_repeated_lists_match_the_full_record_answer_without_reading_records(lists, path):
+    from tests.test_report_list_reuse import ADMIN, ANALYST, OTHER
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        _add_varied_reports(conn)
+    for user in (ANALYST, OTHER, ADMIN):
+        expected = reader.call_uncached(path, user)
+        assert reader.call(path, user) == expected
+        assert reader.call(path, user) == expected
+        # Only the report withheld for its judgment note is checked again.
+        assert reader.full_record_reads == reader.checks <= 1
+
+
+def test_page_judgments_and_total_take_one_statement(lists, monkeypatch):
+    from src.api import main as api
+    from src.storage.checked_reports import CheckedReports
+    from tests.test_report_list_reuse import PAGES, add_reports_to_page
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_reports_to_page(conn)
+    for case, (user, page, names, total, statements) in PAGES.items():
+        monkeypatch.setattr(api, "checked_reports", CheckedReports())
+        for expected_statements in statements:
+            listed = reader.call(f"/api/reports?{page}&sort_by=tool_name&sort_order=asc", user)
+            assert [row["tool_name"] for row in listed["reports"]] == names, case
+            assert listed["pagination"]["total"] == total, case
+            assert len(reader.statements) == expected_statements, case
+
+
+def test_judgments_are_read_oldest_first_without_repeating_their_report(lists):
+    from tests.test_report_list_reuse import (
+        add_reports_with_histories,
+        assert_histories_are_oldest_first,
+    )
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_reports_with_histories(conn)
+
+    assert_histories_are_oldest_first(reader.service)
+
+
+def test_outside_sql_edit_is_seen_although_updated_at_is_unchanged(lists):
+    from tests.test_report_list_reuse import PROMOTION, add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        report_id = add_report(conn, "Edited")
+        add_report(conn, "Same")
+    reader.warm()
+    stamp = text("SELECT updated_at FROM reports WHERE id=:id")
+    with outside.begin() as conn:
+        before = conn.scalar(stamp, {"id": report_id})
+        conn.execute(
+            text(
+                "UPDATE reports SET threat_data = jsonb_build_object('a', CAST(:t AS text))"
+                " WHERE id=:id"
+            ),
+            {"id": report_id, "t": PROMOTION},
+        )
+        assert conn.scalar(stamp, {"id": report_id}) == before
+
+    assert reader.listed() == ["Same"]
+    assert reader.checks == 1
+    reader.warm()
+    with outside.begin() as conn:
+        conn.execute(text("UPDATE reports SET threat_data='{}' WHERE id=:id"), {"id": report_id})
+    assert reader.listed() == ["Edited", "Same"]
+
+
+def test_judgments_and_markdown_decisions_apply_to_checked_reports(lists):
+    from tests.test_report_list_reuse import PROMOTION, add_judgment, add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        report_id = add_report(conn, "Judged", reader_state_version=None)
+
+    def row():
+        [listed] = reader.call("/api/reports")["reports"]
+        return listed["analyst_disposition"], listed["eligible_for_handoff"]
+
+    def decide(status: str) -> None:
+        with outside.begin() as conn:
+            conn.execute(text("UPDATE report_artifacts SET policy_status=:s"), {"s": status})
+
+    reader.warm()
+    before = row()
+    with outside.begin() as conn:
+        add_judgment(conn, report_id, "accepted")
+    after = row()
+    assert (before[0], after[0]) == ("unreviewed", "accepted")
+    assert (
+        after
+        == row()
+        == (
+            "accepted",
+            reader.call_uncached("/api/reports")["reports"][0]["eligible_for_handoff"],
+        )
+    )
+
+    reader.warm()
+    decide("excluded")
+    assert reader.call("/api/reports")["pagination"]["total"] == 0
+    decide("allowed")
+    assert row() == after
+
+    with outside.begin() as conn:
+        # The same judgment again, so only the note differs from what was checked.
+        add_judgment(conn, report_id, "accepted", PROMOTION)
+    hidden = reader.call("/api/reports")
+    assert (hidden["reports"], hidden["pagination"]["excluded_on_page"]) == ([], 1)
+    with outside.begin() as conn:
+        conn.execute(
+            text("DELETE FROM report_disposition_events WHERE note=:note"), {"note": PROMOTION}
+        )
+    assert row() == after
+
+
+def test_checked_reports_stay_scoped_to_their_owner(lists):
+    from tests.test_report_list_reuse import ADMIN, OTHER, add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        report_id = add_report(conn, "Private")
+    reader.warm()
+    assert reader.listed(OTHER) == []
+    assert reader.listed(ADMIN) == ["Private"]
+    with outside.begin() as conn:
+        conn.execute(text("UPDATE reports SET user_id='other' WHERE id=:id"), {"id": report_id})
+    assert reader.listed() == []
+    assert reader.listed(OTHER) == ["Private"]
+    with outside.begin() as conn:
+        conn.execute(text("DELETE FROM reports WHERE id=:id"), {"id": report_id})
+    assert reader.listed(OTHER) == reader.listed(ADMIN) == []
+
+
+def test_malformed_record_fails_every_time_until_it_is_repaired(lists):
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        report_id = add_report(conn, "Broken")
+    reader.warm()
+    assess = text("UPDATE reports SET evidence_admissibility=CAST(:value AS jsonb) WHERE id=:id")
+    with outside.begin() as conn:
+        conn.execute(assess, {"id": report_id, "value": '{"status": "bogus"}'})
+    for _ in range(2):
+        reader.call("/api/reports", status=500)
+    with outside.begin() as conn:
+        conn.execute(assess, {"id": report_id, "value": None})
+    assert reader.listed() == ["Broken"]
+
+
+def _between_list_statements(database, action) -> None:
+    """Run ``action`` once, after a page is chosen and before its records are read."""
+
+    pending = [action]
+
+    @event.listens_for(database.engine, "after_cursor_execute")
+    def run(_conn, _cursor, statement, *_):
+        if "reports.xmin" in statement and pending:
+            pending.pop()()
+
+
+@pytest.mark.parametrize("change", ["edit", "rename", "delete", "withhold"])
+def test_report_changed_while_its_page_is_read_leaves_a_full_page(lists, change):
+    """The page has one more match behind it, so a dropped row would also spoil the total."""
+
+    from tests.test_report_list_reuse import PROMOTION, add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        ids = {name: add_report(conn, name) for name in ("a", "b", "c")}
+    path = "/api/reports?limit=2&sort_by=tool_name&sort_order=asc"
+    statement = {
+        "edit": "UPDATE reports SET web_sources=jsonb_build_array(CAST(:text AS text)) WHERE id=:id",
+        "rename": "UPDATE reports SET tool_name='z' "
+        "WHERE id=:id AND CAST(:text AS text) IS NOT NULL",
+        "delete": "DELETE FROM reports WHERE id=:id AND CAST(:text AS text) IS NOT NULL",
+        "withhold": "UPDATE report_artifacts SET policy_status='excluded' "
+        "WHERE report_id=:id AND CAST(:text AS text) IS NOT NULL",
+    }[change]
+
+    def apply() -> None:
+        with outside.begin() as conn:
+            conn.execute(text(statement), {"id": ids["a"], "text": PROMOTION})
+
+    _between_list_statements(reader.service.db_manager, apply)
+    during = reader.call(path)
+
+    assert during == reader.call_uncached(path) == reader.warm(path)
+    assert [row["tool_name"] for row in during["reports"]] == (
+        ["b"] if change == "edit" else ["b", "c"]
+    )
+
+
+def test_lost_connection_while_reading_records_keeps_nothing(lists):
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_report(conn, "Kept")
+
+    def disconnect() -> None:
+        with outside.begin() as conn:
+            conn.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                )
+            )
+
+    _between_list_statements(reader.service.db_manager, disconnect)
+    reader.call("/api/reports", status=500)
+    reader.service.db_manager.engine.dispose()
+
+    assert reader.listed() == ["Kept"]
+    assert reader.checks == 1
+
+
+def test_record_already_loaded_in_the_session_is_not_kept_under_its_new_version(lists):
+    from src.api import main as api
+    from tests.test_report_list_reuse import PROMOTION, add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        report_id = add_report(conn, "Loaded")
+    with reader.service.read_session() as session:
+        loaded = session.get(Report, report_id)
+        with outside.begin() as conn:
+            conn.execute(text("UPDATE reports SET tool_name=:name"), {"name": PROMOTION})
+        rows = reader.service.list_reports(session=session, checked_reports=api.checked_reports)
+        assert api._project_report_collection(rows) == ([], 1)
+        assert loaded is not None
+    assert reader.listed() == []
+
+
+def test_checked_reports_keep_the_fixed_order_of_ties(database):
+    from src.storage.checked_reports import CheckedReports
+
+    database.migrate_schema()
+    reports = tied_reports()
+    with database.engine.begin() as conn:
+        conn.execute(insert(Report), reports)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+    service.list_reports_page = partial(service.list_reports_page, checked_reports=CheckedReports())
+    for field in ReportSortField:
+        for direction in SortOrder:
+            ids = paged_ids(service, field, direction, len(reports))
+            assert ids == expected_order(reports, field, direction), (field, direction)
+
+
+@pytest.mark.parametrize(("method", "path"), [("GET", "/api/reports"), ("POST", "/api/search")])
+def test_simultaneous_first_requests_share_what_the_first_ones_check(lists, method, path):
+    from httpx import ASGITransport, AsyncClient
+
+    from src.api import main as api
+    from src.storage.checked_reports import MAX_LOADING_REQUESTS
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        for number in range(5):
+            add_report(conn, f"Report {number}")
+
+    async def send_together():
+        async with AsyncClient(
+            transport=ASGITransport(app=api.app), base_url="http://test"
+        ) as client:
+            json = {} if method == "POST" else None
+            return await asyncio.gather(
+                *(client.request(method, path, json=json) for _ in range(12))
+            )
+
+    responses = asyncio.run(send_together())
+
+    assert [response.status_code for response in responses] == [200] * 12
+    assert len({response.text for response in responses}) == 1
+    assert 1 <= reader.full_record_reads <= MAX_LOADING_REQUESTS
+
+
+def test_request_waiting_to_load_records_holds_no_connection(lists, monkeypatch):
+    from src.api import main as api
+    from src.storage import checked_reports
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_report(conn, "Listed")
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_REQUESTS", 1)
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_WAIT_SECONDS", 30.0)
+    checked = checked_reports.CheckedReports()
+    monkeypatch.setattr(api, "checked_reports", checked)
+    pool = reader.service.db_manager.engine.pool
+    waiting = Event()
+    wait_to_load = checked.wait_to_load
+
+    def wait(before_waiting) -> bool:
+        def release() -> None:
+            assert pool.checkedout() == 1
+            before_waiting()
+            waiting.set()
+
+        return wait_to_load(release)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with checked.request():
+            assert checked.wait_to_load(lambda: None) is False
+            monkeypatch.setattr(checked, "wait_to_load", wait)
+            listed = executor.submit(reader.listed)
+            assert waiting.wait(10)
+            assert pool.checkedout() == 0
+        assert listed.result(10) == ["Listed"]

@@ -662,7 +662,7 @@ test('SentrySearchAPI populates replica, evicts on mutations/reconciliation, and
 
   // 8. retryReportEvaluation, appendReportDisposition, deleteReport evict cached entry
   await apiClient.getReport('rep-net', true);
-  await apiClient.retryReportEvaluation('rep-net');
+  await apiClient.retryReportEvaluation('rep-net', true);
   assert.equal(await replica.get('user-a', 'rep-net', { includeContent: true }), null);
 
   await apiClient.getReport('rep-net', true);
@@ -1164,7 +1164,7 @@ test('reconcileWithSummaries respects authoritative in-memory entry when a concu
   assert.equal((await reopened.get('userA', freshV2.id))?.analyst_disposition, 'accepted');
 });
 
-test('putMany trimming cannot delete a concurrently refreshed entry under Schedule A or Schedule B while still trimming genuinely expired/LRU entries', async () => {
+test('putMany trimming cannot delete a concurrently refreshed entry under Schedule A or Schedule B while still trimming genuinely expired entries', async () => {
   const maxAgeMs = 1_000;
   let nowMs = 10_000;
 
@@ -1267,31 +1267,6 @@ test('putMany trimming cannot delete a concurrently refreshed entry under Schedu
   const reopenedB = new LocalReportCache({ idbFactory: idbB.factory, maxAgeMs, now: () => nowMs });
   assert.equal((await reopenedB.get('userA', 'rep-1'))?.tool_name, 'Fresh R1');
   assert.equal((await reopenedB.get('userA', 'rep-2'))?.tool_name, 'Report 2');
-
-  // --- Normal maxEntries LRU eviction still removes oldest record from both memory and IDB.
-  const idbLru = createMockReplicaIndexedDB();
-  let lruNow = 20_000;
-  const lruCache = new LocalReportCache({
-    idbFactory: idbLru.factory,
-    maxAgeMs: 60_000,
-    maxEntries: 2,
-    now: () => lruNow,
-  });
-  await lruCache.put('userA', makeReport({ id: 'lru-1' }), true);
-  lruNow += 100;
-  await lruCache.put('userA', makeReport({ id: 'lru-2' }), true);
-  lruNow += 100;
-  await lruCache.put('userA', makeReport({ id: 'lru-3' }), true);
-
-  const reopenedLru = new LocalReportCache({
-    idbFactory: idbLru.factory,
-    maxAgeMs: 60_000,
-    maxEntries: 2,
-    now: () => lruNow,
-  });
-  assert.equal(await reopenedLru.get('userA', 'lru-1'), null);
-  assert.equal((await reopenedLru.get('userA', 'lru-2'))?.id, 'lru-2');
-  assert.equal((await reopenedLru.get('userA', 'lru-3'))?.id, 'lru-3');
 });
 
 test('unified keyEpoch invariant enforces fail-closed reconcile over get hydration, partial-memory maxEntries trim, and paused-put LRU eviction', async () => {

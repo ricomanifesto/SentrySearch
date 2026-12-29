@@ -224,7 +224,6 @@ def _service_for(session: _FakeAdmissionSession) -> ReportStorageService:
 
 
 def test_two_stale_legacy_generating_rows_reconcile_to_failed_and_allow_new_report():
-    assert LEGACY_GENERATION_STALE_SECONDS == 3600
     assert MAX_GENERATING_REPORTS_PER_USER == 2
     now = datetime(2026, 12, 5, 14, 0, 0, tzinfo=timezone.utc)
     stale_queued = _make_report(

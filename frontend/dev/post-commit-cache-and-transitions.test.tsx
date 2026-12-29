@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { keepPreviousData, QueryObserver } from '@tanstack/react-query';
+import { notifyManager, QueryObserver } from '@tanstack/react-query';
 
-import { createAppQueryClient, Providers, shouldRetryAppQuery } from '../src/lib/providers';
+import { createAppQueryClient, shouldRetryAppQuery } from '../src/lib/providers';
 import {
   applyEvaluationRetryPending,
-  buildQueuedReportDetailSeed,
-  invalidateReportSummaryQueries,
   pruneDeletedReportFromCache,
   reconcileReportDetailMetadata,
   seedCreatedReportCache,
 } from '../src/lib/report-cache';
 import { resolveReportDetailViewState } from '../src/lib/report-detail-machine';
-import { getExportScopeState } from '../src/lib/export-readiness';
 import { splitReportContent } from '../src/lib/report-content';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type {
@@ -33,9 +28,6 @@ test('createAppQueryClient disables mutation retries and preserves status-aware 
   try {
     const defaults = client.getDefaultOptions();
     assert.equal(defaults.mutations?.retry, 0);
-    assert.equal(defaults.queries?.staleTime, 5 * 60 * 1000);
-    assert.equal(defaults.queries?.gcTime, 10 * 60 * 1000);
-    assert.equal(defaults.queries?.refetchOnWindowFocus, false);
     assert.equal(typeof defaults.queries?.retry, 'function');
 
     // Non-retryable auth/not-found statuses never retry (Axios response.status or plain status)
@@ -54,15 +46,6 @@ test('createAppQueryClient disables mutation retries and preserves status-aware 
   } finally {
     client.clear();
   }
-});
-
-test('Providers mounts children inside the application query client', () => {
-  const html = renderToStaticMarkup(
-    <Providers>
-      <span>workspace-ready</span>
-    </Providers>,
-  );
-  assert.match(html, /workspace-ready/);
 });
 
 // ---------------------------------------------------------------------------
@@ -122,14 +105,6 @@ test('seedCreatedReportCache seeds queued generating detail and invalidates summ
   } finally {
     client.clear();
   }
-});
-
-test('buildQueuedReportDetailSeed populates an ISO timestamp when createdAt is omitted', () => {
-  const seed = buildQueuedReportDetailSeed({
-    reportId: 'rep-now',
-    toolName: 'BumbleBee',
-  });
-  assert.equal(Number.isNaN(Date.parse(seed.created_at)), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -222,16 +197,15 @@ test('pruneDeletedReportFromCache removes detail, prunes paginated lists, leaves
 });
 
 // ---------------------------------------------------------------------------
-// 4. Metadata-only post-commit reconciliation & evaluation retry pending patch
+// 4. Post-commit re-read & evaluation retry pending patch
 // ---------------------------------------------------------------------------
 
-test('reconcileReportDetailMetadata updates backend-owned fields while preserving cached markdown without re-fetching content', async () => {
+test('reconcileReportDetailMetadata replaces the cached report with the re-read one', async () => {
   const client = createAppQueryClient();
-  const cachedMarkdown = '# Cached Narrative\n\nFull report body already loaded.';
   const initialDetail: ReportDetail = {
     ...SAMPLE_REPORT,
     id: 'rep-meta-1',
-    markdown_content: cachedMarkdown,
+    markdown_content: '# Cached Narrative',
     review_status: 'reviewable',
     analyst_disposition: 'unreviewed',
     eligible_for_judgment: true,
@@ -250,10 +224,9 @@ test('reconcileReportDetailMetadata updates backend-owned fields while preservin
     is_current: true,
   };
 
-  // FastAPI returns markdown_content: null when include_content=false
-  const backendMetadata = {
+  const backendReport: ReportDetail = {
     ...initialDetail,
-    markdown_content: null as unknown as string | undefined,
+    markdown_content: '# Current Narrative',
     analyst_disposition: 'accepted' as const,
     eligible_for_handoff: true,
     current_disposition: backendDispositionEvent,
@@ -266,37 +239,18 @@ test('reconcileReportDetailMetadata updates backend-owned fields while preservin
 
     const result = await reconcileReportDetailMetadata(client, 'rep-meta-1', async () => {
       fetchCalls += 1;
-      return backendMetadata;
+      return backendReport;
     });
 
     assert.equal(fetchCalls, 1);
-    assert.ok(result);
-
-    const updated = client.getQueryData<ReportDetail>(['report', 'rep-meta-1']);
-    assert.ok(updated);
-    assert.equal(updated.markdown_content, cachedMarkdown);
-    assert.equal(updated.analyst_disposition, 'accepted');
-    assert.equal(updated.eligible_for_handoff, true);
-    assert.equal(updated.current_disposition?.id, 'disp-1');
-    assert.equal(updated.disposition_history.length, 1);
-
-    // When cache was empty and backend returns markdown_content, it is stored directly
-    const freshMarkdown = '# Fresh Markdown';
-    await reconcileReportDetailMetadata(client, 'rep-meta-fresh', async () => ({
-      ...initialDetail,
-      id: 'rep-meta-fresh',
-      markdown_content: freshMarkdown,
-    }));
-    assert.equal(
-      client.getQueryData<ReportDetail>(['report', 'rep-meta-fresh'])?.markdown_content,
-      freshMarkdown,
-    );
+    assert.equal(result, backendReport);
+    assert.deepEqual(client.getQueryData(['report', 'rep-meta-1']), backendReport);
   } finally {
     client.clear();
   }
 });
 
-test('reconcileReportDetailMetadata falls back to invalidation when metadata refetch rejects', async () => {
+test('reconcileReportDetailMetadata falls back to invalidation when the re-read rejects', async () => {
   const client = createAppQueryClient();
   const invalidatedKeys: unknown[][] = [];
   const originalInvalidate = client.invalidateQueries.bind(client);
@@ -319,6 +273,44 @@ test('reconcileReportDetailMetadata falls back to invalidation when metadata ref
     client.clear();
   }
 });
+
+for (const opened of [true, false]) {
+  for (const answered of [true, false]) {
+    test(`a read from before a save is ignored when ${opened ? 'the report is open' : 'the report is still loading'} and the re-read ${answered ? 'answers' : 'fails'}`, async () => {
+      const client = createAppQueryClient();
+      const queryKey = ['report', 'rep-late-1'];
+      const before: ReportDetail = { ...SAMPLE_REPORT, id: 'rep-late-1', analyst_disposition: 'unreviewed' };
+      const saved: ReportDetail = { ...before, analyst_disposition: 'accepted' };
+      const older = Promise.withResolvers<ReportDetail>();
+      const reads = [older.promise, Promise.resolve(saved)];
+      if (opened) client.setQueryData(queryKey, before);
+      // This read does not listen for its cancellation, so it always answers.
+      const observer = new QueryObserver<ReportDetail>(client, { queryKey, queryFn: () => reads.shift()!, staleTime: 0 });
+      const views: string[] = [];
+      // The page listens the same way, so it renders the settled result and not each step on the way to it.
+      const unsubscribe = observer.subscribe(notifyManager.batchCalls(() => {
+        const { isLoading, error, data } = observer.getCurrentResult();
+        views.push(resolveReportDetailViewState({ isLoading, error, report: data }).kind);
+      }));
+      try {
+        assert.equal(reads.length, 1);
+        await reconcileReportDetailMetadata(client, 'rep-late-1', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (!answered) throw new Error('Transient read error');
+          return saved;
+        });
+        older.resolve(before);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(client.getQueryData(queryKey), saved);
+        assert.ok(!views.includes('unavailable'), views.join(', '));
+        assert.equal(reads.length, answered ? 1 : 0);
+      } finally {
+        unsubscribe();
+        client.clear();
+      }
+    });
+  }
+}
 
 test('applyEvaluationRetryPending immediately marks cached report evaluation pending while preserving markdown', () => {
   const client = createAppQueryClient();
@@ -428,54 +420,8 @@ for (const legacy of [true, false]) {
   });
 }
 
-test('invalidateReportSummaryQueries invalidates reports and analytics namespaces non-blockingly', () => {
-  const client = createAppQueryClient();
-  const invalidatedKeys: unknown[][] = [];
-  const originalInvalidate = client.invalidateQueries.bind(client);
-  client.invalidateQueries = ((filters?: { queryKey?: unknown[] }) => {
-    if (filters?.queryKey) {
-      invalidatedKeys.push(filters.queryKey);
-    }
-    return originalInvalidate(filters);
-  }) as typeof client.invalidateQueries;
-
-  try {
-    invalidateReportSummaryQueries(client);
-    assert.deepEqual(invalidatedKeys, [['reports'], ['analytics']]);
-  } finally {
-    client.clear();
-  }
-});
-
 // ---------------------------------------------------------------------------
-// 5. Export readiness safety during placeholder transitions
-// ---------------------------------------------------------------------------
-
-test('getExportScopeState blocks package preparation when placeholder data is active for a new filter', () => {
-  const transitioning = getExportScopeState({
-    loading: false || true, // isLoading || isPlaceholderData
-    failed: false,
-    matchingCount: 4,
-    selectedCount: 2,
-    maxReports: 1000,
-  });
-  assert.equal(transitioning.phase, 'checking_scope');
-  assert.equal(transitioning.canPrepare, false);
-  assert.equal(transitioning.isBusy, true);
-
-  const settled = getExportScopeState({
-    loading: false,
-    failed: false,
-    matchingCount: 4,
-    selectedCount: 2,
-    maxReports: 1000,
-  });
-  assert.equal(settled.phase, 'ready');
-  assert.equal(settled.canPrepare, true);
-});
-
-// ---------------------------------------------------------------------------
-// 6. Focus-preserving transitions & post-commit wiring contracts across routes
+// 5. Focus-preserving transitions & post-commit wiring contracts across routes
 // ---------------------------------------------------------------------------
 
 test('analytics route keeps previous window mounted with focus-safe select id and polite updating status', () => {
@@ -487,11 +433,7 @@ test('analytics route keeps previous window mounted with focus-safe select id an
   assert.match(analyticsSource, /id="analytics-time-range"/);
   assert.match(analyticsSource, /role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*Updating…/);
   assert.match(analyticsSource, /aria-busy=\{isPlaceholderData\}/);
-  assert.match(analyticsSource, /opacity-65/);
   assert.match(analyticsSource, /if\s*\(\s*error\s*\|\|\s*!analytics\s*\)/);
-
-  const previousWindow = { overview: { reports_in_period: 8 } };
-  assert.strictEqual(keepPreviousData(previousWindow), previousWindow);
 });
 
 test('export route preserves queue during scope transitions while blocking handoff until verified data settles', () => {
@@ -503,7 +445,6 @@ test('export route preserves queue during scope transitions while blocking hando
   assert.match(exportSource, /loading:\s*isLoading \|\| isPlaceholderData/);
   assert.match(exportSource, /role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*Updating…/);
   assert.match(exportSource, /aria-busy=\{isFetching\}/);
-  assert.match(exportSource, /opacity-65/);
   assert.match(exportSource, /if\s*\(\s*isPlaceholderData\s*\)\s*return;/);
 });
 
@@ -513,7 +454,6 @@ test('generate and report detail routes wire post-commit cache helpers without p
     'utf8',
   );
   assert.match(generateSource, /seedCreatedReportCache\(/);
-  assert.doesNotMatch(generateSource, /Keep this page[\s\S]*open — you&apos;ll be taken to the report when it&apos;s ready/);
   assert.doesNotMatch(generateSource, /onMutate|useOptimistic/);
 
   const detailSource = readFileSync(
@@ -524,8 +464,10 @@ test('generate and report detail routes wire post-commit cache helpers without p
   assert.match(detailSource, /reconcileReportDetailMetadata\(/);
   assert.match(detailSource, /applyEvaluationRetryPending\(/);
   const retry = detailSource.slice(detailSource.indexOf('const evaluationMutation'), detailSource.indexOf('const dispositionMutation'));
-  assert.match(detailSource, /queryFn: \(\{ signal \}\) => api\.getReport\(reportId, true, \{ signal \}\)/);
-  assert.doesNotMatch(retry, /reconcileReportDetailMetadata|getReport\(reportId, false\)/);
-  assert.match(detailSource, /api\.getReport\(reportId, false\)/);
+  assert.match(detailSource, /useQuery\(\{\s*\.\.\.reportDetailQuery\(reportId\)/);
+  const cacheSource = readFileSync(new URL('../src/lib/report-cache.ts', import.meta.url), 'utf8');
+  assert.match(cacheSource, /queryFn: \(\{ signal \}\) => api\.getReport\(reportId, true, \{ signal \}\)/);
+  assert.doesNotMatch(retry, /reconcileReportDetailMetadata/);
+  assert.doesNotMatch(detailSource, /getReport\(reportId, false\)/);
   assert.doesNotMatch(detailSource, /useOptimistic/);
 });

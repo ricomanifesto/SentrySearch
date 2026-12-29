@@ -35,7 +35,7 @@ function collectSourceFiles(directory: string): string[] {
   return files;
 }
 
-test('declares and guards every SentrySearch epistemic surface contract', () => {
+test('declares every SentrySearch epistemic surface contract', () => {
   const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
   const declaredContracts = new Set<string>();
 
@@ -46,22 +46,10 @@ test('declares and guards every SentrySearch epistemic surface contract', () => 
     }
   }
 
-  const reportDetailGuard = readFileSync(
-    new URL('./check-report-detail-surface.mjs', import.meta.url),
-    'utf8',
-  );
-
   for (const contractId of contract.epistemic_surface_contracts.SentrySearch) {
     assert.ok(
       declaredContracts.has(contractId),
       `Expected frontend/src/ to declare data-contract="${contractId}"`,
-    );
-
-    const escaped = contractId.replaceAll('.', '\\.');
-    assert.ok(
-      reportDetailGuard.includes(`data-contract="${escaped}"`)
-        || reportDetailGuard.includes(`data-contract="${contractId}"`),
-      `Expected frontend/dev/check-report-detail-surface.mjs to guard data-contract="${contractId}"`,
     );
   }
 });

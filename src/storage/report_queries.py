@@ -2,13 +2,30 @@
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
-from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
+from sqlalchemy import (
+    Select,
+    Text,
+    and_,
+    asc,
+    case,
+    cast as sql_cast,
+    desc,
+    func,
+    literal,
+    literal_column,
+    null,
+    or_,
+    select,
+    true,
+    union_all,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
 from src.core.report_content_policy import (
@@ -38,17 +55,27 @@ from src.domain.reports import (
     coerce_evaluation_status,
     derive_generation_route_scope,
 )
+from src.domain.state_machines import EvaluationLifecycleState
 
+from .checked_reports import CheckedReports, ReportVersion
 from .database import DatabaseManager, open_read_session
+from .error_logging import error_text
 from .models import (
     Report,
     ReportArtifact,
     ReportDispositionEvent,
+    ReportRuntimeDispatch,
     ReportTag,
 )
 from .s3_manager import S3StorageManager
 
 logger = logging.getLogger(__name__)
+
+_ROW_XMIN = sql_cast(literal_column("reports.xmin"), Text)
+
+
+def _has_row_versions(session: Any) -> bool:
+    return isinstance(session, Session) and session.get_bind().dialect.name == "postgresql"
 
 
 class ReportQueries:
@@ -87,12 +114,22 @@ class ReportQueries:
         )
 
     @staticmethod
-    def _with_detail_state(query: Any) -> Any:
-        """Read a report with its Markdown decision and whether it has judgments.
+    def _with_markdown_artifact(query: Any) -> Any:
+        """Read each report's Markdown decision in the same statement.
 
         ``Report.artifacts`` then holds only the Markdown row, so never write
         through these reports. PostgreSQL also refuses a row lock on this join.
         """
+
+        # (report_id, kind) is the primary key, so the join never repeats a report.
+        return query.outerjoin(
+            ReportArtifact,
+            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
+        ).options(contains_eager(Report.artifacts))
+
+    @staticmethod
+    def _with_detail_state(query: Any) -> Any:
+        """Read a report with its Markdown decision and whether it has judgments."""
 
         if not isinstance(query, ORMQuery):
             return query
@@ -102,52 +139,97 @@ class ReportQueries:
             .correlate(Report)
             .exists()
         )
-        # (report_id, kind) is the primary key, so the join never repeats a report.
-        return query.outerjoin(
-            ReportArtifact,
-            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
-        ).options(
-            contains_eager(Report.artifacts),
-            with_expression(Report.has_dispositions, has_dispositions),
+        has_runtime_dispatch = (
+            select(ReportRuntimeDispatch.report_id)
+            .where(ReportRuntimeDispatch.report_id == Report.id)
+            .correlate(Report)
+            .exists()
         )
+        return ReportQueries._with_markdown_artifact(query).options(
+            with_expression(Report.has_dispositions, has_dispositions),
+            with_expression(Report.has_runtime_dispatch, has_runtime_dispatch),
+            with_expression(Report.read_at, func.now()),
+        )
+
+    @staticmethod
+    def _evaluation_stalled(report: Any) -> bool:
+        """Whether only a manual retry can finish this report's pending evaluation."""
+
+        read_at = getattr(report, "read_at", None)
+        # The worker already recovers reports that have a runtime dispatch.
+        if read_at is None or report.has_runtime_dispatch is not False:
+            return False
+        return EvaluationLifecycleState.from_persisted(report).is_stalled(
+            updated_at=report.updated_at or report.created_at, now=read_at
+        )
+
+    @staticmethod
+    def _disposition_histories(
+        session: Any, report_ids: Sequence[Any]
+    ) -> dict[str, list[ReportDispositionEvent]]:
+        """Read every judgment of the given reports, oldest first."""
+
+        # Historical notes remain reader-visible in detail responses, so every
+        # collection and export must inspect the same history before admission.
+        query = session.query(ReportDispositionEvent).filter(
+            ReportDispositionEvent.report_id.in_(report_ids)
+        )
+        events = query.order_by(
+            ReportDispositionEvent.created_at.asc(),
+            ReportDispositionEvent.id.asc(),
+        ).all()
+        by_report: dict[str, list[ReportDispositionEvent]] = {}
+        for event in events:
+            by_report.setdefault(str(event.report_id), []).append(event)
+        return by_report
+
+    @staticmethod
+    def _disposition_state(
+        history: Sequence[ReportDispositionEvent], evaluation_attempts: int | None
+    ) -> Dict[str, Any]:
+        """Describe a report's judgments relative to its current evaluation attempt."""
+
+        current_attempt = int(evaluation_attempts or 0)
+        current_events = [event for event in history if event.evaluation_attempt == current_attempt]
+        current_event = current_events[-1] if current_events else None
+        return {
+            "analyst_disposition": (
+                current_event.disposition
+                if current_event is not None
+                else AnalystDisposition.UNREVIEWED.value
+            ),
+            "current_disposition": (
+                current_event.to_dict(current_evaluation_attempt=current_attempt)
+                if current_event is not None
+                else None
+            ),
+            "disposition_history": [
+                event.to_dict(current_evaluation_attempt=current_attempt) for event in history
+            ],
+        }
 
     @staticmethod
     def _attach_disposition_state(
         session: Any,
         reports: Sequence[Report],
+        histories: Mapping[str, Sequence[ReportDispositionEvent]] | None = None,
     ) -> list[Dict[str, Any]]:
         """Build a complete policy snapshot without mutating stored rows or judgments."""
 
         if not reports:
             return []
-        # Historical notes remain reader-visible in detail responses, so every
-        # collection and export must inspect the same history before admission.
-        judged_ids = [
-            report.id
-            for report in reports
-            if getattr(report, "has_dispositions", None) is not False
-        ]
-        events: list[ReportDispositionEvent] = []
-        if judged_ids:
-            query = session.query(ReportDispositionEvent).filter(
-                ReportDispositionEvent.report_id.in_(judged_ids)
+        if histories is None:
+            judged_ids = [
+                report.id
+                for report in reports
+                if getattr(report, "has_dispositions", None) is not False
+            ]
+            histories = (
+                ReportQueries._disposition_histories(session, judged_ids) if judged_ids else {}
             )
-            events = query.order_by(
-                ReportDispositionEvent.created_at.asc(),
-                ReportDispositionEvent.id.asc(),
-            ).all()
-        by_report: dict[str, list[ReportDispositionEvent]] = {}
-        for event in events:
-            by_report.setdefault(str(event.report_id), []).append(event)
 
         projected: list[Dict[str, Any]] = []
         for report in reports:
-            current_attempt = int(cast(Any, report).evaluation_attempts or 0)
-            history = by_report.get(str(report.id), [])
-            current_events = [
-                event for event in history if event.evaluation_attempt == current_attempt
-            ]
-            current_event = current_events[-1] if current_events else None
             report_dict = report.to_dict()
             # Detail and download still read the object; collections use the
             # stored artifact policy decision instead.
@@ -180,100 +262,108 @@ class ReportQueries:
                 else None
             )
             report_dict["_markdown_artifact_policy"] = markdown_policy_state
-            report_dict["analyst_disposition"] = (
-                current_event.disposition
-                if current_event is not None
-                else AnalystDisposition.UNREVIEWED.value
+            report_dict["_evaluation_stalled"] = ReportQueries._evaluation_stalled(report)
+            report_dict.update(
+                ReportQueries._disposition_state(
+                    histories.get(str(report.id), []), cast(Any, report).evaluation_attempts
+                )
             )
-            report_dict["current_disposition"] = (
-                current_event.to_dict(current_evaluation_attempt=current_attempt)
-                if current_event is not None
-                else None
-            )
-            report_dict["disposition_history"] = [
-                event.to_dict(current_evaluation_attempt=current_attempt) for event in history
-            ]
             projected.append(report_dict)
         return projected
 
     @staticmethod
-    def _evaluation_verdict_sql_parts():
-        """Build NULL-safe SQLAlchemy predicates partitioning reports by evaluation verdict."""
+    def _from_evaluation(read: Callable[[Any], Any]) -> Any:
+        """Build one value from several fields of the evaluation while decoding it once.
 
-        eval_effective = or_(
+        PostgreSQL decompresses a stored evaluation again for each ``->`` or ``->>``. Here
+        they read a decoded copy, and the OFFSET stops the planner from inlining it.
+        """
+
+        copy = func.jsonb_path_query_first(
+            Report.quality_assessment, literal_column("'$'"), type_=JSONB
+        )
+        decoded = select(copy.label("evaluation")).correlate(Report).offset(0).subquery()
+        return select(read(decoded.c.evaluation)).scalar_subquery()
+
+    @classmethod
+    def _evaluation_verdict_sql(cls) -> Any:
+        """Name each report's verdict. Use it once per row: each use decodes the evaluation."""
+
+        def recorded(evaluation: Any) -> Any:
+            verdict = evaluation["verdict"].astext
+            gate_verdicts = [
+                EvaluationVerdict.PASS.value,
+                EvaluationVerdict.NEEDS_ENHANCEMENT.value,
+                EvaluationVerdict.FAIL.value,
+            ]
+            is_v2 = evaluation["evaluation_schema_version"].astext == "2"
+            return case((and_(is_v2, verdict.in_(gate_verdicts)), verdict))
+
+        without_gate_verdict = case(
+            (Report.quality_score.is_not(None), EvaluationVerdict.LEGACY_LIKERT.value),
+            else_=EvaluationVerdict.UNRECORDED.value,
+        )
+        finished = or_(
             Report.evaluation_status.is_(None),
             Report.evaluation_status == EvaluationStatus.COMPLETED.value,
         )
-        schema_version_text = func.coalesce(
-            Report.quality_assessment["evaluation_schema_version"].astext,
-            "",
+        return case(
+            (finished, func.coalesce(cls._from_evaluation(recorded), without_gate_verdict)),
+            else_=EvaluationVerdict.UNRECORDED.value,
         )
-        verdict_text = func.coalesce(
-            Report.quality_assessment["verdict"].astext,
-            "",
-        )
-        is_v2_pass = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.PASS.value,
-        )
-        is_v2_enhance = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.NEEDS_ENHANCEMENT.value,
-        )
-        is_v2_fail = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text == EvaluationVerdict.FAIL.value,
-        )
-        is_v2_any = and_(
-            eval_effective,
-            schema_version_text == "2",
-            verdict_text.in_(
-                [
-                    EvaluationVerdict.PASS.value,
-                    EvaluationVerdict.NEEDS_ENHANCEMENT.value,
-                    EvaluationVerdict.FAIL.value,
-                ]
-            ),
-        )
-        is_legacy_likert = and_(
-            eval_effective,
-            not_(is_v2_any),
-            Report.quality_score.isnot(None),
-        )
-        return is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert
 
     @classmethod
-    def _report_sort_expression(cls, sort_by: str, sort_order: str):
+    def _report_sort_key(cls, sort_by: str) -> Any:
         try:
             sort_field = ReportSortField(sort_by)
         except ValueError:
             sort_field = ReportSortField.CREATED_AT
+
+        if sort_field is ReportSortField.EVALUATION_VERDICT:
+            return case(
+                {
+                    EvaluationVerdict.PASS.value: 4,
+                    EvaluationVerdict.NEEDS_ENHANCEMENT.value: 3,
+                    EvaluationVerdict.FAIL.value: 2,
+                    EvaluationVerdict.LEGACY_LIKERT.value: 1,
+                },
+                value=cls._evaluation_verdict_sql(),
+                else_=None,
+            )
+        return getattr(Report, sort_field.value)
+
+    @staticmethod
+    def _in_sort_order(sort_key: Any, sort_order: str) -> Any:
         try:
             direction = SortOrder(sort_order.lower())
         except ValueError:
             direction = SortOrder.DESCENDING
 
-        if sort_field is ReportSortField.EVALUATION_VERDICT:
-            is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
-                cls._evaluation_verdict_sql_parts()
-            )
-            sort_column: Any = case(
-                (is_v2_pass, 4),
-                (is_v2_enhance, 3),
-                (is_v2_fail, 2),
-                (is_legacy_likert, 1),
-                else_=None,
-            )
-        else:
-            sort_column = getattr(Report, sort_field.value)
-
         if direction is SortOrder.ASCENDING:
-            return asc(sort_column).nulls_last()
+            return asc(sort_key).nulls_last()
 
-        return desc(sort_column).nulls_last()
+        return desc(sort_key).nulls_last()
+
+    @classmethod
+    def _report_sort_expression(cls, sort_by: str, sort_order: str) -> Any:
+        return cls._in_sort_order(cls._report_sort_key(sort_by), sort_order)
+
+    @classmethod
+    def _report_ordering(cls, filters: ReportFilters, rows: Any = None) -> tuple[Any, ...]:
+        """Order ties newest first, then by ID, so pages never repeat or skip a report.
+
+        ``rows`` are the columns of a subquery that already holds each ``sort_key``.
+        """
+
+        if rows is None:
+            sort_key, rows = cls._report_sort_key(filters.sort_by), Report
+        else:
+            sort_key = rows.sort_key
+        return (
+            cls._in_sort_order(sort_key, filters.sort_order),
+            rows.created_at.desc().nulls_last(),
+            rows.id,
+        )
 
     @classmethod
     def _report_filter_expressions(
@@ -314,20 +404,12 @@ class ReportQueries:
                 Report.review_status.in_([status.value for status in filters.review_statuses])
             )
         if filters.evaluation_verdicts:
-            is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert = (
-                cls._evaluation_verdict_sql_parts()
-            )
-            predicate_by_verdict = {
-                EvaluationVerdict.PASS: is_v2_pass,
-                EvaluationVerdict.NEEDS_ENHANCEMENT: is_v2_enhance,
-                EvaluationVerdict.FAIL: is_v2_fail,
-                EvaluationVerdict.LEGACY_LIKERT: is_legacy_likert,
-                EvaluationVerdict.UNRECORDED: and_(not_(is_v2_any), not_(is_legacy_likert)),
-            }
             requested_verdicts = dict.fromkeys(filters.evaluation_verdicts)
-            verdict_clauses = [predicate_by_verdict[verdict] for verdict in requested_verdicts]
+            if set(requested_verdicts) == {EvaluationVerdict.LEGACY_LIKERT}:
+                # Only scored reports qualify, so skip the others without decoding them.
+                expressions.append(Report.quality_score.is_not(None))
             expressions.append(
-                or_(*verdict_clauses) if len(verdict_clauses) > 1 else verdict_clauses[0]
+                cls._evaluation_verdict_sql().in_([verdict.value for verdict in requested_verdicts])
             )
         latest_disposition = cls._latest_disposition_expression()
         if filters.analyst_dispositions:
@@ -499,7 +581,7 @@ class ReportQueries:
             return report_dict
 
         except Exception as e:
-            logger.error(f"Error getting report: {e}")
+            logger.error(f"Error getting report {report_id!r}: {error_text(e)}")
             raise
 
     def get_reports_batch(
@@ -572,7 +654,7 @@ class ReportQueries:
             return projected
 
         except Exception as e:
-            logger.error(f"Error getting reports batch: {e}")
+            logger.error(f"Error getting reports batch: {error_text(e)}")
             raise
 
     def _query_reports(
@@ -582,20 +664,165 @@ class ReportQueries:
         *,
         limit: int,
         offset: int,
-    ) -> List[Dict[str, Any]]:
+        checked_reports: CheckedReports | None = None,
+        with_total: bool = False,
+    ) -> tuple[List[Dict[str, Any]], int | None]:
+        """Read one page, and with ``with_total`` the total if the page statement has it."""
+
+        if checked_reports is not None and _has_row_versions(session):
+            page = self._query_reports_by_version(
+                session,
+                filters,
+                checked_reports,
+                limit=limit,
+                offset=offset,
+                with_total=with_total,
+            )
+            if page is not None:
+                return page
+
         query = session.query(Report)
         if isinstance(query, ORMQuery):
             query = query.options(defer(cast(Any, Report.ml_techniques)))
         query = query.filter(*self._report_filter_expressions(filters))
 
-        # Dynamic sorting
-        query = query.order_by(self._report_sort_expression(filters.sort_by, filters.sort_order))
+        query = query.order_by(*self._report_ordering(filters))
 
         # Apply pagination
         query = query.offset(offset).limit(limit)
 
         reports = query.all()
-        return self._attach_disposition_state(session, reports)
+        return self._attach_disposition_state(session, reports), None
+
+    def _query_reports_by_version(
+        self,
+        session: Session,
+        filters: ReportFilters,
+        checked_reports: CheckedReports,
+        *,
+        limit: int,
+        offset: int,
+        with_total: bool,
+    ) -> tuple[List[Dict[str, Any]], int | None] | None:
+        """Read a page, loading full records only for versions not checked before.
+
+        One statement returns the page, its judgments and the total. The total is ``None``
+        when it was not asked for, or when the page has no report to carry it.
+
+        A checked report carries its judgments and ``_checked_report``. Its Markdown
+        decision is current because the page statement filters on it. Returns ``None``
+        when a report changed between the statements; one statement must then read the page.
+        """
+
+        expressions = self._report_filter_expressions(filters)
+        # The page and the total read the same filtered rows, so PostgreSQL stores those rows
+        # once. They hold only what orders them: with a wide column such as
+        # quality_assessment, a large account would not fit in memory.
+        matching = (
+            select(
+                Report.id,
+                Report.created_at,
+                self._report_sort_key(filters.sort_by).label("sort_key"),
+            )
+            .where(*expressions)
+            .cte("matching")
+        )
+        page_rows = (
+            select(matching)
+            .order_by(*self._report_ordering(filters, matching.c))
+            .offset(offset)
+            .limit(limit)
+            .subquery("page_rows")
+        )
+        total = select(func.count()).select_from(matching).scalar_subquery()
+        # Judgments are sorted by this position, which is cheaper than by the three columns
+        # behind it.
+        page = select(
+            page_rows.c.id,
+            func.row_number()
+            .over(order_by=self._report_ordering(filters, page_rows.c))
+            .label("position"),
+            (total if with_total else null()).label("total"),
+        ).subquery("page")
+        # Joining the finished page keeps judgments of any other report out of reach.
+        rows = session.execute(
+            select(
+                Report.id,
+                Report.evaluation_attempts,
+                _ROW_XMIN.label("xmin"),
+                page.c.total,
+                ReportDispositionEvent,
+            )
+            .join(page, page.c.id == Report.id)
+            .outerjoin(ReportDispositionEvent, ReportDispositionEvent.report_id == page.c.id)
+            .order_by(
+                page.c.position,
+                ReportDispositionEvent.created_at.asc(),
+                ReportDispositionEvent.id.asc(),
+            )
+        ).all()
+        if not rows:
+            return [], None
+
+        # A report with several judgments has several rows, so take its columns once.
+        listed = {row.id: row for row in rows}
+        histories: dict[str, list[ReportDispositionEvent]] = {}
+        for row in rows:
+            if row.ReportDispositionEvent is not None:
+                histories.setdefault(str(row.id), []).append(row.ReportDispositionEvent)
+        judgments = {
+            report_id: self._disposition_state(
+                histories.get(str(report_id), []), row.evaluation_attempts
+            )
+            for report_id, row in listed.items()
+        }
+        versions = {
+            report_id: ReportVersion(
+                report_id, row.xmin, judgments[report_id]["analyst_disposition"]
+            )
+            for report_id, row in listed.items()
+        }
+        checked = checked_reports.find(versions.values())
+        reports: dict[Any, Dict[str, Any]] = {
+            report_id: {**judgments[report_id], "_checked_report": entry}
+            for report_id, entry in checked.items()
+        }
+
+        unchecked = {
+            report_id: version.xmin
+            for report_id, version in versions.items()
+            if report_id not in checked
+        }
+        # The rollback returns the connection to the pool and expires what was read, so a
+        # request that waited starts over with current rows and judgments.
+        if unchecked and checked_reports.wait_to_load(session.rollback):
+            return self._query_reports_by_version(
+                session,
+                filters,
+                checked_reports,
+                limit=limit,
+                offset=offset,
+                with_total=with_total,
+            )
+        if unchecked:
+            # A report already loaded in this session would otherwise keep its old
+            # columns next to the new version.
+            loaded = (
+                self._with_markdown_artifact(session.query(Report, _ROW_XMIN))
+                .options(defer(cast(Any, Report.ml_techniques)))
+                .populate_existing()
+                .filter(*expressions, Report.id.in_(unchecked))
+                .all()
+            )
+            if {report.id: xmin for report, xmin in loaded} != unchecked:
+                return None
+            records = self._attach_disposition_state(
+                session, [report for report, _ in loaded], histories
+            )
+            for (report, _), record in zip(loaded, records):
+                record["_report_version"] = versions[report.id]
+                reports[report.id] = record
+        return [reports[report_id] for report_id in versions], rows[0].total
 
     def _query_report_count(self, session: Session, filters: ReportFilters) -> int:
         statement = select(func.count(Report.id)).where(*self._report_filter_expressions(filters))
@@ -623,8 +850,13 @@ class ReportQueries:
         user_id: Optional[str] = None,
         *,
         session: Optional[Session] = None,
+        checked_reports: CheckedReports | None = None,
     ) -> List[Dict[str, Any]]:
-        """List reports with filtering and pagination"""
+        """List reports with filtering and pagination.
+
+        ``checked_reports`` is for callers that only show list fields: it replaces the
+        full record of a report version they already checked.
+        """
         try:
             filters = self._coerce_report_filters(
                 category=category,
@@ -646,15 +878,17 @@ class ReportQueries:
             )
             session_ctx = nullcontext(session) if session is not None else self._read_session()
             with session_ctx as active_session:
-                return self._query_reports(
+                reports, _total = self._query_reports(
                     active_session,
                     filters,
                     limit=limit,
                     offset=offset,
+                    checked_reports=checked_reports,
                 )
+                return reports
 
         except Exception as e:
-            logger.error(f"Error listing reports: {e}")
+            logger.error(f"Error listing reports: {error_text(e)}")
             raise
 
     def list_reports_page(
@@ -677,6 +911,8 @@ class ReportQueries:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         user_id: Optional[str] = None,
+        *,
+        checked_reports: CheckedReports | None = None,
     ) -> tuple[List[Dict[str, Any]], int]:
         """List one page of reports and its total count in a single read session."""
         try:
@@ -699,15 +935,24 @@ class ReportQueries:
                 sort_order=sort_order,
             )
             with self._read_session() as session:
-                reports = self._query_reports(session, filters, limit=limit, offset=offset)
+                reports, total = self._query_reports(
+                    session,
+                    filters,
+                    limit=limit,
+                    offset=offset,
+                    checked_reports=checked_reports,
+                    with_total=True,
+                )
                 # A short page is the last one, so its total is already known. An empty
                 # page past the end still needs the count.
                 if len(reports) < limit and (reports or offset == 0):
                     return reports, offset + len(reports)
-                return reports, self._query_report_count(session, filters)
+                if total is None:
+                    total = self._query_report_count(session, filters)
+                return reports, total
 
         except Exception as e:
-            logger.error(f"Error listing reports page: {e}")
+            logger.error(f"Error listing reports page: {error_text(e)}")
             raise
 
     def get_report_stats(self) -> Dict[str, Any]:
@@ -740,7 +985,7 @@ class ReportQueries:
                 }
 
         except Exception as e:
-            logger.error(f"Error getting report stats: {e}")
+            logger.error(f"Error getting report stats: {error_text(e)}")
             raise
 
     def download_report_content(self, key: str) -> str:
@@ -778,7 +1023,7 @@ class ReportQueries:
             return self.s3_manager.get_presigned_url(s3_key)
 
         except Exception as e:
-            logger.error(f"Error getting download URL: {e}")
+            logger.error(f"Error getting download URL for report {report_id!r}: {error_text(e)}")
             raise
 
     def test_connection(self) -> bool:
@@ -807,7 +1052,7 @@ class ReportQueries:
             with self._read_session() as session:
                 return self._query_report_count(session, report_filters)
         except Exception as e:
-            logger.error(f"Error counting reports: {e}")
+            logger.error(f"Error counting reports: {error_text(e)}")
             raise
 
     def _normalize_window_filters(
@@ -869,13 +1114,11 @@ class ReportQueries:
 
     def _review_count_columns(
         self,
+        verdict: Any,
         *,
         label_prefix: str = "",
         extra_filter: Any = None,
     ) -> tuple[list[Any], Any]:
-        is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
-            self._evaluation_verdict_sql_parts()
-        )
         unreconciled_predicate = Report.reader_state_version.is_distinct_from(READER_STATE_VERSION)
 
         def _filtered(predicate: Any) -> Any:
@@ -906,16 +1149,16 @@ class ReportQueries:
             .filter(_filtered(unreconciled_predicate))
             .label(f"{label_prefix}unreconciled_count"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_pass))
+            .filter(_filtered(verdict == EvaluationVerdict.PASS.value))
             .label(f"{label_prefix}gate_passed_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_enhance))
+            .filter(_filtered(verdict == EvaluationVerdict.NEEDS_ENHANCEMENT.value))
             .label(f"{label_prefix}gate_needs_enhancement_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_v2_fail))
+            .filter(_filtered(verdict == EvaluationVerdict.FAIL.value))
             .label(f"{label_prefix}gate_failed_reports"),
             func.count(Report.id)
-            .filter(_filtered(is_legacy_likert))
+            .filter(_filtered(verdict == EvaluationVerdict.LEGACY_LIKERT.value))
             .label(f"{label_prefix}legacy_likert_reports"),
         ]
         return columns, unreconciled_predicate
@@ -996,11 +1239,25 @@ class ReportQueries:
                 row = active_session.execute(statement).mappings().one()
                 return {label: int(row[label] or 0) for label in normalized}
         except Exception as e:
-            logger.error(f"Error counting report windows: {e}")
+            logger.error(f"Error counting report windows: {error_text(e)}")
             raise
 
     @classmethod
     def _analytics_columns(cls) -> tuple[Any, ...]:
+        verdict_fields = cls._from_evaluation(
+            lambda evaluation: func.jsonb_build_object(
+                "evaluation_schema_version",
+                evaluation["evaluation_schema_version"],
+                "verdict",
+                evaluation["verdict"],
+                type_=JSONB,
+            )
+        )
+        # An evaluation is large, and a stored review status leaves only these two fields to read.
+        # A missing or empty one is derived from the whole evaluation.
+        needed_evaluation = case(
+            (Report.review_status != "", verdict_fields), else_=Report.quality_assessment
+        )
         return (
             Report.created_at,
             Report.quality_score,
@@ -1010,7 +1267,7 @@ class ReportQueries:
             Report.generation_route,
             Report.synthesis_route,
             Report.evaluation_status,
-            Report.quality_assessment,
+            needed_evaluation.label("quality_assessment"),
             Report.review_status,
             Report.evidence_admissibility_status,
             Report.generation_error_code,
@@ -1064,6 +1321,17 @@ class ReportQueries:
             ),
         )
 
+    @classmethod
+    def _verdicts(cls, where_clauses: Sequence[Any]) -> Any:
+        """List the matching reports' IDs and verdicts, so several counts share one read."""
+
+        return (
+            select(Report.id, cls._evaluation_verdict_sql().label("verdict"))
+            .where(*where_clauses)
+            .offset(0)
+            .subquery("verdicts")
+        )
+
     def get_dashboard_review_counts(self, *, user_id: str | None = None) -> dict[str, Any]:
         """Compute dashboard scored, attention, and v2 verdict totals via SQL aggregation."""
 
@@ -1071,8 +1339,9 @@ class ReportQueries:
         if user_id:
             where_clauses.append(Report.user_id == user_id)
 
-        review_columns, unreconciled_predicate = self._review_count_columns()
-        statement = select(*review_columns).select_from(Report).where(*where_clauses)
+        verdicts = self._verdicts(where_clauses)
+        review_columns, unreconciled_predicate = self._review_count_columns(verdicts.c.verdict)
+        statement = select(*review_columns).join_from(Report, verdicts, verdicts.c.id == Report.id)
         try:
             with self._read_session() as session:
                 counts = session.execute(statement).mappings().one()
@@ -1083,7 +1352,7 @@ class ReportQueries:
                     unreconciled_predicate=unreconciled_predicate,
                 )
         except Exception as e:
-            logger.error(f"Error getting dashboard review counts: {e}")
+            logger.error(f"Error getting dashboard review counts: {error_text(e)}")
             raise
 
     def get_dashboard_aggregates(
@@ -1111,17 +1380,27 @@ class ReportQueries:
         review_extra_filter = (
             Report.user_id == user_id if (user_id is not None and not hoist_user) else None
         )
+        # The verdicts list only the allowed reports, and the join by ID keeps to those.
+        verdicts = self._verdicts(where_clauses)
         review_columns, unreconciled_predicate = self._review_count_columns(
+            verdicts.c.verdict,
             label_prefix="rev_",
             extra_filter=review_extra_filter,
         )
         # Quality scores join this scan only when both cover the same user's rows.
         share_quality = hoist_user == bool(user_id)
         quality_columns = self._quality_score_columns(label_prefix="qual_") if share_quality else []
-        combined_statement = (
+        totals = (
             select(*window_columns, *review_columns, *quality_columns)
-            .select_from(Report)
-            .where(*where_clauses)
+            .join_from(Report, verdicts, verdicts.c.id == Report.id)
+            .subquery("totals")
+        )
+        # The totals are one row, repeated for each threat type and kept when there is none.
+        threat_types = self._threat_type_counts(user_id=user_id).subquery("threat_types")
+        combined_statement = (
+            select(totals, threat_types)
+            .outerjoin_from(totals, threat_types, true())
+            .order_by(threat_types.c.threat_type)
         )
         unreconciled_where: list[Any] = [self._content_policy_allows()]
         if user_id:
@@ -1130,7 +1409,8 @@ class ReportQueries:
         try:
             session_ctx = nullcontext(session) if session is not None else self._read_session()
             with session_ctx as active_session:
-                merged_row = active_session.execute(combined_statement).mappings().one()
+                rows = active_session.execute(combined_statement).mappings().all()
+                merged_row = rows[0]
                 window_counts = {
                     label: int(merged_row[f"win_{label}"] or 0) for label in normalized
                 }
@@ -1141,7 +1421,11 @@ class ReportQueries:
                     unreconciled_predicate=unreconciled_predicate,
                     label_prefix="rev_",
                 )
-                threat_type_stats = self._query_threat_type_stats(active_session, user_id=user_id)
+                threat_type_stats = {
+                    row["threat_type"]: row["threat_type_count"]
+                    for row in rows
+                    if row["threat_type"] is not None
+                }
                 quality_score_distribution = (
                     self._quality_score_distribution(
                         [merged_row[column.name] for column in quality_columns]
@@ -1156,7 +1440,7 @@ class ReportQueries:
                     "quality_score_distribution": quality_score_distribution,
                 }
         except Exception as e:
-            logger.error(f"Error getting dashboard aggregates: {e}")
+            logger.error(f"Error getting dashboard aggregates: {error_text(e)}")
             raise
 
     def list_analytics_records(
@@ -1179,7 +1463,7 @@ class ReportQueries:
                 )
                 return [self._analytics_record_from_row(row) for row in rows]
         except Exception as e:
-            logger.error(f"Error listing analytics records: {e}")
+            logger.error(f"Error listing analytics records: {error_text(e)}")
             raise
 
     def search_reports(self, **kwargs) -> List[Dict[str, Any]]:
@@ -1195,51 +1479,22 @@ class ReportQueries:
         return self.count_reports(**filters)
 
     @staticmethod
-    def _query_unique_threat_types(session: Session, *, user_id: Optional[str] = None) -> List[str]:
-        query = (
-            session.query(Report.threat_type)
-            .distinct()
-            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        results = query.all()
-        return [r[0] for r in results if r[0]]
+    def _distinct_labels(column: Any, *, user_id: Optional[str] = None) -> Select[Any]:
+        statement = select(column).distinct().where(column.isnot(None), column != "")
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
-    @staticmethod
-    def _query_unique_categories(session: Session, *, user_id: Optional[str] = None) -> List[str]:
-        query = (
-            session.query(Report.category)
-            .distinct()
-            .filter(Report.category.isnot(None), Report.category != "")
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        results = query.all()
-        return [r[0] for r in results if r[0]]
-
-    def _query_popular_tags(
-        self,
-        session: Session,
-        *,
-        limit: int = 50,
-        user_id: Optional[str] = None,
-    ) -> List[str]:
+    @classmethod
+    def _popular_tags(cls, *, limit: int = 50, user_id: Optional[str] = None) -> Select[Any]:
         frequency = func.count(ReportTag.id)
-        query = (
-            session.query(ReportTag.tag, frequency)
+        statement = (
+            select(ReportTag.tag, frequency.label("frequency"))
             .join(Report, Report.id == ReportTag.report_id)
-            .filter(self._content_policy_allows())
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        rows = (
-            query.group_by(ReportTag.tag)
+            .where(cls._content_policy_allows())
+            .group_by(ReportTag.tag)
             .order_by(frequency.desc(), ReportTag.tag.asc())
             .limit(limit)
-            .all()
         )
-        return [tag for tag, _count in rows]
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
     def get_search_filter_options(
         self,
@@ -1247,69 +1502,82 @@ class ReportQueries:
         user_id: Optional[str] = None,
         popular_tag_limit: int = 50,
     ) -> Dict[str, List[str]]:
-        """Fetch unique threat types, categories, and popular tags in one DB session."""
+        """Fetch unique threat types, categories, and popular tags in one statement."""
+
+        threat_types = self._distinct_labels(Report.threat_type, user_id=user_id).subquery()
+        categories = self._distinct_labels(Report.category, user_id=user_id).subquery()
+        tags = self._popular_tags(limit=popular_tag_limit, user_id=user_id).subquery()
+        labels = union_all(
+            select(
+                literal("threat_types").label("kind"),
+                threat_types.c.threat_type.label("label"),
+                literal(0).label("frequency"),
+            ),
+            select(literal("categories"), categories.c.category, literal(0)),
+            select(literal("tags"), tags.c.tag, tags.c.frequency),
+        ).subquery()
+        # Tags start with the most used one; the others are in name order.
+        statement = select(labels.c.kind, labels.c.label).order_by(
+            labels.c.frequency.desc(), labels.c.label
+        )
+        options: Dict[str, List[str]] = {"threat_types": [], "categories": [], "tags": []}
         try:
             with self._read_session() as session:
-                return {
-                    "threat_types": self._query_unique_threat_types(session, user_id=user_id),
-                    "categories": self._query_unique_categories(session, user_id=user_id),
-                    "tags": self._query_popular_tags(
-                        session, limit=popular_tag_limit, user_id=user_id
-                    ),
-                }
+                for kind, label in session.execute(statement):
+                    options[kind].append(label)
+                return options
         except Exception as e:
-            logger.error(f"Error getting search filter options: {e}")
+            logger.error(f"Error getting search filter options: {error_text(e)}")
             raise
 
     def get_unique_threat_types(self, user_id: Optional[str] = None) -> List[str]:
         """Get list of unique threat types"""
         try:
             with self._read_session() as session:
-                return self._query_unique_threat_types(session, user_id=user_id)
+                statement = self._distinct_labels(Report.threat_type, user_id=user_id)
+                return list(session.scalars(statement))
         except Exception as e:
-            logger.error(f"Error getting threat types: {e}")
+            logger.error(f"Error getting threat types: {error_text(e)}")
             raise
 
     def get_unique_categories(self, user_id: Optional[str] = None) -> List[str]:
         """Get list of unique categories"""
         try:
             with self._read_session() as session:
-                return self._query_unique_categories(session, user_id=user_id)
+                statement = self._distinct_labels(Report.category, user_id=user_id)
+                return list(session.scalars(statement))
         except Exception as e:
-            logger.error(f"Error getting categories: {e}")
+            logger.error(f"Error getting categories: {error_text(e)}")
             raise
 
     def get_popular_tags(self, limit: int = 50, user_id: Optional[str] = None) -> List[str]:
         """Most frequent tags, counted in SQL over ``report_tags``."""
         try:
             with self._read_session() as session:
-                return self._query_popular_tags(session, limit=limit, user_id=user_id)
+                return list(session.scalars(self._popular_tags(limit=limit, user_id=user_id)))
 
         except Exception as e:
-            logger.error(f"Error getting popular tags: {e}")
+            logger.error(f"Error getting popular tags: {error_text(e)}")
             raise
 
     @staticmethod
-    def _query_threat_type_stats(
-        session: Session, *, user_id: Optional[str] = None
-    ) -> Dict[str, int]:
-        query = (
-            session.query(Report.threat_type, func.count(Report.id))
+    def _threat_type_counts(*, user_id: Optional[str] = None) -> Select[Any]:
+        statement = (
+            select(Report.threat_type, func.count(Report.id).label("threat_type_count"))
+            .where(Report.threat_type.isnot(None), Report.threat_type != "")
             .group_by(Report.threat_type)
-            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
         )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        results = query.all()
-        return {threat_type: count for threat_type, count in results}
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
     def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:
         """Get threat type distribution"""
         try:
             with self._read_session() as session:
-                return self._query_threat_type_stats(session, user_id=user_id)
+                # The dashboard keeps this order for equal counts when it picks the top types.
+                statement = self._threat_type_counts(user_id=user_id).order_by(Report.threat_type)
+                return {threat_type: count for threat_type, count in session.execute(statement)}
         except Exception as e:
-            logger.error(f"Error getting threat type stats: {e}")
+            logger.error(f"Error getting threat type stats: {error_text(e)}")
             raise
 
     @staticmethod
@@ -1368,5 +1636,5 @@ class ReportQueries:
                 return self._query_quality_score_distribution(session, user_id=user_id)
 
         except Exception as e:
-            logger.error(f"Error getting quality score distribution: {e}")
+            logger.error(f"Error getting quality score distribution: {error_text(e)}")
             raise

@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/auth-context';
 import { AuthFrame, authLinkClass } from '@/components/auth/auth-frame';
@@ -66,5 +66,7 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
     );
   }
 
-  return <>{children}</>;
+  // Emptying the query memory does not notify mounted pages. Rebuild them when the
+  // account changes so they read again and drop what the previous account had open.
+  return <Fragment key={user?.id}>{children}</Fragment>;
 }

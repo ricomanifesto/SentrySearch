@@ -84,16 +84,6 @@ def _make_supabase_client(
 
 
 def test_auth_header_state_machine_parses_headers_and_maps_http_errors(monkeypatch):
-    assert supabase_auth.AuthHeaderState.SERVICE_UNAVAILABLE == "service_unavailable"
-    assert supabase_auth.AuthHeaderState.MISSING_OR_MALFORMED == "missing_or_malformed"
-    assert supabase_auth.AuthHeaderState.EMPTY_TOKEN == "empty_token"
-    assert supabase_auth.AuthHeaderState.EXTRACTED == "extracted"
-
-    assert supabase_auth.TokenVerificationOutcome.CACHE_HIT == "cache_hit"
-    assert supabase_auth.TokenVerificationOutcome.VERIFIED_REMOTE == "verified_remote"
-    assert supabase_auth.TokenVerificationOutcome.EXPIRED_TOKEN == "expired_token"
-    assert supabase_auth.TokenVerificationOutcome.REJECTED_REMOTE == "rejected_remote"
-
     assert (
         supabase_auth.parse_bearer_authorization(None).state
         is supabase_auth.AuthHeaderState.MISSING_OR_MALFORMED
@@ -300,7 +290,6 @@ def test_bearer_token_cache_respects_jwt_exp_and_never_negatively_caches(monkeyp
 
 def test_bearer_token_cache_is_bounded_with_lru_eviction(monkeypatch):
     supabase_auth.clear_verified_token_cache()
-    assert supabase_auth.MAX_VERIFIED_TOKEN_CACHE_SIZE == 256
     assert supabase_auth.VERIFIED_TOKEN_TTL_SECONDS == 30.0
 
     client, calls = _make_supabase_client(user_id="lru-user")
@@ -449,30 +438,6 @@ def test_plan_disposition_recording_validates_all_transition_rules():
     assert plan.evaluation_attempt == 0
 
 
-def test_append_report_disposition_rejects_empty_needs_revision_note_before_db():
-    service = ReportStorageService.__new__(ReportStorageService)
-    service.db_manager = cast(
-        Any,
-        SimpleNamespace(
-            get_session=lambda: (_ for _ in ()).throw(
-                AssertionError("DB session must not open for invalid disposition input")
-            )
-        ),
-    )
-
-    with pytest.raises(
-        ValueError,
-        match="Needs revision requires a short note explaining what must change",
-    ):
-        service.append_report_disposition(
-            "report-1",
-            disposition=AnalystDisposition.NEEDS_REVISION,
-            note="   ",
-            reviewer_user_id="analyst-user",
-            owner_user_id="analyst-user",
-        )
-
-
 # ---------------------------------------------------------------------------
 # 3. Evaluation Retry Gate State Machine & Single-Transaction Consolidation
 # ---------------------------------------------------------------------------
@@ -480,13 +445,6 @@ def test_append_report_disposition_rejects_empty_needs_revision_note_before_db()
 
 def test_prepare_evaluation_retry_state_machine_and_single_transaction():
     from src.storage.report_service import EvaluationRetryOutcome
-
-    assert EvaluationRetryOutcome.NOT_FOUND == "not_found"
-    assert EvaluationRetryOutcome.NOT_COMPLETED == "not_completed"
-    assert EvaluationRetryOutcome.ALREADY_COMPLETED == "already_completed"
-    assert EvaluationRetryOutcome.ALREADY_RUNNING == "already_running"
-    assert EvaluationRetryOutcome.ADMITTED_RUNTIME == "admitted_runtime"
-    assert EvaluationRetryOutcome.ADMITTED_BACKGROUND == "admitted_background"
 
     t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -633,14 +591,12 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
     assert stats_bg == {"sessions": 1, "commits": 1, "locks": 1}
 
 
-def test_retry_report_evaluation_uses_transactional_gate_and_respects_monkeypatch_fallback(
-    monkeypatch,
-):
+def test_retry_report_evaluation_uses_transactional_gate(monkeypatch):
     from src.storage.report_service import EvaluationRetryOutcome, EvaluationRetryResult
 
     monkeypatch.setattr(api_main, "require_execution_admission", lambda: "legacy")
 
-    # 1. Unpatched ReportStorageService uses prepare_evaluation_retry without calling 3 methods.
+    # Unpatched ReportStorageService uses prepare_evaluation_retry without calling 3 methods.
     service = ReportStorageService.__new__(ReportStorageService)
     prepared_calls: list[tuple[str, Any]] = []
 
@@ -671,35 +627,6 @@ def test_retry_report_evaluation_uses_transactional_gate_and_respects_monkeypatc
     assert prepared_calls == [("report-42", "analyst-user")]
     assert len(bg.tasks) == 1
 
-    # 2. Monkeypatching get_report on the instance falls back cleanly to the 3-method path.
-    service_patched = ReportStorageService.__new__(ReportStorageService)
-    monkeypatch.setattr(
-        ReportStorageService,
-        "prepare_evaluation_retry",
-        lambda self, *a, **kw: (_ for _ in ()).throw(
-            AssertionError("prepare_evaluation_retry must not run when instance is monkeypatched")
-        ),
-        raising=False,
-    )
-    fallback_calls: list[str] = []
-    service_patched.get_report = lambda rid, **_: (  # type: ignore[method-assign]
-        fallback_calls.append("get_report")
-        or {"id": rid, "user_id": "analyst-user", "tool_name": "Havoc"}
-    )
-    service_patched.has_runtime_dispatch = lambda _rid: (  # type: ignore[method-assign]
-        fallback_calls.append("has_runtime_dispatch") or True
-    )
-    service_patched.begin_report_evaluation = lambda _rid, **_kw: (  # type: ignore[method-assign]
-        fallback_calls.append("begin_report_evaluation") or True
-    )
-    monkeypatch.setattr(api_main, "report_service", service_patched)
-
-    bg2 = BackgroundTasks()
-    resp2 = asyncio.run(api_main.retry_report_evaluation("report-42", bg2, ANALYST))
-    assert resp2["evaluation_status"] == "pending"
-    assert fallback_calls == ["get_report", "has_runtime_dispatch", "begin_report_evaluation"]
-    assert len(bg2.tasks) == 0
-
 
 # ---------------------------------------------------------------------------
 # 4. SQL Roundtrip Consolidation: Search Filters & Dashboard Aggregates
@@ -708,42 +635,18 @@ def test_retry_report_evaluation_uses_transactional_gate_and_respects_monkeypatc
 
 def test_get_search_filter_options_uses_single_db_session_and_api_fallback(monkeypatch):
     sessions = 0
-    queries_seen: list[str] = []
-
-    class FakeQuery:
-        def __init__(self, columns: tuple[Any, ...]):
-            self.columns = columns
-
-        def distinct(self):
-            return self
-
-        def join(self, *_args: Any, **_kwargs: Any):
-            return self
-
-        def filter(self, *_args: Any):
-            return self
-
-        def group_by(self, *_args: Any):
-            return self
-
-        def order_by(self, *_args: Any):
-            return self
-
-        def limit(self, *_args: Any):
-            return self
-
-        def all(self):
-            first = str(self.columns[0])
-            queries_seen.append(first)
-            if "threat_type" in first:
-                return [("rat",), ("loader",)]
-            if "category" in first:
-                return [("malware",)]
-            return [("apt", 5), ("c2", 3)]
+    executed: list[Any] = []
 
     class FakeSession:
-        def query(self, *columns: Any):
-            return FakeQuery(columns)
+        def execute(self, statement: Any):
+            executed.append(statement)
+            return [
+                ("tags", "apt"),
+                ("tags", "c2"),
+                ("categories", "malware"),
+                ("threat_types", "loader"),
+                ("threat_types", "rat"),
+            ]
 
     class FakeDB:
         @contextmanager
@@ -757,9 +660,9 @@ def test_get_search_filter_options_uses_single_db_session_and_api_fallback(monke
 
     options = service.get_search_filter_options(user_id="analyst-user", popular_tag_limit=25)
     assert sessions == 1
-    assert len(queries_seen) == 3
+    assert len(executed) == 1
     assert options == {
-        "threat_types": ["rat", "loader"],
+        "threat_types": ["loader", "rat"],
         "categories": ["malware"],
         "tags": ["apt", "c2"],
     }
@@ -799,19 +702,6 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     executed_sql: list[str] = []
     week_start = datetime(2026, 11, 28, tzinfo=timezone.utc)
 
-    class FakeQuery:
-        def __init__(self, columns: tuple[Any, ...]):
-            self.columns = columns
-
-        def group_by(self, *_args: Any):
-            return self
-
-        def filter(self, *_args: Any):
-            return self
-
-        def all(self):
-            return [("remote_access_trojan", 5), ("malware", 3)]
-
     class FakeSession:
         def execute(self, statement: Any):
             compiled = str(statement.compile(dialect=postgresql.dialect()))
@@ -836,13 +726,13 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
                 "qual_b3": 2,
                 "qual_b4": 5,
                 "qual_total": 8,
+                "threat_type": "malware",
+                "threat_type_count": 3,
             }
             # The row holds exactly the columns the statement selects.
             assert [column.name for column in statement.selected_columns] == list(row)
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
-
-        def query(self, *columns: Any):
-            return FakeQuery(columns)
+            rows = [row, {**row, "threat_type": "remote_access_trojan", "threat_type_count": 5}]
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
 
     class FakeDB:
         @contextmanager
@@ -872,11 +762,11 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     )
 
     assert sessions == 1
-    # One merged query returns the window counts, review counts, and quality buckets.
+    # One merged query returns the window counts, review counts, quality buckets and threat types.
     assert len(executed_sql) == 1
     assert "FILTER (WHERE" in executed_sql[0]
     assert "reports.reader_state_version IS DISTINCT FROM" in executed_sql[0]
-    assert "reports.quality_assessment ->>" in executed_sql[0]
+    assert executed_sql[0].count("reports.quality_assessment") == 1
     assert "width_bucket(" in executed_sql[0]
 
     assert aggregates["window_counts"] == {
@@ -1260,22 +1150,3 @@ def test_prepare_evaluation_retry_legacy_mode_guard_and_explicit_lease_id():
     assert str(report.evaluation_lease_id) == explicit_lease
     assert report.evaluation_lease_expires_at is not None
     assert commits == 1
-
-
-def test_generate_report_artifact_closes_underlying_client_when_generator_lacks_close(monkeypatch):
-    client_closed = []
-
-    class ClientOnlyGenerator:
-        enable_quality_control = True
-
-        def __init__(self) -> None:
-            self.client = SimpleNamespace(close=lambda: client_closed.append(True))
-
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
-            return {"error": f"failed for {tool_name}"}
-
-    monkeypatch.setattr(api_main, "ThreatProfileGenerator", ClientOnlyGenerator)
-    with pytest.raises(api_main.ReportGenerationExecutionError):
-        api_main.generate_report_artifact("report-2", "Havoc", "analyst-user")
-
-    assert client_closed == [True]

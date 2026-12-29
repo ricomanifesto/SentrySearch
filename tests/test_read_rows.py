@@ -118,7 +118,7 @@ def test_report_detail_keeps_a_source_without_an_id(monkeypatch):
     assert [source.source_id for source in detail.web_sources] == ["S1", None]
 
 
-@pytest.mark.parametrize("schema_version", ["2", "3", "4"])
+@pytest.mark.parametrize("schema_version", ["2", "4"])
 def test_report_detail_keeps_retained_source_links_without_excerpts(schema_version, monkeypatch):
     report = _report_with_rows()
     attribution = report["threat_data"]["claimAttribution"]

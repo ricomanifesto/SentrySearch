@@ -184,11 +184,14 @@ for validation only.
 - `make check-backend` runs the Python setup checks, API smoke tests, OpenAPI
   comparison, standalone rule evaluator checks, and first-party agentic task
   harness checks. Ruff, Black, ty, strict mypy on the domain layer and task
-  harness, Vulture and Bandit run alongside pytest. Statement coverage across
-  `src/` must reach 86%.
+  harness, Vulture and Bandit run alongside pytest. The tests use all available
+  cores. Statement coverage across `src/` must reach 86%.
 - `make check-frontend` runs the [surface checks, experience tests and coverage](frontend/README.md#checks),
   ESLint, formatting checks, TypeScript, dead code and duplication checks,
   and the production build.
+
+CI runs the parts of `make check` at the same time. The backend tests, the frontend
+tests and the production build each have their own job, separate from the static checks.
 
 ### Regenerate the social preview
 

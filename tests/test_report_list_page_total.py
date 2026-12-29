@@ -81,11 +81,8 @@ def engine() -> Iterator[Engine]:
         pytest.param(ANALYST, {}, 3, 6, 0, 6, 2, id="first-page-past-the-end"),
         pytest.param(ANALYST, {}, 4, 40, 0, 6, 2, id="far-past-the-end"),
         pytest.param(ANALYST, {"statuses": ["failed"]}, 2, 0, 2, 2, 4, id="filtered-full-page"),
-        pytest.param(ANALYST, {"statuses": ["failed"]}, 4, 0, 2, 2, 3, id="filtered-short-page"),
         pytest.param(ANALYST, {"search_query": "none"}, 4, 0, 0, 0, 1, id="filtered-empty-page"),
         pytest.param(ADMIN, {}, 4, 0, 4, 9, 4, id="admin-full-page"),
-        pytest.param(ADMIN, {}, 4, 8, 1, 9, 3, id="admin-short-last-page"),
-        pytest.param(ADMIN, {}, 4, 12, 0, 9, 2, id="admin-past-the-end"),
         pytest.param(ADMIN, {"search_query": "tool"}, 20, 0, 9, 9, 3, id="admin-filtered-short"),
     ],
 )

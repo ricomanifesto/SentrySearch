@@ -96,14 +96,9 @@ export function mapDashboardAnalyticsToActivities(
       checks_total: report.checks_total,
       blocking_failures: report.blocking_failures,
       quality_score: report.quality_score,
-      review_status: report.review_status,
     },
     created_at: report.created_at,
-    severity: report.review_status === 'reviewable'
-      ? 'success'
-      : report.review_status === 'generating' || report.review_status === 'evaluation_pending'
-        ? 'info'
-        : 'warning',
+    review_status: report.review_status,
   }));
   return { events, scanLimited: analytics.recent_activity_scan_limited === true };
 }
@@ -232,7 +227,7 @@ export function classifyRequestFailure(error: unknown): RequestFailureKind {
   return 'unknown';
 }
 
-function getHttpErrorStatus(error: unknown): number | null {
+export function getHttpErrorStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object') {
     return null;
   }
@@ -287,7 +282,7 @@ export type AppendDispositionOptions = {
   signal?: AbortSignal;
 };
 
-function generateDispositionIdempotencyKey(): string {
+export function generateDispositionIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `disp-${globalThis.crypto.randomUUID()}`;
   }
@@ -398,14 +393,15 @@ export class SentrySearchAPI {
 
   setActiveUserId(userId: string | null): void {
     const normalized = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : null;
-    if (this.activeUserId === normalized) return;
+    // Sign-out clears the account when it starts and again when the session ends. Both stop requests.
+    if (normalized !== null && this.activeUserId === normalized) return;
     // Rotate on every boundary transition (including null -> user) so stale reads
     // cannot settle across sessions or leak cache.
     const reason: SessionAbortReason =
-      this.activeUserId === null
-        ? 'session_bound'
-        : normalized === null
-          ? 'signed_out'
+      normalized === null
+        ? 'signed_out'
+        : this.activeUserId === null
+          ? 'session_bound'
           : 'account_changed';
     this.session.abort(createSessionAbortReason(reason));
     this.session = new AbortController();
@@ -638,9 +634,14 @@ export class SentrySearchAPI {
     return this.afterReportMutation(signal, reportId, response.data);
   }
 
-  async retryReportEvaluation(reportId: string): Promise<{ report_id: string; evaluation_status: string; message: string }> {
+  async retryReportEvaluation(
+    reportId: string,
+    unfinishedOnly: boolean,
+  ): Promise<{ report_id: string; evaluation_status: string; message: string }> {
     const { signal } = this.session;
-    const response = await this.client.post(`/api/reports/${reportId}/evaluation`);
+    const response = await this.client.post(`/api/reports/${reportId}/evaluation`, null, {
+      params: { unfinished_only: unfinishedOnly },
+    });
     return this.afterReportMutation(signal, reportId, response.data);
   }
 

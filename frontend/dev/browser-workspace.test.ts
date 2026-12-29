@@ -1,3 +1,4 @@
+// Test files start in name order. This is the slowest one, so its name puts it near the start.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -52,6 +53,8 @@ declare global {
   interface Window {
     signedOut: boolean;
     reportAttempts: number;
+    retries: boolean[];
+    alertsShown: number;
     pending: Map<string, (failed: boolean) => void>;
   }
 }
@@ -107,6 +110,42 @@ test('export blocks handoff for a nonempty previous scope and recovers after fai
   await settle(page, '30');
   await page.getByText('30 report', { exact: true }).waitFor();
   assert.ok(await prepare.isEnabled());
+  await page.close();
+});
+
+test('export choices are announced with their question and show state without color', async () => {
+  const page = await open('/export');
+  await page.getByText('Original report', { exact: true }).waitFor();
+  const formats = page.getByRole('group', { name: 'Package format', exact: true }).getByRole('radio');
+  assert.equal(await formats.count(), 4);
+  assert.equal(
+    await page.getByRole('group', { name: 'Package contents', exact: true }).getByRole('checkbox').count(),
+    4,
+  );
+  assert.equal(
+    await page.getByRole('group', { name: 'Report selection', exact: true }).getByRole('checkbox', { name: /Original report/ }).count(),
+    1,
+  );
+  // The native radio dot carries the choice, so every radio must be drawn at a usable size.
+  for (const radio of await formats.all()) {
+    const box = await radio.boundingBox();
+    assert.ok(box && box.width >= 16 && box.height >= 16, `Radio is not drawn: ${JSON.stringify(box)}`);
+    assert.equal(await radio.evaluate((el) => getComputedStyle(el).clipPath), 'none');
+  }
+  const json = page.getByRole('radio', { name: /^JSON/ });
+  const csv = page.getByRole('radio', { name: /^CSV/ });
+  // Computed widths can change on focus even when nothing is drawn, so compare only drawn cues.
+  const focusCue = () => csv.evaluate((el) => {
+    const { outlineStyle, outlineWidth, boxShadow } = getComputedStyle(el);
+    return `${outlineStyle === 'none' ? 'none' : outlineStyle + outlineWidth} / ${boxShadow}`;
+  });
+  const unfocused = await focusCue();
+  await json.focus();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await csv.isChecked() && !(await json.isChecked()));
+  assert.ok(await csv.evaluate((el) => el === document.activeElement));
+  assert.notEqual(await focusCue(), unfocused);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.close();
 });
 
@@ -257,6 +296,41 @@ test('accepted saved briefing checks fresh eligibility before creating slides', 
   await page.close();
 });
 
+test('a source jump keeps focus where the reader moved it, and Back returns to the source', async () => {
+  const page = await open('/sample', true);
+  const link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S1"]').first();
+  await link.waitFor();
+  // The browser focuses the source before the hashchange handler runs. Move on in that gap.
+  await link.evaluate((el: HTMLElement) => {
+    const source = document.getElementById('source-S1')!;
+    source.addEventListener('focusin', () => queueMicrotask(() => {
+      Object.assign(window, { movedBeforeHandler: !source.hasAttribute('data-active-source') });
+      el.focus();
+    }), { once: true });
+  });
+  await link.press('Enter');
+  await page.locator('#source-S1[data-active-source="true"]').waitFor();
+  assert.equal(await page.evaluate(() => (window as unknown as { movedBeforeHandler: boolean }).movedBeforeHandler), true);
+  assert.ok(await link.evaluate(el => el === document.activeElement), 'focus must stay where the reader moved it');
+
+  // A jump that the browser does not focus still relies on the handler.
+  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent('hashchange')));
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'source-S1');
+
+  const sourceIsActive = () => {
+    const source = document.activeElement;
+    const box = source?.getBoundingClientRect();
+    return source?.id === 'source-S1' && source.getAttribute('data-active-source') === 'true' &&
+      !!box && box.top >= 0 && box.top < window.innerHeight;
+  };
+  await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative' &&
+    !document.querySelector('[data-active-source="true"]'));
+  await page.goBack();
+  await page.waitForFunction(sourceIsActive);
+  await page.close();
+});
+
 test('readers reach findings in the first screen before supporting sections on phone and desktop', async (t) => {
   for (const path of ['/reports/blocked', '/sample']) {
     const sample = path === '/sample';
@@ -335,4 +409,31 @@ test('readers reach findings in the first screen before supporting sections on p
     await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
     await page.close();
   }
+});
+
+test('retry from an outdated tab shows the finished evaluation without an error', async () => {
+  const page = await open('/reports/stalled');
+  const retry = page.getByRole('button', { name: 'Retry evaluation', exact: true });
+  await retry.waitFor();
+  await page.evaluate(() => {
+    window.alertsShown = 0;
+    new MutationObserver(() => {
+      window.alertsShown += document.querySelectorAll('[role=alert]').length;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await retry.click();
+  await page.getByText('Reviewable', { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0);
+  // The page says it saw an unfinished evaluation, so the server can refuse a finished one.
+  assert.deepEqual(await page.evaluate(() => window.retries), [true]);
+  assert.equal(await page.evaluate(() => window.alertsShown), 0);
+  await page.close();
+});
+
+test('re-running a finished evaluation stays available', async () => {
+  const page = await open('/reports/judged');
+  await page.getByRole('button', { name: 'Re-run evaluation', exact: true }).click();
+  await page.waitForFunction(() => window.retries.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.retries), [false]);
+  await page.close();
 });

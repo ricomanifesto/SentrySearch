@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DocumentTextIcon,
   PlusIcon,
@@ -12,6 +12,7 @@ import {
 
 import { api, DASHBOARD_ANALYTICS_QUERY_KEY } from '@/lib/api';
 import { AuthContext } from '@/contexts/auth-context';
+import { reportDetailQuery } from '@/lib/report-cache';
 import { formatRelativeTime } from '@/lib/utils';
 import { ActivityFeed } from '@/components/activity-feed';
 import { ActiveBriefingTriage } from '@/components/active-briefing-triage';
@@ -69,6 +70,7 @@ export default function Dashboard() {
 }
 
 function DashboardWorkspace({ userId }: { userId: string | null }) {
+  const queryClient = useQueryClient();
   const isAuthenticated = Boolean(userId);
   const { data: analytics, isLoading: analyticsLoading, error: analyticsError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
@@ -199,6 +201,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                           <div className="flex items-baseline justify-between gap-3">
                             <Link
                               href={`/reports/${report.id}`}
+                              onNavigate={() => void queryClient.prefetchQuery(reportDetailQuery(report.id))}
                               className="block truncate rounded-sm text-sm font-medium text-zinc-950 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
                             >
                               {report.tool_name}

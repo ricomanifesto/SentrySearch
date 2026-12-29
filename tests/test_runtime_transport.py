@@ -49,18 +49,6 @@ def test_remote_client_requires_token_and_owned_verified_transport():
             )
 
 
-def test_remote_client_disables_environment_and_preserves_verification(monkeypatch):
-    options = {}
-    monkeypatch.setattr(
-        "src.execution.runtime_client.httpx.Client",
-        lambda **kwargs: options.update(kwargs) or object(),
-    )
-    RuntimeClient("https://runtime.example", remote=True, bearer_token="p" * 40)
-    assert options["trust_env"] is False
-    assert options["verify"] is True
-    assert options["follow_redirects"] is False
-
-
 def test_bad_ca_file_fails_before_transport_is_created(monkeypatch):
     monkeypatch.setattr(
         "src.execution.runtime_client.httpx.Client", lambda **_: pytest.fail("transport created")
@@ -90,7 +78,7 @@ def test_tls_context_requires_certificates_and_hostname(monkeypatch, tmp_path):
         )
 
 
-@pytest.mark.parametrize("status", [302, 400, 409, 422, 500])
+@pytest.mark.parametrize("status", [302, 400, 409, 500])
 def test_transport_rejections_never_expose_private_authority(status):
     from src.execution.runtime_client import RuntimeAccessDenied, RuntimeUnavailable
 

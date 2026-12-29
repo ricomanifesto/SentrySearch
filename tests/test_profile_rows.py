@@ -11,7 +11,7 @@ from src.domain.reports import (
     derive_reader_state,
 )
 from src.storage.profile_rows import content_address, profile_rows, render_claims
-from src.storage.schema import REVISIONS, SCHEMA_VERSION, _pending_revisions
+from src.storage.schema import REVISIONS, _pending_revisions
 from tests.conftest import build_threat_profile_data
 
 
@@ -220,7 +220,6 @@ def test_failed_evidence_withholds_acceptance_and_handoff_even_when_accepted():
 
 def test_revisions_are_an_ordered_append_only_sequence():
     assert [revision.version for revision in REVISIONS] == list(range(1, len(REVISIONS) + 1))
-    assert SCHEMA_VERSION == REVISIONS[-1].version == 3
     assert [revision.filename for revision in REVISIONS] == [
         "001_release.sql",
         "002_profile_rows.sql",

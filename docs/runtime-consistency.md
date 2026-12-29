@@ -97,6 +97,24 @@ whole-job deadline. A replacement lease still fences old result writes. Drain
 old API/worker processes before cutover; the supervisor cannot stop an evaluator
 already running in another process.
 
+Nothing retries an interrupted evaluation of a legacy report automatically. The
+report page offers the manual retry once the evaluation has stalled: it is still
+pending 15 minutes after it was queued, or its lease has expired. Until then the
+page shows it as in progress. The detail response reports a stalled evaluation
+as `needs_evaluation`; the stored review status stays `evaluation_pending`, so
+lists and filters do not change. The page offers no retry while admission would
+refuse it, for reports the worker recovers, or while this API process is still
+running the evaluation. The retry endpoint also refuses that last case, so an
+evaluation that outlives its lease does not start a second one beside it.
+
+The running check covers one API process. If a deployment overlaps two, the new
+process cannot see an evaluation in the old one, and a retry after that lease
+expires starts a second evaluation.
+
+Analysts can still re-run a finished evaluation. The report page sends
+`unfinished_only=true` when it shows an unfinished one, and the endpoint then
+returns 409 if the evaluation has finished since, for example in another tab.
+
 ## Worker lifecycle and health
 
 The CLI starts one fresh worker process and keeps health serving in its

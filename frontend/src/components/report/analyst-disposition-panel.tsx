@@ -83,7 +83,10 @@ type AnalystDispositionPanelProps = {
   report: ReportDetail;
   disabled?: boolean;
   pending?: boolean;
+  /** The server refused the latest attempt. */
   failed?: boolean;
+  /** An attempt ended without an answer, so it may have been saved. */
+  unconfirmed?: boolean;
   reevaluationPending?: boolean;
   onRecord: (disposition: StoredAnalystDisposition, note: string) => void;
   onReevaluate: () => void;
@@ -111,6 +114,15 @@ const choices: Array<{
   },
 ];
 
+function recordingFailureMessage(failed: boolean, unconfirmed: boolean): string | null {
+  if (!unconfirmed) {
+    return failed ? 'The judgment was not recorded. The existing audit history is unchanged.' : null;
+  }
+  return failed
+    ? 'This attempt was not recorded, and an earlier one could not be confirmed. Check any judgment history below before you record it again.'
+    : 'The page could not confirm whether the judgment was recorded. Check any judgment history below before you record it again.';
+}
+
 function dispositionEventLabel(event: AnalystDispositionEvent): string {
   return `${getAnalystDispositionLabel(event.disposition)} · evaluation ${event.evaluation_attempt}`;
 }
@@ -120,6 +132,7 @@ export function AnalystDispositionPanel({
   disabled = false,
   pending = false,
   failed = false,
+  unconfirmed = false,
   reevaluationPending = false,
   onRecord,
   onReevaluate,
@@ -158,6 +171,7 @@ export function AnalystDispositionPanel({
 
   const controlsLocked = gate.status === 'disabled' || gate.status === 'submitting';
   const conflictNoteRequired = gate.conflictNoteRequired;
+  const failureMessage = recordingFailureMessage(failed, unconfirmed);
 
   return (
     <section
@@ -259,9 +273,9 @@ export function AnalystDispositionPanel({
           This record uses the retired 0–5 rubric. Use Re-run evaluation to upgrade it to binary criterion checks without repeating web research.
         </p>
       ) : null}
-      {failed ? (
+      {failureMessage ? (
         <p className="mt-3 text-sm text-red-700" role="alert">
-          The judgment was not recorded. The existing audit history is unchanged.
+          {failureMessage}
         </p>
       ) : null}
       {conflictNoteRequired ? (

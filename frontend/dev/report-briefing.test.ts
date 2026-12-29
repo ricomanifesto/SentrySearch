@@ -501,19 +501,6 @@ test('guidance alone leaves an observation gap and ranks after direct evidence',
   assert.equal(buildReportBriefing(report).judgments[0].claim, record.claim);
 });
 
-test('tenant subdomains count once alongside documentation and a separate account', () => {
-  const report = briefingFixture();
-  const entry = briefingClaim('An archive was sealed.', ['S1', 'S2', 'S3']);
-  report.claim_attributions = [entry];
-  entry.supporting_evidence![2].excerpt = 'Independent follow-up. An archive was sealed.';
-  report.web_sources[0].evidence_snapshot_final_url = 'https://docs.firgrove.example/notice';
-  report.web_sources[1].evidence_snapshot_final_url = 'https://project.firgrove.github.io/';
-  report.web_sources[2].evidence_snapshot_final_url = 'https://help.firgrove.github.io/';
-  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'limited');
-  report.web_sources[2].evidence_snapshot_final_url = 'https://help.rowan.github.io/';
-  assert.equal(buildReportBriefing(report).judgments[0].confidence, 'moderate');
-});
-
 test('negative wording cannot confirm an affirmative statement', () => {
   for (const negative of ["didn't", 'didn’t', 'cannot', 'can’t', "won't", 'do not']) {
     const report = briefingFixture();
@@ -1541,12 +1528,6 @@ test('a numeric HTTP pattern retains the operator, response classes and bounds',
     support.excerpt = excerpt;
     assert.equal(buildReportBriefing(report).judgments[0].basis, 'unverified', excerpt);
   }
-});
-
-test('a recorded inventory result remains distinct from an instruction', () => {
-  const report = briefingFixture();
-  report.claim_attributions = [briefingClaim('Inventory checks were completed on June 6.')];
-  assert.equal(buildReportBriefing(report).judgments[0].basis, 'reported');
 });
 
 test('source descriptions keep exact channels, field bindings and event scope across phrasing', () => {

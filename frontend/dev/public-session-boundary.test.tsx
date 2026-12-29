@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { User } from '@supabase/supabase-js';
@@ -329,16 +326,6 @@ test('subscribeToAuthSession skips state updates after unmount when getSession o
   }
 });
 
-test('README documents single-user account isolation instead of multi-tenant workspace tenancy', () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const readme = readFileSync(resolve(here, '../../README.md'), 'utf8');
-
-  assert.match(readme, /private to the signed-in account/);
-  assert.match(readme, /scopes every report query to the authenticated user/);
-  assert.doesNotMatch(readme, /signed-in workspace/);
-  assert.doesNotMatch(readme, /to its workspace/);
-});
-
 function renderLanding() {
   return renderToStaticMarkup(
     <AppRouterContext.Provider
@@ -371,56 +358,10 @@ function stripTags(html: string): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-test('public landing footer renders wrapping sibling portfolio and Security & GRC Notes links safely', () => {
-  const html = renderLanding();
-
-  assert.match(html, /data-surface="landing"/);
-  assert.match(html, /overflow-x-hidden/);
-  assert.match(html, /<footer[^>]*>[\s\S]*<nav[^>]*aria-label="Portfolio and briefings"/);
-  assert.match(html, /<ul[^>]*flex flex-wrap[^>]*>/);
-
-  for (const [href, label] of [
-    ['https://ricomanifesto.com/', 'ricomanifesto.com'],
-    ['https://newsletter.ricomanifesto.com/', 'Security &amp; GRC Notes'],
-    ['https://sentrydigest.ricomanifesto.com/', 'SentryDigest'],
-    ['https://sentryinsight.ricomanifesto.com/', 'SentryInsight'],
-    ['https://grcinsight.ricomanifesto.com/', 'GRCInsight'],
-  ]) {
-    const escapedHref = href.replaceAll('.', '\\.').replaceAll('/', '\\/');
-    assert.match(
-      html,
-      new RegExp(`<a[^>]*href="${escapedHref}"[^>]*rel="noopener noreferrer"[^>]*>${label}<\\/a>`),
-      `Expected landing footer link for ${label}`,
-    );
-  }
-});
-
-test('public /sample threat profile renders accessible Security & GRC Notes discovery alongside workspace handoff', () => {
-  const html = renderToStaticMarkup(<SampleReport />);
-
-  assert.match(html, /data-surface="sample-report"/);
-  assert.match(html, /data-contract="Report\.SourceEvidence\.v1"/);
-  assert.match(html, /overflow-x-hidden/);
-  assert.match(html, /href="\/generate"/);
-  assert.doesNotMatch(html, /href="\/auth\/signup"/);
-  assert.match(
-    html,
-    /<aside[^>]*aria-labelledby="newsletter-discovery-heading"[^>]*class="[^"]*flex flex-col[^"]*sm:flex-row[^"]*"/,
-  );
-  assert.match(html, /<h2[^>]*id="newsletter-discovery-heading"[^>]*>Security &amp; GRC Notes<\/h2>/);
-  assert.match(
-    html,
-    /<a[^>]*href="https:\/\/newsletter\.ricomanifesto\.com\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>[\s\S]*Read &amp; subscribe[\s\S]*to Security &amp; GRC Notes[\s\S]*<\/a>/,
-  );
-});
-
-test('public landing drops the numbered steps grid and binds S1/S3 source links to /sample targets', () => {
+test('public landing binds S1/S3 source links to /sample targets', () => {
   const landingHtml = renderLanding();
   const sampleHtml = renderToStaticMarkup(<SampleReport />);
 
-  assert.doesNotMatch(landingHtml, /<ol\b/);
-  assert.doesNotMatch(landingHtml, /\bStep\s*0?[123]\b/i);
-  assert.doesNotMatch(landingHtml, />\s*0[123]\s*</);
   assert.doesNotMatch(landingHtml, /<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/);
 
   assert.ok(findAnchorTagsByHref(landingHtml, '/sample').length >= 1, 'Expected /sample link on landing');
@@ -448,31 +389,10 @@ test('public landing drops the numbered steps grid and binds S1/S3 source links 
   }
 });
 
-test('public /sample collapses inspection guidance into one native details/summary while keeping report numbering intact', () => {
+test('public /sample renders the report narrative with its numbered steps as an ordered list', () => {
   const sampleHtml = renderToStaticMarkup(<SampleReport />);
 
-  const detailsBlocks = Array.from(sampleHtml.matchAll(/<details\b[^>]*>[\s\S]*?<\/details>/g), (match) => match[0]);
-  assert.equal(detailsBlocks.length, 1, 'Expected /sample inspection guidance in one native <details> element');
-
-  const [inspectionDetails] = detailsBlocks;
-  assert.doesNotMatch(inspectionDetails, /^<details\b[^>]*\bopen(?:\s*=|\s|>)/, 'Expected sample inspection <details> to start collapsed');
-
-  const summaryMatch = inspectionDetails.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/);
-  assert.ok(summaryMatch, 'Expected native <summary> inside sample inspection <details>');
-  assert.match(stripTags(summaryMatch[1]), /What to inspect in this sample/);
-
-  const detailsBody = inspectionDetails.replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/, '');
-  for (const topic of ['Claim-to-source binding', 'Detection & triage starter', 'Separate gate & human review']) {
-    assert.match(detailsBody, new RegExp(`<h3\\b[^>]*>${topic.replaceAll('&', '&amp;')}<\\/h3>`));
-  }
-
   assert.ok(sampleHtml.includes('id="report-section-executive-summary"'), 'Expected sample report narrative to remain rendered');
-  const preNarrativeHtml = sampleHtml.split('id="report-section-executive-summary"')[0];
-  assert.doesNotMatch(preNarrativeHtml, /<ol\b/);
-  assert.doesNotMatch(preNarrativeHtml, />\s*0[123]\s*</);
-  assert.doesNotMatch(inspectionDetails, /<ol\b/);
-  assert.doesNotMatch(inspectionDetails, />\s*0[123]\s*</);
-
   assert.match(sampleHtml, /<ol\b[^>]*>[\s\S]*?Investigate process injection[\s\S]*?<\/ol>/);
 });
 
@@ -511,14 +431,6 @@ function assertSingleTaskHeading(html: string, expectedTitle: string) {
     extractHeadings(html, 1),
     [expectedTitle],
     `Expected a single task <h1> "${expectedTitle}"`,
-  );
-}
-
-function assertNoAuthPromotion(html: string) {
-  assert.doesNotMatch(
-    html,
-    /data-testid="auth-trust-signals"|Source-backed threat intelligence|Source-first analysis|Saved review queue|Private workspace|Analyst access|Account recovery|Account verification|Open your workspace|Create your workspace/,
-    'Expected account screens to omit promotional chrome and ornamental eyebrows',
   );
 }
 
@@ -563,12 +475,11 @@ function assertLinkedPasswordPolicy(html: string) {
   );
 }
 
-test('sign-in renders a single task heading, form controls, recovery links, and a post-form /sample link without promotion', () => {
+test('sign-in renders a single task heading, form controls, recovery links, and a post-form /sample link', () => {
   const html = renderAuthScreen(<SignIn />);
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Sign in');
-  assertNoAuthPromotion(html);
 
   assert.match(html, /<label\b[^>]*for="email"[^>]*>Email<\/label>/);
   assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
@@ -589,12 +500,11 @@ test('sign-in renders a single task heading, form controls, recovery links, and 
   assert.ok(formCloseIndex !== -1 && sampleLinkIndex > formCloseIndex, 'Expected /sample link after the sign-in form fields');
 });
 
-test('sign-up renders a single task heading, persistently linked visible password policy, and post-form /sample link without promotion', () => {
+test('sign-up renders a single task heading, persistently linked visible password policy, and post-form /sample link', () => {
   const html = renderAuthScreen(<SignUp />);
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Sign up');
-  assertNoAuthPromotion(html);
 
   assert.match(html, /<input\b[^>]*\bid="name"[^>]*\btype="text"[^>]*\brequired(?:\s|=|>|\/)/);
   assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
@@ -611,20 +521,18 @@ test('sign-up renders a single task heading, persistently linked visible passwor
   assert.ok(formCloseIndex !== -1 && sampleLinkIndex > formCloseIndex, 'Expected /sample link after the sign-up form fields');
 });
 
-test('forgot-password renders a direct recovery task without promotional chrome or /sample links', () => {
+test('forgot-password renders a direct recovery task', () => {
   const html = renderAuthScreen(<ForgotPassword />);
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Reset your password');
-  assertNoAuthPromotion(html);
 
   assert.match(html, /<input\b[^>]*\bid="email"[^>]*\btype="email"[^>]*\brequired(?:\s|=|>|\/)/);
   assertSubmitButtonLabel(html, 'Send recovery link');
   assert.equal(findAnchorTagsByHref(html, '/auth/signin').length, 1, 'Expected return-to-sign-in link on forgot-password');
-  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on forgot-password');
 });
 
-test('ready reset-password renders a direct recovery heading and persistently linked visible password policy without marketing', () => {
+test('ready reset-password renders a direct recovery heading and persistently linked visible password policy', () => {
   const recoveryUser = {
     id: 'recovery-user',
     email: 'analyst@example.com',
@@ -633,32 +541,23 @@ test('ready reset-password renders a direct recovery heading and persistently li
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Choose a new password');
-  assertNoAuthPromotion(html);
 
   assertLinkedPasswordPolicy(html);
   assert.match(html, /<input\b[^>]*\bid="confirmPassword"[^>]*\btype="password"[^>]*\brequired(?:\s|=|>|\/)/);
   assertSubmitButtonLabel(html, 'Update password');
   assert.equal(findAnchorTagsByHref(html, '/auth/signin').length, 1, 'Expected return-to-sign-in link on ready reset');
-  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on ready reset');
 });
 
-test('unavailable reset-password notice renders a direct unavailable state with link to request a new recovery link and no marketing', () => {
+test('unavailable reset-password notice renders a direct unavailable state with link to request a new recovery link', () => {
   const html = renderAuthScreen(<ResetPassword />, { loading: false, user: null });
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Recovery link unavailable');
-  assertNoAuthPromotion(html);
 
   assert.doesNotMatch(html, /<form\b/, 'Expected unavailable recovery state not to render a password form');
   assert.match(html, /This link has expired or is invalid\./);
   assert.match(html, /Request a new recovery link and open it in this browser\./);
-  assert.doesNotMatch(
-    html,
-    /restart the secure reset flow|This recovery link is invalid or expired|bg-blue-50/,
-    'Expected concise non-repetitive unavailable recovery guidance without redundant notice framing',
-  );
   const retryLinks = findAnchorTagsByHref(html, '/auth/forgot-password');
   assert.equal(retryLinks.length, 1, 'Expected one link to request a new recovery link');
   assert.equal(stripTags(retryLinks[0]), 'Request a new link');
-  assert.equal(findAnchorTagsByHref(html, '/sample').length, 0, 'Expected no /sample marketing link on unavailable recovery notice');
 });

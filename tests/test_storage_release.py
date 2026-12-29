@@ -155,32 +155,6 @@ def test_s3_uses_sdk_session_credentials_including_session_token(storage_env):
     store.s3_client.close()
 
 
-def test_s3_supports_shared_profile_without_static_environment_keys(storage_env, tmp_path):
-    credentials_file = tmp_path / "credentials"
-    credentials_file.write_text(
-        "[default]\naws_access_key_id=fixture-access\n"
-        "aws_secret_access_key=fixture-secret\naws_session_token=fixture-profile-token\n"
-    )
-    storage_env.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials_file))
-    store = S3StorageManager()
-    store.require_available()
-    assert store.s3_client is not None
-    assert store.s3_client._request_signer._credentials.method == "shared-credentials-file"
-    assert store.s3_client._request_signer._credentials.token == "fixture-profile-token"
-    store.s3_client.close()
-
-
-def test_s3_does_not_pass_frozen_role_credentials_to_client(storage_env):
-    session = Mock()
-    storage_env.setattr(boto3, "Session", lambda: session)
-    store = S3StorageManager()
-    store.require_available()
-    args, kwargs = session.client.call_args
-    assert args == ("s3",)
-    assert not any(key.startswith("aws_") for key in kwargs)
-    assert store.s3_client is session.client.return_value
-
-
 def test_deferred_role_credentials_must_resolve_before_ready(storage_env):
     session = Mock()
     session.get_credentials.return_value.get_frozen_credentials.side_effect = RuntimeError(

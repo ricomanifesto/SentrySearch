@@ -21,6 +21,7 @@ const pending = new Map<string, (failed: boolean) => void>();
 const auth = { user: window.signedOut ? null : { id: 'reader' }, loading: false } as AuthContextType;
 
 window.reportAttempts = 0;
+window.retries = [];
 api.getActiveUserId = () => auth.user?.id ?? null;
 api.createReport = async () => {
   window.reportAttempts++;
@@ -53,6 +54,19 @@ api.getReport = async (id) => {
     report.evidence_admissibility!.status = 'blocked';
     report.evidence_admissibility!.blocking_findings = Array.from({ length: 30 }, (_, i) => `Review evidence item ${i + 1}.`);
   }
+  if (id === 'stalled' || id === 'judged') {
+    report.id = id;
+    // Another tab finishes the evaluation before this one sends its retry.
+    if (id === 'stalled' && window.retries.length === 0) {
+      report.evaluation_status = 'pending';
+      report.review_status = 'needs_evaluation';
+    } else {
+      report.evaluation_status = 'completed';
+      report.review_status = 'reviewable';
+      report.eligible_for_judgment = true;
+      report.evaluation_verdict = 'legacy_likert';
+    }
+  }
   if (id === 'approved') {
     report.id = id;
     report.review_status = 'reviewable';
@@ -66,6 +80,11 @@ api.getReport = async (id) => {
     attempts: 5, followUpAttempts: 2,
   } };
   return id === 'legacy' ? { ...SAMPLE_REPORT, eligible_for_handoff: false } : report;
+};
+
+api.retryReportEvaluation = async (_id, unfinishedOnly) => {
+  window.retries.push(unfinishedOnly);
+  throw { response: { status: 409 } };
 };
 
 // A fresh export read finds an older selection no longer eligible.

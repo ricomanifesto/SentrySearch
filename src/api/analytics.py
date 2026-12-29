@@ -21,6 +21,7 @@ from src.domain.reports import (
     ReviewStatus,
     derive_generation_route_scope,
 )
+from src.storage.checked_reports import CheckedReports
 from src.storage.report_service import (
     ReportStorageService,
 )
@@ -339,9 +340,15 @@ ProjectCollection = Callable[[list[ReportRow]], tuple[list[tuple[ReportRow, Repo
 class ReportAnalytics:
     """Build analytics and recent activity from the same scoped storage service."""
 
-    def __init__(self, reports: ReportStorageService, project_collection: ProjectCollection):
+    def __init__(
+        self,
+        reports: ReportStorageService,
+        project_collection: ProjectCollection,
+        checked_reports: CheckedReports | None = None,
+    ):
         self.reports = reports
         self.project_collection = project_collection
+        self.checked_reports = checked_reports
 
     def recent_report_fields(
         self,
@@ -367,6 +374,7 @@ class ReportAnalytics:
             }
             if session is not None:
                 list_kwargs["session"] = session
+                list_kwargs["checked_reports"] = self.checked_reports
             rows = self.reports.list_reports(**list_kwargs)
             if not rows:
                 return visible, excluded_count, False

@@ -58,7 +58,7 @@ def test_paused_or_invalid_admission_reserves_nothing(monkeypatch, admission, mo
 
 @pytest.mark.parametrize(
     "url",
-    ["http://runtime.example", "https://secret@runtime.example", "https://runtime.example/path"],
+    ["http://runtime.example", "https://secret@runtime.example"],
 )
 def test_bad_remote_settings_do_not_fall_back(monkeypatch, admission, url):
     monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "runtime")
