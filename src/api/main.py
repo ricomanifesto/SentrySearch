@@ -22,6 +22,7 @@ from src.storage.report_service import (
     ReportStorageService,
     report_service,
 )
+from src.storage.checked_reports import CheckedReports
 from src.storage.database import db_manager
 from src.storage.error_logging import describe_error, log_exception
 from src.storage.retained_content import retained_content_reader
@@ -147,6 +148,7 @@ from src.api.analytics import (
 logger = logging.getLogger(__name__)
 _DEFAULT_REPORT_SERVICE = report_service
 _DEFAULT_DB_MANAGER = db_manager
+checked_reports = CheckedReports()
 
 
 class MonotonicStageProgressRecorder:
@@ -350,11 +352,9 @@ def _project_report_collection(
             excluded_count += 1
             continue
         try:
-            fields = report_response_fields(report)
+            projected.append(checked_reports.project(report, report_response_fields))
         except ContentPolicyExclusion:
             excluded_count += 1
-            continue
-        projected.append((report, fields))
     return projected, excluded_count
 
 
@@ -564,6 +564,7 @@ async def list_reports(
                     requires_action=requires_action,
                     eligible_for_handoff=eligible_for_handoff,
                     user_id=user_id,
+                    checked_reports=checked_reports,
                 )
             else:
                 reports = report_service.list_reports(
@@ -1587,6 +1588,7 @@ async def search_reports(
                     offset=offset,
                     sort_by=pagination.sort_by,
                     sort_order=pagination.sort_order,
+                    checked_reports=checked_reports,
                     **search_params,
                 )
             else:
@@ -1706,7 +1708,7 @@ async def get_analytics(
     """Get comprehensive analytics data"""
     try:
         user_id = get_report_user_id(user)
-        analytics = ReportAnalytics(report_service, _project_report_collection)
+        analytics = ReportAnalytics(report_service, _project_report_collection, checked_reports)
         return await run_in_threadpool(analytics.overview, user_id=user_id, time_range=time_range)
 
     except Exception as e:
@@ -1718,7 +1720,7 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
     """Get dashboard analytics data"""
     try:
         user_id = get_report_user_id(user)
-        analytics = ReportAnalytics(report_service, _project_report_collection)
+        analytics = ReportAnalytics(report_service, _project_report_collection, checked_reports)
         return await run_in_threadpool(analytics.dashboard, user_id=user_id)
 
     except Exception as e:
