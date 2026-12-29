@@ -24,7 +24,7 @@ MAX_CHECKED_REPORTS = 2_000
 # Titles and previews come from stored text, so the entry count alone would not bound memory.
 MAX_CHECKED_REPORT_CHARS = 5_000
 # Requests that may hold full records at once; the others wait and usually find them checked.
-MAX_LOADING_REQUESTS = 4
+MAX_LOADING_REQUESTS = 8
 # After this wait a request loads anyway, so stuck reads cannot block every other list.
 MAX_LOADING_WAIT_SECONDS = 4.0
 

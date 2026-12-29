@@ -635,42 +635,18 @@ def test_retry_report_evaluation_uses_transactional_gate(monkeypatch):
 
 def test_get_search_filter_options_uses_single_db_session_and_api_fallback(monkeypatch):
     sessions = 0
-    queries_seen: list[str] = []
-
-    class FakeQuery:
-        def __init__(self, columns: tuple[Any, ...]):
-            self.columns = columns
-
-        def distinct(self):
-            return self
-
-        def join(self, *_args: Any, **_kwargs: Any):
-            return self
-
-        def filter(self, *_args: Any):
-            return self
-
-        def group_by(self, *_args: Any):
-            return self
-
-        def order_by(self, *_args: Any):
-            return self
-
-        def limit(self, *_args: Any):
-            return self
-
-        def all(self):
-            first = str(self.columns[0])
-            queries_seen.append(first)
-            if "threat_type" in first:
-                return [("rat",), ("loader",)]
-            if "category" in first:
-                return [("malware",)]
-            return [("apt", 5), ("c2", 3)]
+    executed: list[Any] = []
 
     class FakeSession:
-        def query(self, *columns: Any):
-            return FakeQuery(columns)
+        def execute(self, statement: Any):
+            executed.append(statement)
+            return [
+                ("tags", "apt"),
+                ("tags", "c2"),
+                ("categories", "malware"),
+                ("threat_types", "loader"),
+                ("threat_types", "rat"),
+            ]
 
     class FakeDB:
         @contextmanager
@@ -684,9 +660,9 @@ def test_get_search_filter_options_uses_single_db_session_and_api_fallback(monke
 
     options = service.get_search_filter_options(user_id="analyst-user", popular_tag_limit=25)
     assert sessions == 1
-    assert len(queries_seen) == 3
+    assert len(executed) == 1
     assert options == {
-        "threat_types": ["rat", "loader"],
+        "threat_types": ["loader", "rat"],
         "categories": ["malware"],
         "tags": ["apt", "c2"],
     }
@@ -726,22 +702,6 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     executed_sql: list[str] = []
     week_start = datetime(2026, 11, 28, tzinfo=timezone.utc)
 
-    class FakeQuery:
-        def __init__(self, columns: tuple[Any, ...]):
-            self.columns = columns
-
-        def group_by(self, *_args: Any):
-            return self
-
-        def filter(self, *_args: Any):
-            return self
-
-        def order_by(self, *_args: Any):
-            return self
-
-        def all(self):
-            return [("remote_access_trojan", 5), ("malware", 3)]
-
     class FakeSession:
         def execute(self, statement: Any):
             compiled = str(statement.compile(dialect=postgresql.dialect()))
@@ -766,13 +726,13 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
                 "qual_b3": 2,
                 "qual_b4": 5,
                 "qual_total": 8,
+                "threat_type": "malware",
+                "threat_type_count": 3,
             }
             # The row holds exactly the columns the statement selects.
             assert [column.name for column in statement.selected_columns] == list(row)
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
-
-        def query(self, *columns: Any):
-            return FakeQuery(columns)
+            rows = [row, {**row, "threat_type": "remote_access_trojan", "threat_type_count": 5}]
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
 
     class FakeDB:
         @contextmanager
@@ -802,7 +762,7 @@ def test_get_dashboard_aggregates_merges_counts_and_shares_single_session(monkey
     )
 
     assert sessions == 1
-    # One merged query returns the window counts, review counts, and quality buckets.
+    # One merged query returns the window counts, review counts, quality buckets and threat types.
     assert len(executed_sql) == 1
     assert "FILTER (WHERE" in executed_sql[0]
     assert "reports.reader_state_version IS DISTINCT FROM" in executed_sql[0]
