@@ -12,6 +12,52 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select Terraform and Lean checks
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      terraform: ${{ steps.inputs.outputs.terraform }}
+      formal: ${{ steps.inputs.outputs.formal }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare inputs with the last green main run
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The base is the last main push whose whole run passed, not the previous push.
+          # After a failure it stays put, so the failed check runs again until it passes.
+          # Any lookup problem leaves the base empty, and an empty base runs both checks.
+          base=""
+          case "$GITHUB_EVENT_NAME" in
+            push | pull_request)
+              runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+              base=$(gh api "$runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty') || base=""
+              ;;
+          esac
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --quiet --depth=1 origin "$base"; then
+            base=""
+          fi
+          select_check() {
+            local output=$1 run=true
+            shift
+            if [ -n "$base" ] &&
+              git diff --quiet "$base" HEAD -- .github/workflows/ci.yml .gitattributes "$@"; then
+              run=false
+            fi
+            echo "$output=$run" | tee -a "$GITHUB_OUTPUT"
+          }
+          echo "Base: ${base:-none}"
+          select_check terraform terraform Makefile .shellcheckrc
+          select_check formal formal
+
   contracts:
     name: Portfolio primitives contract
     runs-on: ubuntu-latest
@@ -102,6 +148,9 @@ jobs:
 
   infrastructure:
     name: Terraform validation and mocked plans
+    needs: changes
+    # Only an explicit "false" skips this job. A failed selection runs it.
+    if: ${{ !cancelled() && needs.changes.outputs.terraform != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -116,6 +165,9 @@ jobs:
 
   formal:
     name: Lean specification
+    needs: changes
+    # Only an explicit "false" skips this job. A failed selection runs it.
+    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:

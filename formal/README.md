@@ -23,4 +23,5 @@ Build with the pinned toolchain in `lean-toolchain`:
 cd formal && lake build
 ```
 
-CI runs the same build in the `Lean specification` job.
+CI runs the same build in the `Lean specification` job when this directory or the workflow
+differs from the last `main` push that passed CI.
