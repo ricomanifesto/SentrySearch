@@ -52,6 +52,8 @@ declare global {
   interface Window {
     signedOut: boolean;
     reportAttempts: number;
+    retries: boolean[];
+    alertsShown: number;
     pending: Map<string, (failed: boolean) => void>;
   }
 }
@@ -335,4 +337,31 @@ test('readers reach findings in the first screen before supporting sections on p
     await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
     await page.close();
   }
+});
+
+test('retry from an outdated tab shows the finished evaluation without an error', async () => {
+  const page = await open('/reports/stalled');
+  const retry = page.getByRole('button', { name: 'Retry evaluation', exact: true });
+  await retry.waitFor();
+  await page.evaluate(() => {
+    window.alertsShown = 0;
+    new MutationObserver(() => {
+      window.alertsShown += document.querySelectorAll('[role=alert]').length;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await retry.click();
+  await page.getByText('Reviewable', { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0);
+  // The page says it saw an unfinished evaluation, so the server can refuse a finished one.
+  assert.deepEqual(await page.evaluate(() => window.retries), [true]);
+  assert.equal(await page.evaluate(() => window.alertsShown), 0);
+  await page.close();
+});
+
+test('re-running a finished evaluation stays available', async () => {
+  const page = await open('/reports/judged');
+  await page.getByRole('button', { name: 'Re-run evaluation', exact: true }).click();
+  await page.waitForFunction(() => window.retries.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.retries), [false]);
+  await page.close();
 });

@@ -196,6 +196,15 @@ def require_execution_admission() -> ExecutionMode:
 _running_evaluations: Dict[str, str] = {}
 
 
+def _running_evaluation_key(report_id: str) -> str:
+    """Give every accepted spelling of a report ID the same key."""
+
+    try:
+        return str(uuid.UUID(report_id))
+    except ValueError:
+        return report_id
+
+
 def _with_evaluation_retry(report: Dict[str, Any], detail: ReportDetail) -> ReportDetail:
     """Report a stalled evaluation as needed when a retry would be accepted."""
 
@@ -998,6 +1007,9 @@ async def retry_report_evaluation(
     report_id: str,
     background_tasks: BackgroundTasks,
     user: AuthenticatedUser = Depends(verify_jwt_token),
+    unfinished_only: Annotated[
+        bool, Query(description="Refuse with 409 if the report is already evaluated.")
+    ] = False,
 ):
     """Retry a failed or unrecorded evaluator without repeating report generation."""
 
@@ -1005,7 +1017,7 @@ async def retry_report_evaluation(
     try:
         access_scope = get_report_access_scope(user)
         restrict_owner = get_report_user_id(user) is not None
-        running_owner = _running_evaluations.get(report_id.lower())
+        running_owner = _running_evaluations.get(_running_evaluation_key(report_id))
         if running_owner is not None and (not restrict_owner or running_owner == user.id):
             raise HTTPException(
                 status_code=409, detail="This report is not available for evaluation retry"
@@ -1018,6 +1030,7 @@ async def retry_report_evaluation(
                 access_scope=access_scope,
                 lease_id=None,
                 execution_mode=mode,
+                allow_completed=not unfinished_only,
             )
             if retry_result.needs_retained_markdown_check and retry_result.report is not None:
                 [snapshot] = await load_retained_contents([retry_result.report])
@@ -1029,6 +1042,7 @@ async def retry_report_evaluation(
                     access_scope=access_scope,
                     lease_id=None,
                     execution_mode=mode,
+                    allow_completed=not unfinished_only,
                     retained_markdown_verified=True,
                 )
 
@@ -1310,7 +1324,7 @@ def run_background_evaluation(report_id: str, user_id: str) -> None:
 
 def run_report_evaluation(report_id: str, user_id: str) -> None:
     """Retry only the quality judge for an existing synthesized report."""
-    running_id = report_id.lower()
+    running_id = _running_evaluation_key(report_id)
     claimed = False
 
     def evaluate(profile: Mapping[str, Any]) -> SavedReportEvaluation:
