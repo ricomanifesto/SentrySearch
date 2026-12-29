@@ -9,9 +9,11 @@ from pathlib import Path
 from httpx import ASGITransport, AsyncClient
 import pytest
 from fastapi import HTTPException, BackgroundTasks
+from sqlalchemy.exc import OperationalError
 
 from src.auth import supabase_auth
 from src.api import main as api_main
+from src.core.evidence_admissibility import ContentPolicyExclusion
 from src.core.markdown_generator import generate_markdown
 from src.domain.reports import (
     AnalystDisposition,
@@ -646,6 +648,52 @@ def test_background_generation_marks_failed_without_leaking_detail(monkeypatch):
     assert marked["failure"]["schema_version"] == 1
 
 
+def _generate_with_failing_evaluation(monkeypatch, error):
+    marked: list[str] = []
+
+    def evaluate(_report_id, _user_id):
+        raise error
+
+    monkeypatch.setattr(api_main, "generate_report_artifact", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(api_main, "run_report_evaluation", evaluate)
+    monkeypatch.setattr(
+        api_main.report_service,
+        "mark_report_failed",
+        lambda report_id, **_kwargs: marked.append(report_id),
+    )
+    api_main.run_report_generation("report-1", "Example", "analyst-user")
+    assert marked == []  # The saved report stays completed.
+
+
+def test_background_generation_contains_an_evaluation_error_without_logging_its_text(
+    monkeypatch, caplog
+):
+    error = OperationalError(
+        "SELECT private_statement", {"id": "private-value"}, Exception("private-database-detail")
+    )
+    with caplog.at_level(logging.INFO):
+        _generate_with_failing_evaluation(monkeypatch, error)
+
+    [record] = [item for item in caplog.records if item.name == "src.api.main"]
+    assert record.levelno == logging.ERROR
+    assert "report-1" in record.getMessage() and "OperationalError" in record.getMessage()
+    assert "private" not in caplog.text
+
+
+def test_background_generation_keeps_the_content_policy_result_of_an_evaluation(
+    monkeypatch, caplog
+):
+    with caplog.at_level(logging.INFO):
+        _generate_with_failing_evaluation(monkeypatch, ContentPolicyExclusion("private-title"))
+
+    [record] = [item for item in caplog.records if item.name == "src.api.main"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "Report report-1 is unavailable for generation under content policy"
+    )
+    assert "private" not in caplog.text
+
+
 def test_report_artifact_generation_raises_for_runtime_without_marking_terminal(monkeypatch):
     class FailingGenerator:
         def get_threat_intelligence(self, tool_name: str, progress_callback=None):
@@ -836,6 +884,39 @@ def test_markdown_generation_redacts_internal_exception_detail():
     )
     assert "not supported" not in markdown
     assert "SecretTool" not in markdown
+
+
+def test_report_list_omits_search_tags_the_dashboard_filter_cannot_reach(monkeypatch):
+    # The dashboard finds CVE reports with query=CVE-, which searches the title, category and
+    # threat type. Its matcher also reads search_tags. If list rows start carrying them, that
+    # filter has to cover tags too, or reports with a CVE only in a tag lose their match.
+    row = {
+        "id": "tagged-report",
+        "tool_name": "Example Appliance",
+        "category": "appliance",
+        "threat_type": "other",
+        "quality_score": None,
+        "created_at": datetime.now(timezone.utc),
+        "status": "completed",
+        "search_tags": ["cve-2026-138442"],
+    }
+    monkeypatch.setattr(api_main.report_service, "list_reports", lambda **kwargs: [row])
+    monkeypatch.setattr(api_main.report_service, "count_reports", lambda **kwargs: 1)
+    user = supabase_auth.AuthenticatedUser("analyst-user", "analyst@example.com", {})
+    monkeypatch.setitem(api_main.app.dependency_overrides, api_main.verify_jwt_token, lambda: user)
+
+    async def request_list():
+        transport = ASGITransport(app=api_main.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/api/reports?limit=100")
+
+    response = asyncio.run(request_list())
+
+    assert response.status_code == 200
+    assert [report["id"] for report in response.json()["reports"]] == ["tagged-report"]
+    assert (
+        "search_tags" not in response.json()["reports"][0]
+    ), "List rows now carry search_tags: widen the dashboard's CVE- report query to cover them"
 
 
 def test_search_reports_requires_auth_before_storage_read(monkeypatch):

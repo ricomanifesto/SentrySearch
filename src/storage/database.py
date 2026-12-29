@@ -31,6 +31,10 @@ class DatabaseManager:
             pool_timeout=5,
             pool_pre_ping=True,
             hide_parameters=True,
+            # Autocommit reads never roll back, so psycopg would keep its automatic
+            # prepared statements on pooled connections. Transaction-mode poolers
+            # share those server connections and then fail on duplicate names.
+            connect_args={"prepare_threshold": None},
             echo=os.getenv("DB_DEBUG", "false").lower() == "true",
         )
         self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
@@ -81,7 +85,9 @@ class DatabaseManager:
 
     @contextmanager
     def get_read_session(self):
-        session = self.SessionLocal()
+        """Read without a transaction; anything written here is saved at once."""
+        autocommit = self.engine.execution_options(isolation_level="AUTOCOMMIT")
+        session = self.SessionLocal(bind=autocommit)
         try:
             yield session
             session.rollback()

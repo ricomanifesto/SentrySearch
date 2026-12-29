@@ -6,10 +6,12 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
+from src.domain.report_idempotency import derive_idempotent_report_id
 from src.storage.database import DatabaseManager
 from src.storage.models import Report
 from src.storage.report_service import ReportStorageService
@@ -225,6 +227,56 @@ def test_release_cli_in_separate_process(database):
         subprocess.run([*command, "--check"], env=env, capture_output=True, timeout=15).returncode
         == 0
     )
+
+
+def test_configured_engine_autocommits_reads_and_keeps_no_prepared_statements(
+    database, monkeypatch
+):
+    database.migrate_schema()
+    for key, value in {
+        "ENVIRONMENT": "test",
+        "DB_HOST": str(database.engine.url.query["host"]),
+        "DB_NAME": str(database.engine.url.database),
+        "DB_USER": "postgres",
+        "DB_PASSWORD": "",
+        "DB_PORT": "5432",
+        "DB_SSLMODE": "disable",
+        "DB_SSLROOTCERT": "",
+    }.items():
+        monkeypatch.setenv(key, value)
+    served = DatabaseManager()
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = served
+    prepared = text("SELECT count(*) FROM pg_prepared_statements")
+    backend = text("SELECT pg_backend_pid()")
+
+    def autocommits(session) -> bool:
+        return session.connection().connection.driver_connection.autocommit
+
+    try:
+        # Psycopg would prepare each of these statements on its sixth run.
+        for _ in range(12):
+            service.list_reports_page(limit=5, user_id="owner")
+        with served.get_read_session() as session:
+            assert autocommits(session) is True
+            assert session.scalar(prepared) == 0
+            reader = session.scalar(backend)
+        with served.get_session() as session:
+            assert session.scalar(backend) == reader
+            assert autocommits(session) is False
+            assert session.scalar(text("SHOW transaction_isolation")) == "read committed"
+        for _ in range(12):
+            with served.get_session() as session:
+                session.query(Report).filter(Report.tool_name == "Synthetic").count()
+        with served.get_read_session() as session:
+            assert session.scalar(prepared) == 0
+
+        # A kept statement would fail here: "cached plan must not change result type".
+        with database.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE reports ALTER COLUMN tool_name TYPE text"))
+        assert service.list_reports_page(limit=5, user_id="owner") == ([], 0)
+    finally:
+        served.engine.dispose()
 
 
 def _apply_revision_one_only(database) -> None:
@@ -497,6 +549,31 @@ def test_collections_filter_policy_in_sql_and_never_read_artifacts(database):
     artifact_reads.assert_not_called()
 
 
+def test_dashboard_quality_scores_match_the_standalone_query(database):
+    from tests.test_dashboard_quality_aggregate import (
+        EVERYONE_QUALITY,
+        NO_QUALITY,
+        OWNER_QUALITY,
+        insert_scored_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_scored_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    for user_id, windows, expected in (
+        ("owner", {"all": {}}, OWNER_QUALITY),
+        ("owner", {"all": {}, "other": {"user_id": "other"}}, OWNER_QUALITY),
+        (None, {"all": {}}, EVERYONE_QUALITY),
+        ("newcomer", {"all": {}}, NO_QUALITY),
+    ):
+        aggregates = service.get_dashboard_aggregates(user_id=user_id, windows=windows)
+        assert aggregates["quality_score_distribution"] == expected
+        assert service.get_quality_score_distribution(user_id=user_id) == expected
+
+
 def datetime_epoch():
     from datetime import datetime, timezone
 
@@ -748,6 +825,133 @@ def test_online_reconciliation_skips_a_report_locked_past_the_wait_limit(databas
     assert summary["locked_report_skips"] == 1
     assert _evidence_state(database, locked_id)[3] == 0
     assert _evidence_state(database, free_id)[3] == 10
+
+
+SAVE_PATHS = ("reserve_pending_report", "create_pending_report", "finalize_report")
+SUBMISSION_KEY = "storage-proof-submission-0001"
+
+
+def _prepare_save(service, path: str):
+    """Return the ID one save path must report and the call that saves the report."""
+
+    report_id = str(uuid.uuid4())
+    if path == "reserve_pending_report":
+        saved_id = derive_idempotent_report_id("owner", SUBMISSION_KEY)
+        return saved_id, lambda: _submit(service).report_id
+    if path == "create_pending_report":
+        # The stored form comes back, not the caller's spelling.
+        return report_id, lambda: service.create_pending_report(
+            report_id.upper(), "Example", "owner", runtime_dispatch=True
+        )
+    service.create_pending_report(report_id, "Example", "owner")
+    return report_id, lambda: service.finalize_report(report_id, _finalized_report_data(report_id))
+
+
+def _submit(service):
+    return service.reserve_pending_report(
+        str(uuid.uuid4()),
+        "Example",
+        "owner",
+        runtime_dispatch=True,
+        idempotency_key=SUBMISSION_KEY,
+        request_fingerprint="fixture",
+    )
+
+
+def _saved_state(database):
+    with database.engine.connect() as conn:
+        return (
+            conn.execute(text("SELECT id::text, status FROM reports")).all(),
+            conn.execute(text("SELECT count(*) FROM report_runtime_dispatches")).scalar(),
+            conn.execute(
+                text(
+                    "SELECT sum(jsonb_array_length(request_times)) FROM report_creation_admissions"
+                )
+            ).scalar(),
+        )
+
+
+@pytest.mark.parametrize("path", SAVE_PATHS)
+def test_saving_a_report_returns_its_id_without_a_statement_after_the_commit(database, path):
+    """The fixture keeps SQLAlchemy's defaults, so reading a saved row would reload it."""
+
+    database.migrate_schema()
+    saved_id, save = _prepare_save(_service_with_store(database), path)
+    log: list[str] = []
+    event.listen(database.engine, "begin", lambda _conn: log.append("BEGIN"))
+    event.listen(database.engine, "commit", lambda _conn: log.append("COMMIT"))
+    event.listen(
+        database.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: log.append(sql)
+    )
+
+    returned = save()
+
+    last_write = max(i for i, sql in enumerate(log) if sql.startswith(("INSERT", "UPDATE")))
+    assert log[last_write + 1 :] == ["COMMIT"]
+    assert returned == saved_id
+    assert [row.id for row in _saved_state(database)[0]] == [saved_id]
+
+
+@pytest.mark.parametrize("path", SAVE_PATHS)
+def test_refused_commit_raises_and_saves_nothing(database, path):
+    database.migrate_schema()
+    _, save = _prepare_save(_service_with_store(database), path)
+    before = _saved_state(database)
+    with database.engine.begin() as conn:
+        # A deferred trigger lets every statement succeed and fails the COMMIT itself.
+        conn.execute(
+            text(
+                "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'commit refused'; END $$"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT OR UPDATE ON reports "
+                "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit()"
+            )
+        )
+
+    with pytest.raises(DBAPIError, match="commit refused"):
+        save()
+
+    assert _saved_state(database) == before
+
+
+def test_submission_saved_just_before_an_outage_returns_its_id_and_is_not_repeated(database):
+    database.migrate_schema()
+    service = _service_with_store(database)
+    saved_id = derive_idempotent_report_id("owner", SUBMISSION_KEY)
+    name = database.engine.url.database
+    admin = create_engine(
+        os.environ["SENTRYSEARCH_TEST_DATABASE_URL"], isolation_level="AUTOCOMMIT"
+    )
+
+    def start_outage(_session):
+        # Reconnecting fails too, so a pool that checks its connections cannot recover.
+        with admin.connect() as conn:
+            conn.execute(text(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false'))
+            conn.execute(
+                text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=:name"),
+                {"name": name},
+            )
+
+    event.listen(database.SessionLocal, "after_commit", start_outage, once=True)
+    try:
+        first = _submit(service)
+    finally:
+        with admin.connect() as conn:
+            conn.execute(text(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true'))
+        admin.dispose()
+        database.engine.dispose()
+    assert (first.report_id, first.created) == (saved_id, True)
+    saved = _saved_state(database)
+    assert saved == ([(saved_id, "generating")], 1, 1)
+
+    retry = _submit(service)
+
+    assert (retry.report_id, retry.created) == (saved_id, False)
+    assert _saved_state(database) == saved
 
 
 DATA_API_ROLES = ("anon", "authenticated")

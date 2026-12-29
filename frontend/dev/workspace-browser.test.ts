@@ -326,7 +326,11 @@ test('readers reach findings in the first screen before supporting sections on p
         .evaluate(el => el.contains(document.activeElement)));
     }
     await narrative.locator('a[href="#source-S1"]').first().press('Enter');
-    await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+    // The hashchange handler focuses the source again, so wait for its mark before moving on.
+    await page.waitForFunction(() =>
+      document.activeElement?.id === 'source-S1' &&
+      document.activeElement.getAttribute('data-active-source') === 'true'
+    );
     await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
     await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
     await page.close();
