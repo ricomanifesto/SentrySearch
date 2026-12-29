@@ -8,7 +8,19 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
-from sqlalchemy import and_, asc, case, desc, func, not_, or_, select
+from sqlalchemy import (
+    Text,
+    and_,
+    asc,
+    case,
+    cast as sql_cast,
+    desc,
+    func,
+    literal_column,
+    not_,
+    or_,
+    select,
+)
 from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
 from src.core.report_content_policy import (
@@ -40,6 +52,7 @@ from src.domain.reports import (
 )
 from src.domain.state_machines import EvaluationLifecycleState
 
+from .checked_reports import CheckedReports, ReportVersion
 from .database import DatabaseManager, open_read_session
 from .error_logging import error_text
 from .models import (
@@ -52,6 +65,12 @@ from .models import (
 from .s3_manager import S3StorageManager
 
 logger = logging.getLogger(__name__)
+
+_ROW_XMIN = sql_cast(literal_column("reports.xmin"), Text)
+
+
+def _has_row_versions(session: Any) -> bool:
+    return isinstance(session, Session) and session.get_bind().dialect.name == "postgresql"
 
 
 class ReportQueries:
@@ -135,42 +154,72 @@ class ReportQueries:
         )
 
     @staticmethod
+    def _disposition_histories(
+        session: Any, report_ids: Sequence[Any]
+    ) -> dict[str, list[ReportDispositionEvent]]:
+        """Read every judgment of the given reports, oldest first."""
+
+        # Historical notes remain reader-visible in detail responses, so every
+        # collection and export must inspect the same history before admission.
+        query = session.query(ReportDispositionEvent).filter(
+            ReportDispositionEvent.report_id.in_(report_ids)
+        )
+        events = query.order_by(
+            ReportDispositionEvent.created_at.asc(),
+            ReportDispositionEvent.id.asc(),
+        ).all()
+        by_report: dict[str, list[ReportDispositionEvent]] = {}
+        for event in events:
+            by_report.setdefault(str(event.report_id), []).append(event)
+        return by_report
+
+    @staticmethod
+    def _disposition_state(
+        history: Sequence[ReportDispositionEvent], evaluation_attempts: int | None
+    ) -> Dict[str, Any]:
+        """Describe a report's judgments relative to its current evaluation attempt."""
+
+        current_attempt = int(evaluation_attempts or 0)
+        current_events = [event for event in history if event.evaluation_attempt == current_attempt]
+        current_event = current_events[-1] if current_events else None
+        return {
+            "analyst_disposition": (
+                current_event.disposition
+                if current_event is not None
+                else AnalystDisposition.UNREVIEWED.value
+            ),
+            "current_disposition": (
+                current_event.to_dict(current_evaluation_attempt=current_attempt)
+                if current_event is not None
+                else None
+            ),
+            "disposition_history": [
+                event.to_dict(current_evaluation_attempt=current_attempt) for event in history
+            ],
+        }
+
+    @staticmethod
     def _attach_disposition_state(
         session: Any,
         reports: Sequence[Report],
+        histories: Mapping[str, Sequence[ReportDispositionEvent]] | None = None,
     ) -> list[Dict[str, Any]]:
         """Build a complete policy snapshot without mutating stored rows or judgments."""
 
         if not reports:
             return []
-        # Historical notes remain reader-visible in detail responses, so every
-        # collection and export must inspect the same history before admission.
-        judged_ids = [
-            report.id
-            for report in reports
-            if getattr(report, "has_dispositions", None) is not False
-        ]
-        events: list[ReportDispositionEvent] = []
-        if judged_ids:
-            query = session.query(ReportDispositionEvent).filter(
-                ReportDispositionEvent.report_id.in_(judged_ids)
+        if histories is None:
+            judged_ids = [
+                report.id
+                for report in reports
+                if getattr(report, "has_dispositions", None) is not False
+            ]
+            histories = (
+                ReportQueries._disposition_histories(session, judged_ids) if judged_ids else {}
             )
-            events = query.order_by(
-                ReportDispositionEvent.created_at.asc(),
-                ReportDispositionEvent.id.asc(),
-            ).all()
-        by_report: dict[str, list[ReportDispositionEvent]] = {}
-        for event in events:
-            by_report.setdefault(str(event.report_id), []).append(event)
 
         projected: list[Dict[str, Any]] = []
         for report in reports:
-            current_attempt = int(cast(Any, report).evaluation_attempts or 0)
-            history = by_report.get(str(report.id), [])
-            current_events = [
-                event for event in history if event.evaluation_attempt == current_attempt
-            ]
-            current_event = current_events[-1] if current_events else None
             report_dict = report.to_dict()
             # Detail and download still read the object; collections use the
             # stored artifact policy decision instead.
@@ -204,19 +253,11 @@ class ReportQueries:
             )
             report_dict["_markdown_artifact_policy"] = markdown_policy_state
             report_dict["_evaluation_stalled"] = ReportQueries._evaluation_stalled(report)
-            report_dict["analyst_disposition"] = (
-                current_event.disposition
-                if current_event is not None
-                else AnalystDisposition.UNREVIEWED.value
+            report_dict.update(
+                ReportQueries._disposition_state(
+                    histories.get(str(report.id), []), cast(Any, report).evaluation_attempts
+                )
             )
-            report_dict["current_disposition"] = (
-                current_event.to_dict(current_evaluation_attempt=current_attempt)
-                if current_event is not None
-                else None
-            )
-            report_dict["disposition_history"] = [
-                event.to_dict(current_evaluation_attempt=current_attempt) for event in history
-            ]
             projected.append(report_dict)
         return projected
 
@@ -298,6 +339,16 @@ class ReportQueries:
             return asc(sort_column).nulls_last()
 
         return desc(sort_column).nulls_last()
+
+    @classmethod
+    def _report_ordering(cls, filters: ReportFilters) -> tuple[Any, ...]:
+        """Order ties newest first, then by ID, so pages never repeat or skip a report."""
+
+        return (
+            cls._report_sort_expression(filters.sort_by, filters.sort_order),
+            Report.created_at.desc().nulls_last(),
+            Report.id,
+        )
 
     @classmethod
     def _report_filter_expressions(
@@ -606,24 +657,101 @@ class ReportQueries:
         *,
         limit: int,
         offset: int,
+        checked_reports: CheckedReports | None = None,
     ) -> List[Dict[str, Any]]:
+        if checked_reports is not None and _has_row_versions(session):
+            page = self._query_reports_by_version(
+                session, filters, checked_reports, limit=limit, offset=offset
+            )
+            if page is not None:
+                return page
+
         query = session.query(Report)
         if isinstance(query, ORMQuery):
             query = query.options(defer(cast(Any, Report.ml_techniques)))
         query = query.filter(*self._report_filter_expressions(filters))
 
-        # Dynamic sorting. Ties go newest first, then by ID, so pages never repeat or skip a report.
-        query = query.order_by(
-            self._report_sort_expression(filters.sort_by, filters.sort_order),
-            Report.created_at.desc().nulls_last(),
-            Report.id,
-        )
+        query = query.order_by(*self._report_ordering(filters))
 
         # Apply pagination
         query = query.offset(offset).limit(limit)
 
         reports = query.all()
         return self._attach_disposition_state(session, reports)
+
+    def _query_reports_by_version(
+        self,
+        session: Session,
+        filters: ReportFilters,
+        checked_reports: CheckedReports,
+        *,
+        limit: int,
+        offset: int,
+    ) -> List[Dict[str, Any]] | None:
+        """Read a page, loading full records only for versions not checked before.
+
+        A checked report carries its judgments and ``_checked_report``. Its Markdown
+        decision is current because the page statement filters on it. Returns ``None``
+        when a report changed between the statements; one statement must then read the page.
+        """
+
+        expressions = self._report_filter_expressions(filters)
+        page = (
+            session.query(Report.id, Report.evaluation_attempts, _ROW_XMIN)
+            .filter(*expressions)
+            .order_by(*self._report_ordering(filters))
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        if not page:
+            return []
+
+        histories = self._disposition_histories(session, [report_id for report_id, *_ in page])
+        judgments = {
+            report_id: self._disposition_state(histories.get(str(report_id), []), attempts)
+            for report_id, attempts, _ in page
+        }
+        versions = {
+            report_id: ReportVersion(report_id, xmin, judgments[report_id]["analyst_disposition"])
+            for report_id, _, xmin in page
+        }
+        checked = checked_reports.find(versions.values())
+        reports: dict[Any, Dict[str, Any]] = {
+            report_id: {**judgments[report_id], "_checked_report": entry}
+            for report_id, entry in checked.items()
+        }
+
+        unchecked = {
+            report_id: version.xmin
+            for report_id, version in versions.items()
+            if report_id not in checked
+        }
+        # The rollback returns the connection to the pool and expires what was read, so a
+        # request that waited starts over with current rows and judgments.
+        if unchecked and checked_reports.wait_to_load(session.rollback):
+            return self._query_reports_by_version(
+                session, filters, checked_reports, limit=limit, offset=offset
+            )
+        if unchecked:
+            # A report already loaded in this session would otherwise keep its old
+            # columns next to the new version.
+            rows = (
+                session.query(Report, _ROW_XMIN)
+                .options(defer(cast(Any, Report.ml_techniques)))
+                .populate_existing()
+                .filter(*expressions, Report.id.in_(unchecked))
+                .all()
+            )
+            if {report.id: xmin for report, xmin in rows} != unchecked:
+                return None
+            records = self._attach_disposition_state(
+                session, [report for report, _ in rows], histories
+            )
+            for (report, _), record in zip(rows, records):
+                record["_report_version"] = versions[report.id]
+                reports[report.id] = record
+        return [reports[report_id] for report_id in versions]
 
     def _query_report_count(self, session: Session, filters: ReportFilters) -> int:
         statement = select(func.count(Report.id)).where(*self._report_filter_expressions(filters))
@@ -651,8 +779,13 @@ class ReportQueries:
         user_id: Optional[str] = None,
         *,
         session: Optional[Session] = None,
+        checked_reports: CheckedReports | None = None,
     ) -> List[Dict[str, Any]]:
-        """List reports with filtering and pagination"""
+        """List reports with filtering and pagination.
+
+        ``checked_reports`` is for callers that only show list fields: it replaces the
+        full record of a report version they already checked.
+        """
         try:
             filters = self._coerce_report_filters(
                 category=category,
@@ -679,6 +812,7 @@ class ReportQueries:
                     filters,
                     limit=limit,
                     offset=offset,
+                    checked_reports=checked_reports,
                 )
 
         except Exception as e:
@@ -705,6 +839,8 @@ class ReportQueries:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         user_id: Optional[str] = None,
+        *,
+        checked_reports: CheckedReports | None = None,
     ) -> tuple[List[Dict[str, Any]], int]:
         """List one page of reports and its total count in a single read session."""
         try:
@@ -727,7 +863,13 @@ class ReportQueries:
                 sort_order=sort_order,
             )
             with self._read_session() as session:
-                reports = self._query_reports(session, filters, limit=limit, offset=offset)
+                reports = self._query_reports(
+                    session,
+                    filters,
+                    limit=limit,
+                    offset=offset,
+                    checked_reports=checked_reports,
+                )
                 # A short page is the last one, so its total is already known. An empty
                 # page past the end still needs the count.
                 if len(reports) < limit and (reports or offset == 0):
