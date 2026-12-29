@@ -248,6 +248,23 @@ test('source-jump helper handles initial arrival without delayed focus stealing,
   assert.equal(s3.focused, 2);
   assert.equal(s3.dataset['data-active-source'], 'true');
 
+  // A reader who moved on after the browser focused the source keeps their focus and scroll position.
+  const movedOnResult = focusSourceTarget('#source-S1', {
+    getElementById: (id) => elements.get(id) ?? null,
+    getActiveSources: () => Array.from(elements.values()).filter((e) => e.dataset['data-active-source'] === 'true'),
+    activeElement: otherButton,
+    body,
+    documentElement: docEl,
+    viewportHeight: 844,
+    mode: 'navigate',
+    readerMovedOn: true,
+  });
+  assert.equal(movedOnResult, 'highlighted-only');
+  assert.equal(s1Fresh.focused, 0);
+  assert.equal(s1Fresh.scrolled.length, 0);
+  assert.equal(s1Fresh.dataset['data-active-source'], 'true');
+  assert.equal(s3.dataset['data-active-source'], undefined);
+
   // Back to empty hash clears active indicator without throwing or stealing focus.
   const cleared = focusSourceTarget('', {
     getElementById: (id) => elements.get(id) ?? null,
