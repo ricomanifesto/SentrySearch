@@ -14,7 +14,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeftIcon, ArrowDownTrayIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 
-import { api, type GenerationStage, type ReportDetail, type StoredAnalystDisposition } from '@/lib/api';
+import { api, getHttpErrorStatus, type GenerationStage, type ReportDetail, type StoredAnalystDisposition } from '@/lib/api';
 import { formatDate, formatRelativeTime, formatProcessingTime, downloadAsFile } from '@/lib/utils';
 import { portableCitations } from '@/lib/portable-markdown';
 import { buildReportBriefing, sourceSummaries } from '@/lib/report-briefing';
@@ -696,10 +696,16 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     },
   });
   const evaluationMutation = useMutation({
-    mutationFn: () => api.retryReportEvaluation(reportId),
+    // Another tab may have finished the evaluation since this one last loaded it.
+    mutationFn: () => api.retryReportEvaluation(reportId, report?.evaluation_status !== 'completed'),
     onSuccess: () => {
       applyEvaluationRetryPending(queryClient, reportId);
       invalidateReportSummaryQueries(queryClient);
+    },
+    onError: async (error) => {
+      if (getHttpErrorStatus(error) === 409) {
+        await queryClient.invalidateQueries({ queryKey: ['report', reportId], exact: true });
+      }
     },
   });
   const dispositionMutation = useMutation({

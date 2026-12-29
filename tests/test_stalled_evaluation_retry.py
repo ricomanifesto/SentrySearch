@@ -12,6 +12,7 @@ from typing import Any, cast
 import uuid
 
 from fastapi import BackgroundTasks, HTTPException
+from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import Uuid, create_engine, event, text
 from sqlalchemy.engine import Engine
@@ -269,6 +270,64 @@ def test_live_evaluation_offers_no_retry_even_after_its_lease_expires(
     assert workspace.evaluations == 1
     assert workspace.page()[0] == "completed"
     assert api._running_evaluations == {}
+
+
+def send_retry(report_id: str, **params: Any) -> int:
+    """Send a retry over HTTP and finish the background work it starts."""
+
+    async def send() -> int:
+        async with AsyncClient(
+            transport=ASGITransport(app=api.app), base_url="http://testserver"
+        ) as client:
+            response = await client.post(f"/api/reports/{report_id}/evaluation", params=params)
+            return response.status_code
+
+    api.app.dependency_overrides[api.verify_jwt_token] = lambda: OWNER
+    try:
+        return asyncio.run(send())
+    finally:
+        del api.app.dependency_overrides[api.verify_jwt_token]
+
+
+def test_outdated_page_cannot_buy_a_second_evaluation(workspace: Workspace) -> None:
+    restart_during_the_evaluation(workspace, pytest.MonkeyPatch())
+    workspace.during_evaluation = lambda: None
+    workspace.evaluations = 0
+    workspace.wait(EVALUATION_LEASE_SECONDS + 60)
+    # Two pages now show the retry button.
+    assert workspace.page() == STALLED
+
+    assert send_retry(workspace.report_id, unfinished_only=True) == 200
+    assert workspace.page()[0] == "completed"
+    assert send_retry(workspace.report_id, unfinished_only=True) == 409
+    assert workspace.evaluations == 1
+
+    # Re-running a finished evaluation is a separate, deliberate request.
+    assert send_retry(workspace.report_id) == 200
+    assert workspace.evaluations == 2
+
+
+@pytest.mark.parametrize("spelling", ["plain", "upper", "braces"])
+def test_running_evaluation_is_recognised_in_every_report_id_spelling(
+    workspace: Workspace, spelling: str
+) -> None:
+    report_id = {
+        "plain": workspace.report_id.replace("-", ""),
+        "upper": workspace.report_id.upper(),
+        "braces": f"{{{workspace.report_id}}}",
+    }[spelling]
+    refused: list[int] = []
+
+    def press_after_the_lease_expires() -> None:
+        workspace.during_evaluation = lambda: None
+        workspace.wait(EVALUATION_LEASE_SECONDS + 60)
+        refused.append(send_retry(report_id))
+
+    workspace.during_evaluation = press_after_the_lease_expires
+    workspace.generate()
+
+    assert refused == [409]
+    assert workspace.evaluations == 1
 
 
 def test_other_accounts_cannot_learn_that_an_evaluation_is_running(workspace: Workspace) -> None:

@@ -232,7 +232,7 @@ export function classifyRequestFailure(error: unknown): RequestFailureKind {
   return 'unknown';
 }
 
-function getHttpErrorStatus(error: unknown): number | null {
+export function getHttpErrorStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object') {
     return null;
   }
@@ -638,9 +638,14 @@ export class SentrySearchAPI {
     return this.afterReportMutation(signal, reportId, response.data);
   }
 
-  async retryReportEvaluation(reportId: string): Promise<{ report_id: string; evaluation_status: string; message: string }> {
+  async retryReportEvaluation(
+    reportId: string,
+    unfinishedOnly: boolean,
+  ): Promise<{ report_id: string; evaluation_status: string; message: string }> {
     const { signal } = this.session;
-    const response = await this.client.post(`/api/reports/${reportId}/evaluation`);
+    const response = await this.client.post(`/api/reports/${reportId}/evaluation`, null, {
+      params: { unfinished_only: unfinishedOnly },
+    });
     return this.afterReportMutation(signal, reportId, response.data);
   }
 

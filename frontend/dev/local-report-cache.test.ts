@@ -662,7 +662,7 @@ test('SentrySearchAPI populates replica, evicts on mutations/reconciliation, and
 
   // 8. retryReportEvaluation, appendReportDisposition, deleteReport evict cached entry
   await apiClient.getReport('rep-net', true);
-  await apiClient.retryReportEvaluation('rep-net');
+  await apiClient.retryReportEvaluation('rep-net', true);
   assert.equal(await replica.get('user-a', 'rep-net', { includeContent: true }), null);
 
   await apiClient.getReport('rep-net', true);
