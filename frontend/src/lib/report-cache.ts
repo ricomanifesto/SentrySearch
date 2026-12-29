@@ -133,14 +133,11 @@ export function pruneDeletedReportFromCache(
 export async function reconcileReportDetailMetadata(
   queryClient: QueryClient,
   reportId: string,
-  fetchMetadata: () => Promise<ReportDetail>,
+  fetchReport: () => Promise<ReportDetail>,
 ): Promise<ReportDetail | null> {
   try {
-    const latest = await fetchMetadata();
-    queryClient.setQueryData<ReportDetail>(['report', reportId], (cached) => ({
-      ...latest,
-      markdown_content: latest.markdown_content ?? cached?.markdown_content,
-    }));
+    const latest = await fetchReport();
+    queryClient.setQueryData<ReportDetail>(['report', reportId], latest);
     return latest;
   } catch {
     void queryClient.invalidateQueries({ queryKey: ['report', reportId] });

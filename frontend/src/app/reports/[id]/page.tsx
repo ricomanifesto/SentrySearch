@@ -716,7 +716,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       await reconcileReportDetailMetadata(
         queryClient,
         reportId,
-        () => api.getReport(reportId, false),
+        () => api.getReport(reportId, true),
       );
       invalidateReportSummaryQueries(queryClient);
     },
