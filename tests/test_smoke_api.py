@@ -5,6 +5,7 @@ import uuid
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -692,6 +693,68 @@ def test_background_generation_keeps_the_content_policy_result_of_an_evaluation(
         "Report report-1 is unavailable for generation under content policy"
     )
     assert "private" not in caplog.text
+
+
+def _request_evaluation_retry(monkeypatch, loaded_reports):
+    """Send a retry whose endpoint and background job each load the report once."""
+    reports = Mock(get_report=Mock(side_effect=loaded_reports))
+    reports.has_runtime_dispatch.return_value = False
+    reports.begin_report_evaluation.return_value = True
+    reports.claim_report_evaluation.return_value = "lease-1"
+    user = supabase_auth.AuthenticatedUser("analyst-user", "analyst@example.com", {})
+    monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "legacy")
+    monkeypatch.setattr(api_main, "report_service", reports)
+    monkeypatch.setitem(api_main.app.dependency_overrides, api_main.verify_jwt_token, lambda: user)
+
+    async def request():
+        # The transport raises any error that escapes the background task.
+        transport = ASGITransport(app=api_main.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.post("/api/reports/report-1/evaluation")
+
+    response = asyncio.run(request())
+    assert response.status_code == 200
+    assert response.json()["evaluation_status"] == "pending"
+    assert reports.get_report.call_count == 2
+    return reports
+
+
+def test_evaluation_retry_contains_an_error_without_logging_its_text(monkeypatch, caplog):
+    error = OperationalError(
+        "SELECT private_statement", {"id": "private-value"}, Exception("private-database-detail")
+    )
+    report = {"id": "report-1", "user_id": "analyst-user"}
+    with caplog.at_level(logging.INFO):
+        _request_evaluation_retry(monkeypatch, [report, error])
+
+    [record] = [item for item in caplog.records if item.name == "src.api.main"]
+    assert record.levelno == logging.ERROR
+    assert "report-1" in record.getMessage() and "OperationalError" in record.getMessage()
+    assert "private" not in caplog.text
+
+
+def test_evaluation_retry_still_retires_a_report_excluded_by_content_policy(monkeypatch, caplog):
+    report = {"id": "report-1", "user_id": "analyst-user"}
+    excluded = {**report, "tool_name": "[Virtual Event] private-title"}
+    with caplog.at_level(logging.INFO):
+        reports = _request_evaluation_retry(monkeypatch, [report, excluded])
+
+    reports.fail_report_evaluation.assert_called_once_with(
+        "report-1", evaluation_lease="lease-1", error_code="content_policy_excluded"
+    )
+    [record] = [item for item in caplog.records if item.name.startswith("src.api")]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "Report report-1 is unavailable for evaluation under content policy"
+    )
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_background_evaluation_does_not_swallow_an_interrupt(monkeypatch, error):
+    monkeypatch.setattr(api_main, "run_report_evaluation", Mock(side_effect=error))
+    with pytest.raises(error):
+        api_main.run_background_evaluation("report-1", "analyst-user")
 
 
 def test_report_artifact_generation_raises_for_runtime_without_marking_terminal(monkeypatch):

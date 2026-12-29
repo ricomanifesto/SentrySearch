@@ -1072,7 +1072,7 @@ async def retry_report_evaluation(
         if not runtime_managed:
             # TODO(sentryruntime-cutover): Remove this evaluator after legacy reports
             # are migrated and deployed rollback is proven.
-            background_tasks.add_task(run_report_evaluation, report_id, owner_id)
+            background_tasks.add_task(run_background_evaluation, report_id, owner_id)
         return {
             "report_id": report_id,
             "evaluation_status": EvaluationStatus.PENDING.value,
@@ -1249,16 +1249,7 @@ def run_report_generation(
 
     try:
         generate_report_artifact(report_id, tool_name, user_id, research_options=research_options)
-        try:
-            run_report_evaluation(report_id, user_id)
-        except ContentPolicyExclusion:
-            raise
-        except Exception as error:
-            # The report is already saved. Log only the error type, because the
-            # message and traceback can hold SQL, connection details or report text.
-            logger.error(
-                "Evaluation did not finish for report %s: %s", report_id, type(error).__name__
-            )
+        run_background_evaluation(report_id, user_id)
     except ContentPolicyExclusion:
         logger.info("Report %s is unavailable for generation under content policy", report_id)
     except GenerationLeaseLost:
@@ -1275,6 +1266,21 @@ def run_report_generation(
             )
         except Exception as mark_error:
             logger.exception("Could not mark report %s failed: %s", report_id, mark_error)
+
+
+def run_background_evaluation(report_id: str, user_id: str) -> None:
+    """Evaluate a saved report without letting an error escape an API background task.
+
+    The runtime worker calls run_report_evaluation directly because it needs the error.
+    """
+    try:
+        run_report_evaluation(report_id, user_id)
+    except ContentPolicyExclusion:
+        logger.info("Report %s is unavailable for generation under content policy", report_id)
+    except Exception as error:
+        # The report is already saved. Log only the error type, because the
+        # message and traceback can hold SQL, connection details or report text.
+        logger.error("Evaluation did not finish for report %s: %s", report_id, type(error).__name__)
 
 
 def run_report_evaluation(report_id: str, user_id: str) -> None:
