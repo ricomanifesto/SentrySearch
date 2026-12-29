@@ -1505,6 +1505,7 @@ def test_simultaneous_first_requests_share_what_the_first_ones_check(lists, meth
     from httpx import ASGITransport, AsyncClient
 
     from src.api import main as api
+    from src.storage.checked_reports import MAX_LOADING_REQUESTS
     from tests.test_report_list_reuse import add_report
 
     reader, outside = lists
@@ -1525,7 +1526,7 @@ def test_simultaneous_first_requests_share_what_the_first_ones_check(lists, meth
 
     assert [response.status_code for response in responses] == [200] * 12
     assert len({response.text for response in responses}) == 1
-    assert 1 <= reader.full_record_reads <= 4
+    assert 1 <= reader.full_record_reads <= MAX_LOADING_REQUESTS
 
 
 def test_request_waiting_to_load_records_holds_no_connection(lists, monkeypatch):

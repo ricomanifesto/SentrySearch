@@ -615,6 +615,27 @@ def test_only_a_few_requests_load_records_at_once(monkeypatch: pytest.MonkeyPatc
         assert another_can_load(checked)
 
 
+def test_eight_requests_load_at_once_and_the_ninth_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_WAIT_SECONDS", 0.01)
+    checked = CheckedReports()
+    all_loading = Barrier(9)
+    finish = Event()
+
+    def load() -> bool:
+        with checked.request():
+            waited = checked.wait_to_load(nothing)
+            all_loading.wait(5)
+            finish.wait(5)
+        return waited
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        loading = [pool.submit(load) for _ in range(8)]
+        all_loading.wait(5)
+        assert another_can_load(checked) is False
+        finish.set()
+        assert [request.result(5) for request in loading] == [False] * 8
+
+
 def test_stuck_requests_delay_others_only_for_a_limited_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
