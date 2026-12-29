@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
     branches: ["**"]
+  # Checks a branch that has no pull request, or one whose merge conflict stops the event above.
+  workflow_dispatch:
 
 permissions:
   contents: read
