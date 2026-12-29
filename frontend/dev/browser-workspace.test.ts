@@ -296,6 +296,41 @@ test('accepted saved briefing checks fresh eligibility before creating slides', 
   await page.close();
 });
 
+test('a source jump keeps focus where the reader moved it, and Back returns to the source', async () => {
+  const page = await open('/sample', true);
+  const link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S1"]').first();
+  await link.waitFor();
+  // The browser focuses the source before the hashchange handler runs. Move on in that gap.
+  await link.evaluate((el: HTMLElement) => {
+    const source = document.getElementById('source-S1')!;
+    source.addEventListener('focusin', () => queueMicrotask(() => {
+      Object.assign(window, { movedBeforeHandler: !source.hasAttribute('data-active-source') });
+      el.focus();
+    }), { once: true });
+  });
+  await link.press('Enter');
+  await page.locator('#source-S1[data-active-source="true"]').waitFor();
+  assert.equal(await page.evaluate(() => (window as unknown as { movedBeforeHandler: boolean }).movedBeforeHandler), true);
+  assert.ok(await link.evaluate(el => el === document.activeElement), 'focus must stay where the reader moved it');
+
+  // A jump that the browser does not focus still relies on the handler.
+  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent('hashchange')));
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'source-S1');
+
+  const sourceIsActive = () => {
+    const source = document.activeElement;
+    const box = source?.getBoundingClientRect();
+    return source?.id === 'source-S1' && source.getAttribute('data-active-source') === 'true' &&
+      !!box && box.top >= 0 && box.top < window.innerHeight;
+  };
+  await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative' &&
+    !document.querySelector('[data-active-source="true"]'));
+  await page.goBack();
+  await page.waitForFunction(sourceIsActive);
+  await page.close();
+});
+
 test('readers reach findings in the first screen before supporting sections on phone and desktop', async (t) => {
   for (const path of ['/reports/blocked', '/sample']) {
     const sample = path === '/sample';

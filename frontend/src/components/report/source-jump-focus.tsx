@@ -9,7 +9,11 @@ import {
   type SourceTargetElement,
 } from '@/lib/source-jump';
 
-function runSourceFocus(hash: string, mode: 'initial' | 'navigate'): SourceFocusOutcome {
+function runSourceFocus(
+  hash: string,
+  mode: 'initial' | 'navigate',
+  readerMovedOn = false,
+): SourceFocusOutcome {
   return focusSourceTarget(hash, {
     getElementById: (id) => document.getElementById(id) as SourceTargetElement | null,
     getActiveSources: () => Array.from(document.querySelectorAll('[data-active-source="true"]')),
@@ -18,6 +22,7 @@ function runSourceFocus(hash: string, mode: 'initial' | 'navigate'): SourceFocus
     documentElement: document.documentElement,
     viewportHeight: window.innerHeight,
     mode,
+    readerMovedOn,
   });
 }
 
@@ -52,10 +57,24 @@ export function SourceJumpFocus() {
       }
     }
 
+    // Browsers can focus the linked source before hashchange fires. Remember that focus, so the
+    // handler focuses the source when the browser did not, and never pulls back a reader who moved on.
+    let focusedHash: string | null = null;
+    const handleFocusIn = (event: FocusEvent) => {
+      const { hash } = window.location;
+      if (event.target instanceof Element && event.target.id === parseSourceHash(hash)) {
+        focusedHash = hash;
+      }
+    };
+
     const handleHashChange = () => {
       cancelInitialRecheck?.();
       cancelInitialRecheck = null;
-      runSourceFocus(window.location.hash, 'navigate');
+      const { hash } = window.location;
+      const readerMovedOn =
+        focusedHash === hash && document.activeElement?.id !== parseSourceHash(hash);
+      focusedHash = null;
+      runSourceFocus(hash, 'navigate', readerMovedOn);
     };
 
     const handleSameHashClick = (event: MouseEvent) => {
@@ -75,10 +94,12 @@ export function SourceJumpFocus() {
       }
     };
 
+    document.addEventListener('focusin', handleFocusIn);
     window.addEventListener('hashchange', handleHashChange);
     document.addEventListener('click', handleSameHashClick);
     return () => {
       cancelInitialRecheck?.();
+      document.removeEventListener('focusin', handleFocusIn);
       window.removeEventListener('hashchange', handleHashChange);
       document.removeEventListener('click', handleSameHashClick);
     };
