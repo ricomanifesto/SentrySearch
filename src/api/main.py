@@ -547,6 +547,7 @@ async def list_reports(
         offset = (pagination.page - 1) * pagination.limit
         user_id = get_report_user_id(user)
 
+        @checked_reports.request()
         def _load_page() -> tuple[List[ReportResponse], int, int]:
             if _use_batched_list_reports():
                 reports, total_count = report_service.list_reports_page(
@@ -1581,6 +1582,7 @@ async def search_reports(
 
         offset = (pagination.page - 1) * pagination.limit
 
+        @checked_reports.request()
         def _run_search() -> tuple[List[ReportResponse], int, int]:
             if _use_batched_search_reports():
                 reports, total_count = report_service.search_reports_page(

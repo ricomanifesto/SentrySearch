@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime, timedelta, timezone
+from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import Any, cast
 import uuid
@@ -219,6 +220,33 @@ def test_repeated_list_reads_and_checks_no_full_record(
     assert (reader.full_record_reads, reader.checks) == (0, 0)
 
 
+def test_request_that_waited_starts_over_with_what_was_checked_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, reader: ListReader
+) -> None:
+    with engine.begin() as conn:
+        add_report(conn, "Shown")
+        hidden = add_report(conn, "Hidden")
+        add_judgment(conn, hidden, "accepted")
+    waits = []
+
+    def wait(before_waiting: Callable[[], object]) -> bool:
+        waits.append(len(waits))
+        if waits != [0]:
+            return False
+        before_waiting()
+        rows = reader.service.list_reports(checked_reports=api.checked_reports)
+        assert len(api._project_report_collection(rows)[0]) == 2
+        with engine.begin() as conn:
+            conn.execute(ReportDispositionEvent.__table__.update().values(note=PROMOTION))
+        reader.statements.clear()
+        return True
+
+    monkeypatch.setattr(api.checked_reports, "wait_to_load", wait)
+
+    assert reader.listed() == ["Shown"]
+    assert reader.full_record_reads == 0
+
+
 def test_only_a_changed_report_is_read_again(engine: Engine, reader: ListReader) -> None:
     with engine.begin() as conn:
         changed = add_report(conn, "Changed")
@@ -360,6 +388,80 @@ def test_failures_and_oversized_results_are_not_kept(monkeypatch: pytest.MonkeyP
     [entry] = checked.find([version_of(5)]).values()
     with pytest.raises(ContentPolicyExclusion):
         checked.project({"_checked_report": entry, "disposition_history": []}, refuse)
+
+
+def nothing() -> None:
+    pass
+
+
+def test_only_a_few_requests_load_records_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_REQUESTS", 2)
+    checked = CheckedReports()
+    both_loading = Barrier(3)
+    finish = Event()
+
+    def load(fail: bool) -> bool:
+        with checked.request():
+            waited = checked.wait_to_load(nothing)
+            assert checked.wait_to_load(nothing) is False  # One request takes one slot.
+            both_loading.wait(5)
+            finish.wait(5)
+            if fail:
+                raise ValueError("malformed")
+        return waited
+
+    def load_later() -> bool:
+        with checked.request():
+            return checked.wait_to_load(nothing)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = [pool.submit(load, fail) for fail in (False, True)]
+        both_loading.wait(5)
+        later = pool.submit(load_later)
+        with pytest.raises(TimeoutError):
+            later.result(0.05)
+        # Work outside a list request has no slot to give back, so it never takes one.
+        assert checked.wait_to_load(nothing) is False
+        finish.set()
+        assert later.result(5) is True
+        assert first[0].result(5) is False
+        with pytest.raises(ValueError, match="malformed"):
+            first[1].result(5)
+    # The failed request gave its slot back too.
+    with checked.request():
+        assert checked.wait_to_load(nothing) is False
+        assert another_can_load(checked)
+
+
+def test_stuck_requests_delay_others_only_for_a_limited_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_REQUESTS", 1)
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_WAIT_SECONDS", 0.01)
+    checked = CheckedReports()
+    with checked.request():
+        assert checked.wait_to_load(nothing) is False
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            def load_past_the_stuck_one() -> tuple[bool, bool]:
+                with checked.request():
+                    return checked.wait_to_load(nothing), checked.wait_to_load(nothing)
+
+            # It waits once, then loads without a slot and has none to give back.
+            assert pool.submit(load_past_the_stuck_one).result(5) == (True, False)
+        assert another_can_load(checked) is False
+    assert another_can_load(checked) is True
+
+
+def another_can_load(checked: CheckedReports) -> bool:
+    """Whether another request can still load without waiting."""
+
+    def load() -> bool:
+        with checked.request():
+            return not checked.wait_to_load(nothing)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(load).result(5)
 
 
 def test_concurrent_requests_get_their_own_reports() -> None:

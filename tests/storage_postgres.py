@@ -1,10 +1,13 @@
 """Disposable PostgreSQL release proofs; invoked by check_runtime_consistency."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import os
 import uuid
 import subprocess
 import sys
+from threading import Event
 from typing import Any
 
 import pytest
@@ -1445,3 +1448,65 @@ def test_checked_reports_keep_the_fixed_order_of_ties(database):
         for direction in SortOrder:
             ids = paged_ids(service, field, direction, len(reports))
             assert ids == expected_order(reports, field, direction), (field, direction)
+
+
+@pytest.mark.parametrize(("method", "path"), [("GET", "/api/reports"), ("POST", "/api/search")])
+def test_simultaneous_first_requests_share_what_the_first_ones_check(lists, method, path):
+    from httpx import ASGITransport, AsyncClient
+
+    from src.api import main as api
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        for number in range(5):
+            add_report(conn, f"Report {number}")
+
+    async def send_together():
+        async with AsyncClient(
+            transport=ASGITransport(app=api.app), base_url="http://test"
+        ) as client:
+            json = {} if method == "POST" else None
+            return await asyncio.gather(
+                *(client.request(method, path, json=json) for _ in range(12))
+            )
+
+    responses = asyncio.run(send_together())
+
+    assert [response.status_code for response in responses] == [200] * 12
+    assert len({response.text for response in responses}) == 1
+    assert 1 <= reader.full_record_reads <= 4
+
+
+def test_request_waiting_to_load_records_holds_no_connection(lists, monkeypatch):
+    from src.api import main as api
+    from src.storage import checked_reports
+    from tests.test_report_list_reuse import add_report
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_report(conn, "Listed")
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_REQUESTS", 1)
+    monkeypatch.setattr(checked_reports, "MAX_LOADING_WAIT_SECONDS", 30.0)
+    checked = checked_reports.CheckedReports()
+    monkeypatch.setattr(api, "checked_reports", checked)
+    pool = reader.service.db_manager.engine.pool
+    waiting = Event()
+    wait_to_load = checked.wait_to_load
+
+    def wait(before_waiting) -> bool:
+        def release() -> None:
+            assert pool.checkedout() == 1
+            before_waiting()
+            waiting.set()
+
+        return wait_to_load(release)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with checked.request():
+            assert checked.wait_to_load(lambda: None) is False
+            monkeypatch.setattr(checked, "wait_to_load", wait)
+            listed = executor.submit(reader.listed)
+            assert waiting.wait(10)
+            assert pool.checkedout() == 0
+        assert listed.result(10) == ["Listed"]

@@ -727,6 +727,12 @@ class ReportQueries:
             for report_id, version in versions.items()
             if report_id not in checked
         }
+        # The rollback returns the connection to the pool and expires what was read, so a
+        # request that waited starts over with current rows and judgments.
+        if unchecked and checked_reports.wait_to_load(session.rollback):
+            return self._query_reports_by_version(
+                session, filters, checked_reports, limit=limit, offset=offset
+            )
         if unchecked:
             # A report already loaded in this session would otherwise keep its old
             # columns next to the new version.

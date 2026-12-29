@@ -7,10 +7,11 @@ still selects its rows in SQL.
 """
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
-from threading import Lock
+from threading import BoundedSemaphore, Lock, local
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +23,10 @@ from src.core.evidence_admissibility import (
 MAX_CHECKED_REPORTS = 2_000
 # Titles and previews come from stored text, so the entry count alone would not bound memory.
 MAX_CHECKED_REPORT_CHARS = 5_000
+# Requests that may hold full records at once; the others wait and usually find them checked.
+MAX_LOADING_REQUESTS = 4
+# After this wait a request loads anyway, so stuck reads cannot block every other list.
+MAX_LOADING_WAIT_SECONDS = 4.0
 
 # Stored columns that recent-activity feeds show next to the list fields.
 _FEED_COLUMNS = (
@@ -72,6 +77,35 @@ class CheckedReports:
         self._max_reports = max_reports
         self._reports: OrderedDict[ReportVersion, CheckedReport] = OrderedDict()
         self._lock = Lock()
+        self._loading = BoundedSemaphore(MAX_LOADING_REQUESTS)
+        self._request = local()
+
+    @contextmanager
+    def request(self) -> Iterator[None]:
+        """Wrap one list request, so a loading slot is free again when its records are gone."""
+
+        self._request.has_slot = None
+        try:
+            yield
+        finally:
+            if self._request.has_slot:
+                self._loading.release()
+            del self._request.has_slot
+
+    def wait_to_load(self, before_waiting: Callable[[], object]) -> bool:
+        """Take a loading slot. Returns whether it had to wait, so more may be checked now.
+
+        ``before_waiting`` must give back what other requests need, such as a connection.
+        """
+
+        if getattr(self._request, "has_slot", False) is not None:
+            return False
+        if self._loading.acquire(blocking=False):
+            self._request.has_slot = True
+            return False
+        before_waiting()
+        self._request.has_slot = self._loading.acquire(timeout=MAX_LOADING_WAIT_SECONDS)
+        return True
 
     def find(self, versions: Iterable[ReportVersion]) -> dict[UUID, CheckedReport]:
         found = {}
