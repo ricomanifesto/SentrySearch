@@ -1036,7 +1036,7 @@ def test_list_analytics_records_loads_quality_assessment_and_latest_disposition_
     records = service.list_analytics_records(created_after=now, user_id="analyst-user")
 
     assert len(records) == 1
-    assert Report.quality_assessment in captured_columns
+    assert any(getattr(col, "name", None) == "quality_assessment" for col in captured_columns)
     assert any(getattr(col, "name", None) == "analyst_disposition" for col in captured_columns)
     assert records[0].quality_assessment == v2_payload
     assert records[0].evaluation_status.value == "completed"
