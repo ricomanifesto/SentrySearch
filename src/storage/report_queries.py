@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import (
+    Select,
     Text,
     and_,
     asc,
@@ -16,10 +17,14 @@ from sqlalchemy import (
     cast as sql_cast,
     desc,
     func,
+    literal,
     literal_column,
     not_,
+    null,
     or_,
     select,
+    true,
+    union_all,
 )
 from sqlalchemy.orm import Query as ORMQuery, Session, contains_eager, defer, with_expression
 
@@ -109,12 +114,22 @@ class ReportQueries:
         )
 
     @staticmethod
-    def _with_detail_state(query: Any) -> Any:
-        """Read a report with its Markdown decision and whether it has judgments.
+    def _with_markdown_artifact(query: Any) -> Any:
+        """Read each report's Markdown decision in the same statement.
 
         ``Report.artifacts`` then holds only the Markdown row, so never write
         through these reports. PostgreSQL also refuses a row lock on this join.
         """
+
+        # (report_id, kind) is the primary key, so the join never repeats a report.
+        return query.outerjoin(
+            ReportArtifact,
+            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
+        ).options(contains_eager(Report.artifacts))
+
+    @staticmethod
+    def _with_detail_state(query: Any) -> Any:
+        """Read a report with its Markdown decision and whether it has judgments."""
 
         if not isinstance(query, ORMQuery):
             return query
@@ -130,12 +145,7 @@ class ReportQueries:
             .correlate(Report)
             .exists()
         )
-        # (report_id, kind) is the primary key, so the join never repeats a report.
-        return query.outerjoin(
-            ReportArtifact,
-            and_(ReportArtifact.report_id == Report.id, ReportArtifact.kind == "markdown"),
-        ).options(
-            contains_eager(Report.artifacts),
+        return ReportQueries._with_markdown_artifact(query).options(
             with_expression(Report.has_dispositions, has_dispositions),
             with_expression(Report.has_runtime_dispatch, has_runtime_dispatch),
             with_expression(Report.read_at, func.now()),
@@ -311,43 +321,56 @@ class ReportQueries:
         return is_v2_pass, is_v2_enhance, is_v2_fail, is_v2_any, is_legacy_likert
 
     @classmethod
-    def _report_sort_expression(cls, sort_by: str, sort_order: str):
+    def _report_sort_key(cls, sort_by: str) -> Any:
         try:
             sort_field = ReportSortField(sort_by)
         except ValueError:
             sort_field = ReportSortField.CREATED_AT
-        try:
-            direction = SortOrder(sort_order.lower())
-        except ValueError:
-            direction = SortOrder.DESCENDING
 
         if sort_field is ReportSortField.EVALUATION_VERDICT:
             is_v2_pass, is_v2_enhance, is_v2_fail, _is_v2_any, is_legacy_likert = (
                 cls._evaluation_verdict_sql_parts()
             )
-            sort_column: Any = case(
+            return case(
                 (is_v2_pass, 4),
                 (is_v2_enhance, 3),
                 (is_v2_fail, 2),
                 (is_legacy_likert, 1),
                 else_=None,
             )
-        else:
-            sort_column = getattr(Report, sort_field.value)
+        return getattr(Report, sort_field.value)
+
+    @staticmethod
+    def _in_sort_order(sort_key: Any, sort_order: str) -> Any:
+        try:
+            direction = SortOrder(sort_order.lower())
+        except ValueError:
+            direction = SortOrder.DESCENDING
 
         if direction is SortOrder.ASCENDING:
-            return asc(sort_column).nulls_last()
+            return asc(sort_key).nulls_last()
 
-        return desc(sort_column).nulls_last()
+        return desc(sort_key).nulls_last()
 
     @classmethod
-    def _report_ordering(cls, filters: ReportFilters) -> tuple[Any, ...]:
-        """Order ties newest first, then by ID, so pages never repeat or skip a report."""
+    def _report_sort_expression(cls, sort_by: str, sort_order: str) -> Any:
+        return cls._in_sort_order(cls._report_sort_key(sort_by), sort_order)
 
+    @classmethod
+    def _report_ordering(cls, filters: ReportFilters, rows: Any = None) -> tuple[Any, ...]:
+        """Order ties newest first, then by ID, so pages never repeat or skip a report.
+
+        ``rows`` are the columns of a subquery that already holds each ``sort_key``.
+        """
+
+        if rows is None:
+            sort_key, rows = cls._report_sort_key(filters.sort_by), Report
+        else:
+            sort_key = rows.sort_key
         return (
-            cls._report_sort_expression(filters.sort_by, filters.sort_order),
-            Report.created_at.desc().nulls_last(),
-            Report.id,
+            cls._in_sort_order(sort_key, filters.sort_order),
+            rows.created_at.desc().nulls_last(),
+            rows.id,
         )
 
     @classmethod
@@ -658,10 +681,18 @@ class ReportQueries:
         limit: int,
         offset: int,
         checked_reports: CheckedReports | None = None,
-    ) -> List[Dict[str, Any]]:
+        with_total: bool = False,
+    ) -> tuple[List[Dict[str, Any]], int | None]:
+        """Read one page, and with ``with_total`` the total if the page statement has it."""
+
         if checked_reports is not None and _has_row_versions(session):
             page = self._query_reports_by_version(
-                session, filters, checked_reports, limit=limit, offset=offset
+                session,
+                filters,
+                checked_reports,
+                limit=limit,
+                offset=offset,
+                with_total=with_total,
             )
             if page is not None:
                 return page
@@ -677,7 +708,7 @@ class ReportQueries:
         query = query.offset(offset).limit(limit)
 
         reports = query.all()
-        return self._attach_disposition_state(session, reports)
+        return self._attach_disposition_state(session, reports), None
 
     def _query_reports_by_version(
         self,
@@ -687,8 +718,12 @@ class ReportQueries:
         *,
         limit: int,
         offset: int,
-    ) -> List[Dict[str, Any]] | None:
+        with_total: bool,
+    ) -> tuple[List[Dict[str, Any]], int | None] | None:
         """Read a page, loading full records only for versions not checked before.
+
+        One statement returns the page, its judgments and the total. The total is ``None``
+        when it was not asked for, or when the page has no report to carry it.
 
         A checked report carries its judgments and ``_checked_report``. Its Markdown
         decision is current because the page statement filters on it. Returns ``None``
@@ -696,25 +731,72 @@ class ReportQueries:
         """
 
         expressions = self._report_filter_expressions(filters)
-        page = (
-            session.query(Report.id, Report.evaluation_attempts, _ROW_XMIN)
-            .filter(*expressions)
-            .order_by(*self._report_ordering(filters))
+        # The page and the total read the same filtered rows, so PostgreSQL stores those rows
+        # once. They hold only what orders them: with a wide column such as
+        # quality_assessment, a large account would not fit in memory.
+        matching = (
+            select(
+                Report.id,
+                Report.created_at,
+                self._report_sort_key(filters.sort_by).label("sort_key"),
+            )
+            .where(*expressions)
+            .cte("matching")
+        )
+        page_rows = (
+            select(matching)
+            .order_by(*self._report_ordering(filters, matching.c))
             .offset(offset)
             .limit(limit)
-            .all()
+            .subquery("page_rows")
         )
-        if not page:
-            return []
+        total = select(func.count()).select_from(matching).scalar_subquery()
+        # Judgments are sorted by this position, which is cheaper than by the three columns
+        # behind it.
+        page = select(
+            page_rows.c.id,
+            func.row_number()
+            .over(order_by=self._report_ordering(filters, page_rows.c))
+            .label("position"),
+            (total if with_total else null()).label("total"),
+        ).subquery("page")
+        # Joining the finished page keeps judgments of any other report out of reach.
+        rows = session.execute(
+            select(
+                Report.id,
+                Report.evaluation_attempts,
+                _ROW_XMIN.label("xmin"),
+                page.c.total,
+                ReportDispositionEvent,
+            )
+            .join(page, page.c.id == Report.id)
+            .outerjoin(ReportDispositionEvent, ReportDispositionEvent.report_id == page.c.id)
+            .order_by(
+                page.c.position,
+                ReportDispositionEvent.created_at.asc(),
+                ReportDispositionEvent.id.asc(),
+            )
+        ).all()
+        if not rows:
+            return [], None
 
-        histories = self._disposition_histories(session, [report_id for report_id, *_ in page])
+        # A report with several judgments has several rows, so take its columns once.
+        listed = {row.id: row for row in rows}
+        histories: dict[str, list[ReportDispositionEvent]] = {}
+        for row in rows:
+            if row.ReportDispositionEvent is not None:
+                histories.setdefault(str(row.id), []).append(row.ReportDispositionEvent)
         judgments = {
-            report_id: self._disposition_state(histories.get(str(report_id), []), attempts)
-            for report_id, attempts, _ in page
+            report_id: self._disposition_state(
+                histories.get(str(report_id), []), row.evaluation_attempts
+            )
+            for report_id, row in listed.items()
         }
         versions = {
-            report_id: ReportVersion(report_id, xmin, judgments[report_id]["analyst_disposition"])
-            for report_id, _, xmin in page
+            report_id: ReportVersion(
+                report_id, row.xmin, judgments[report_id]["analyst_disposition"]
+            )
+            for report_id, row in listed.items()
         }
         checked = checked_reports.find(versions.values())
         reports: dict[Any, Dict[str, Any]] = {
@@ -731,27 +813,32 @@ class ReportQueries:
         # request that waited starts over with current rows and judgments.
         if unchecked and checked_reports.wait_to_load(session.rollback):
             return self._query_reports_by_version(
-                session, filters, checked_reports, limit=limit, offset=offset
+                session,
+                filters,
+                checked_reports,
+                limit=limit,
+                offset=offset,
+                with_total=with_total,
             )
         if unchecked:
             # A report already loaded in this session would otherwise keep its old
             # columns next to the new version.
-            rows = (
-                session.query(Report, _ROW_XMIN)
+            loaded = (
+                self._with_markdown_artifact(session.query(Report, _ROW_XMIN))
                 .options(defer(cast(Any, Report.ml_techniques)))
                 .populate_existing()
                 .filter(*expressions, Report.id.in_(unchecked))
                 .all()
             )
-            if {report.id: xmin for report, xmin in rows} != unchecked:
+            if {report.id: xmin for report, xmin in loaded} != unchecked:
                 return None
             records = self._attach_disposition_state(
-                session, [report for report, _ in rows], histories
+                session, [report for report, _ in loaded], histories
             )
-            for (report, _), record in zip(rows, records):
+            for (report, _), record in zip(loaded, records):
                 record["_report_version"] = versions[report.id]
                 reports[report.id] = record
-        return [reports[report_id] for report_id in versions]
+        return [reports[report_id] for report_id in versions], rows[0].total
 
     def _query_report_count(self, session: Session, filters: ReportFilters) -> int:
         statement = select(func.count(Report.id)).where(*self._report_filter_expressions(filters))
@@ -807,13 +894,14 @@ class ReportQueries:
             )
             session_ctx = nullcontext(session) if session is not None else self._read_session()
             with session_ctx as active_session:
-                return self._query_reports(
+                reports, _total = self._query_reports(
                     active_session,
                     filters,
                     limit=limit,
                     offset=offset,
                     checked_reports=checked_reports,
                 )
+                return reports
 
         except Exception as e:
             logger.error(f"Error listing reports: {error_text(e)}")
@@ -863,18 +951,21 @@ class ReportQueries:
                 sort_order=sort_order,
             )
             with self._read_session() as session:
-                reports = self._query_reports(
+                reports, total = self._query_reports(
                     session,
                     filters,
                     limit=limit,
                     offset=offset,
                     checked_reports=checked_reports,
+                    with_total=True,
                 )
                 # A short page is the last one, so its total is already known. An empty
                 # page past the end still needs the count.
                 if len(reports) < limit and (reports or offset == 0):
                     return reports, offset + len(reports)
-                return reports, self._query_report_count(session, filters)
+                if total is None:
+                    total = self._query_report_count(session, filters)
+                return reports, total
 
         except Exception as e:
             logger.error(f"Error listing reports page: {error_text(e)}")
@@ -1288,10 +1379,18 @@ class ReportQueries:
         # Quality scores join this scan only when both cover the same user's rows.
         share_quality = hoist_user == bool(user_id)
         quality_columns = self._quality_score_columns(label_prefix="qual_") if share_quality else []
-        combined_statement = (
+        totals = (
             select(*window_columns, *review_columns, *quality_columns)
             .select_from(Report)
             .where(*where_clauses)
+            .subquery("totals")
+        )
+        # The totals are one row, repeated for each threat type and kept when there is none.
+        threat_types = self._threat_type_counts(user_id=user_id).subquery("threat_types")
+        combined_statement = (
+            select(totals, threat_types)
+            .outerjoin_from(totals, threat_types, true())
+            .order_by(threat_types.c.threat_type)
         )
         unreconciled_where: list[Any] = [self._content_policy_allows()]
         if user_id:
@@ -1300,7 +1399,8 @@ class ReportQueries:
         try:
             session_ctx = nullcontext(session) if session is not None else self._read_session()
             with session_ctx as active_session:
-                merged_row = active_session.execute(combined_statement).mappings().one()
+                rows = active_session.execute(combined_statement).mappings().all()
+                merged_row = rows[0]
                 window_counts = {
                     label: int(merged_row[f"win_{label}"] or 0) for label in normalized
                 }
@@ -1311,7 +1411,11 @@ class ReportQueries:
                     unreconciled_predicate=unreconciled_predicate,
                     label_prefix="rev_",
                 )
-                threat_type_stats = self._query_threat_type_stats(active_session, user_id=user_id)
+                threat_type_stats = {
+                    row["threat_type"]: row["threat_type_count"]
+                    for row in rows
+                    if row["threat_type"] is not None
+                }
                 quality_score_distribution = (
                     self._quality_score_distribution(
                         [merged_row[column.name] for column in quality_columns]
@@ -1365,51 +1469,22 @@ class ReportQueries:
         return self.count_reports(**filters)
 
     @staticmethod
-    def _query_unique_threat_types(session: Session, *, user_id: Optional[str] = None) -> List[str]:
-        query = (
-            session.query(Report.threat_type)
-            .distinct()
-            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        results = query.all()
-        return [r[0] for r in results if r[0]]
+    def _distinct_labels(column: Any, *, user_id: Optional[str] = None) -> Select[Any]:
+        statement = select(column).distinct().where(column.isnot(None), column != "")
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
-    @staticmethod
-    def _query_unique_categories(session: Session, *, user_id: Optional[str] = None) -> List[str]:
-        query = (
-            session.query(Report.category)
-            .distinct()
-            .filter(Report.category.isnot(None), Report.category != "")
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        results = query.all()
-        return [r[0] for r in results if r[0]]
-
-    def _query_popular_tags(
-        self,
-        session: Session,
-        *,
-        limit: int = 50,
-        user_id: Optional[str] = None,
-    ) -> List[str]:
+    @classmethod
+    def _popular_tags(cls, *, limit: int = 50, user_id: Optional[str] = None) -> Select[Any]:
         frequency = func.count(ReportTag.id)
-        query = (
-            session.query(ReportTag.tag, frequency)
+        statement = (
+            select(ReportTag.tag, frequency.label("frequency"))
             .join(Report, Report.id == ReportTag.report_id)
-            .filter(self._content_policy_allows())
-        )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        rows = (
-            query.group_by(ReportTag.tag)
+            .where(cls._content_policy_allows())
+            .group_by(ReportTag.tag)
             .order_by(frequency.desc(), ReportTag.tag.asc())
             .limit(limit)
-            .all()
         )
-        return [tag for tag, _count in rows]
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
     def get_search_filter_options(
         self,
@@ -1417,16 +1492,30 @@ class ReportQueries:
         user_id: Optional[str] = None,
         popular_tag_limit: int = 50,
     ) -> Dict[str, List[str]]:
-        """Fetch unique threat types, categories, and popular tags in one DB session."""
+        """Fetch unique threat types, categories, and popular tags in one statement."""
+
+        threat_types = self._distinct_labels(Report.threat_type, user_id=user_id).subquery()
+        categories = self._distinct_labels(Report.category, user_id=user_id).subquery()
+        tags = self._popular_tags(limit=popular_tag_limit, user_id=user_id).subquery()
+        labels = union_all(
+            select(
+                literal("threat_types").label("kind"),
+                threat_types.c.threat_type.label("label"),
+                literal(0).label("frequency"),
+            ),
+            select(literal("categories"), categories.c.category, literal(0)),
+            select(literal("tags"), tags.c.tag, tags.c.frequency),
+        ).subquery()
+        # Tags start with the most used one; the others are in name order.
+        statement = select(labels.c.kind, labels.c.label).order_by(
+            labels.c.frequency.desc(), labels.c.label
+        )
+        options: Dict[str, List[str]] = {"threat_types": [], "categories": [], "tags": []}
         try:
             with self._read_session() as session:
-                return {
-                    "threat_types": self._query_unique_threat_types(session, user_id=user_id),
-                    "categories": self._query_unique_categories(session, user_id=user_id),
-                    "tags": self._query_popular_tags(
-                        session, limit=popular_tag_limit, user_id=user_id
-                    ),
-                }
+                for kind, label in session.execute(statement):
+                    options[kind].append(label)
+                return options
         except Exception as e:
             logger.error(f"Error getting search filter options: {error_text(e)}")
             raise
@@ -1435,7 +1524,8 @@ class ReportQueries:
         """Get list of unique threat types"""
         try:
             with self._read_session() as session:
-                return self._query_unique_threat_types(session, user_id=user_id)
+                statement = self._distinct_labels(Report.threat_type, user_id=user_id)
+                return list(session.scalars(statement))
         except Exception as e:
             logger.error(f"Error getting threat types: {error_text(e)}")
             raise
@@ -1444,7 +1534,8 @@ class ReportQueries:
         """Get list of unique categories"""
         try:
             with self._read_session() as session:
-                return self._query_unique_categories(session, user_id=user_id)
+                statement = self._distinct_labels(Report.category, user_id=user_id)
+                return list(session.scalars(statement))
         except Exception as e:
             logger.error(f"Error getting categories: {error_text(e)}")
             raise
@@ -1453,32 +1544,28 @@ class ReportQueries:
         """Most frequent tags, counted in SQL over ``report_tags``."""
         try:
             with self._read_session() as session:
-                return self._query_popular_tags(session, limit=limit, user_id=user_id)
+                return list(session.scalars(self._popular_tags(limit=limit, user_id=user_id)))
 
         except Exception as e:
             logger.error(f"Error getting popular tags: {error_text(e)}")
             raise
 
     @staticmethod
-    def _query_threat_type_stats(
-        session: Session, *, user_id: Optional[str] = None
-    ) -> Dict[str, int]:
-        query = (
-            session.query(Report.threat_type, func.count(Report.id))
+    def _threat_type_counts(*, user_id: Optional[str] = None) -> Select[Any]:
+        statement = (
+            select(Report.threat_type, func.count(Report.id).label("threat_type_count"))
+            .where(Report.threat_type.isnot(None), Report.threat_type != "")
             .group_by(Report.threat_type)
-            .filter(Report.threat_type.isnot(None), Report.threat_type != "")
         )
-        if user_id:
-            query = query.filter(Report.user_id == user_id)
-        # The dashboard keeps this order for equal counts when it picks the top types.
-        results = query.order_by(Report.threat_type).all()
-        return {threat_type: count for threat_type, count in results}
+        return statement.where(Report.user_id == user_id) if user_id else statement
 
     def get_threat_type_stats(self, user_id: Optional[str] = None) -> Dict[str, int]:
         """Get threat type distribution"""
         try:
             with self._read_session() as session:
-                return self._query_threat_type_stats(session, user_id=user_id)
+                # The dashboard keeps this order for equal counts when it picks the top types.
+                statement = self._threat_type_counts(user_id=user_id).order_by(Report.threat_type)
+                return {threat_type: count for threat_type, count in session.execute(statement)}
         except Exception as e:
             logger.error(f"Error getting threat type stats: {error_text(e)}")
             raise

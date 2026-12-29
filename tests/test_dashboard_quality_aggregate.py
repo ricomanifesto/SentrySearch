@@ -141,8 +141,56 @@ def test_quality_scores_share_the_totals_query_when_both_cover_the_same_rows(
     assert aggregates["review_counts"]["scored_reports"] == expected["total_scored"]
     assert tuple(aggregates["window_counts"].values()) == totals
     # The totals and the threat types, plus the quality scores when they need their own rows.
-    assert len(executed) == (2 if shared else 3)
     assert ["width_bucket(" in statement for statement in executed] == (
-        [True, False] if shared else [False, False, True]
+        [True] if shared else [False, True]
     )
     assert service.get_quality_score_distribution(user_id=user_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("user_id", "expected", "total"),
+    [
+        # Like the standalone count, this one includes the report withheld by content policy.
+        pytest.param("owner", {"botnet": 1, "loader": 24, "worm": 2}, 28, id="user"),
+        pytest.param("other", {"loader": 2, "wiper": 1}, 3, id="other-user"),
+        pytest.param(None, {"botnet": 1, "loader": 26, "wiper": 1, "worm": 2}, 31, id="admin"),
+        pytest.param("newcomer", {}, 0, id="no-reports"),
+    ],
+)
+def test_threat_types_come_with_the_totals_in_name_order(
+    engine: Engine, user_id: str | None, expected: dict[str, int], total: int
+) -> None:
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = cast(Any, SimpleNamespace(get_read_session=lambda: Session(engine)))
+    types = [
+        *(("owner", name) for name in ("worm", "botnet", "worm", "", None)),
+        ("other", "wiper"),
+    ]
+    with engine.begin() as conn:
+        for owner, threat_type in types:
+            conn.execute(
+                insert(Report).values(
+                    id=uuid.uuid4(),
+                    tool_name="Synthetic",
+                    threat_type=threat_type,
+                    user_id=owner,
+                    status="completed",
+                    reader_state_version=READER_STATE_VERSION,
+                )
+            )
+
+    executed: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed.append(statement)
+
+    aggregates = service.get_dashboard_aggregates(user_id=user_id, windows={"all": {}})
+
+    # SQLite groups in name order anyway; PostgreSQL needs the query to ask for it.
+    [statement] = executed
+    assert statement.rstrip().endswith("ORDER BY threat_types.threat_type")
+    assert list(aggregates["threat_type_stats"].items()) == list(expected.items())
+    assert aggregates["threat_type_stats"] == service.get_threat_type_stats(user_id=user_id)
+    # Threat types add rows to the result, never to the totals.
+    assert aggregates["window_counts"] == {"all": total}

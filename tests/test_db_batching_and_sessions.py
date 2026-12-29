@@ -605,9 +605,6 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
         def order_by(self, *_args: Any):
             return self
 
-        def group_by(self, *_args: Any):
-            return self
-
         def offset(self, *_args: Any):
             return self
 
@@ -619,8 +616,6 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                 return [sample_report]
             if len(self.columns) == 1 and self.columns[0] is ReportDispositionEvent:
                 return []
-            if len(self.columns) == 2 and self.columns[0] is Report.threat_type:
-                return [("post_exploitation_framework", 1)]
             return [analytics_row]
 
     class FakeSession:
@@ -636,27 +631,31 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
                 assert "width_bucket(" in compiled
                 return SimpleNamespace(
                     mappings=lambda: SimpleNamespace(
-                        one=lambda: {
-                            "win_total_reports": 1,
-                            "win_runs_this_week": 1,
-                            "win_completed_reports_this_week": 1,
-                            "win_failed_reports_this_week": 0,
-                            "win_unresolved_reports": 0,
-                            "rev_scored_reports": 1,
-                            "rev_reconciled_attention": 0,
-                            "rev_unreconciled_count": 0,
-                            "rev_gate_passed_reports": 0,
-                            "rev_gate_needs_enhancement_reports": 0,
-                            "rev_gate_failed_reports": 0,
-                            "rev_legacy_likert_reports": 1,
-                            "qual_average": 4.5,
-                            "qual_b0": 0,
-                            "qual_b1": 0,
-                            "qual_b2": 0,
-                            "qual_b3": 0,
-                            "qual_b4": 1,
-                            "qual_total": 1,
-                        }
+                        all=lambda: [
+                            {
+                                "win_total_reports": 1,
+                                "win_runs_this_week": 1,
+                                "win_completed_reports_this_week": 1,
+                                "win_failed_reports_this_week": 0,
+                                "win_unresolved_reports": 0,
+                                "rev_scored_reports": 1,
+                                "rev_reconciled_attention": 0,
+                                "rev_unreconciled_count": 0,
+                                "rev_gate_passed_reports": 0,
+                                "rev_gate_needs_enhancement_reports": 0,
+                                "rev_gate_failed_reports": 0,
+                                "rev_legacy_likert_reports": 1,
+                                "qual_average": 4.5,
+                                "qual_b0": 0,
+                                "qual_b1": 0,
+                                "qual_b2": 0,
+                                "qual_b3": 0,
+                                "qual_b4": 1,
+                                "qual_total": 1,
+                                "threat_type": "post_exploitation_framework",
+                                "threat_type_count": 1,
+                            }
+                        ]
                     )
                 )
             return SimpleNamespace(

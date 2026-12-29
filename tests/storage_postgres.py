@@ -582,6 +582,26 @@ def test_dashboard_quality_scores_match_the_standalone_query(database):
         aggregates = service.get_dashboard_aggregates(user_id=user_id, windows=windows)
         assert aggregates["quality_score_distribution"] == expected
         assert service.get_quality_score_distribution(user_id=user_id) == expected
+        threat_types = aggregates["threat_type_stats"]
+        assert threat_types == service.get_threat_type_stats(user_id=user_id)
+        assert list(threat_types) == sorted(threat_types)
+
+
+def test_filter_options_take_one_statement_and_stay_with_their_owner(database):
+    from tests.test_search_filter_options import (
+        CASES,
+        assert_filter_options,
+        insert_labelled_reports,
+    )
+
+    database.migrate_schema()
+    with database.engine.begin() as conn:
+        insert_labelled_reports(conn)
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = database
+
+    for user_id, limit, expected in CASES.values():
+        assert_filter_options(service, database.engine, user_id, limit, expected)
 
 
 def test_detail_reads_side_rows_with_the_report(database):
@@ -1237,6 +1257,36 @@ def test_repeated_lists_match_the_full_record_answer_without_reading_records(lis
         assert reader.call(path, user) == expected
         # Only the report withheld for its judgment note is checked again.
         assert reader.full_record_reads == reader.checks <= 1
+
+
+def test_page_judgments_and_total_take_one_statement(lists, monkeypatch):
+    from src.api import main as api
+    from src.storage.checked_reports import CheckedReports
+    from tests.test_report_list_reuse import PAGES, add_reports_to_page
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_reports_to_page(conn)
+    for case, (user, page, names, total, statements) in PAGES.items():
+        monkeypatch.setattr(api, "checked_reports", CheckedReports())
+        for expected_statements in statements:
+            listed = reader.call(f"/api/reports?{page}&sort_by=tool_name&sort_order=asc", user)
+            assert [row["tool_name"] for row in listed["reports"]] == names, case
+            assert listed["pagination"]["total"] == total, case
+            assert len(reader.statements) == expected_statements, case
+
+
+def test_judgments_are_read_oldest_first_without_repeating_their_report(lists):
+    from tests.test_report_list_reuse import (
+        add_reports_with_histories,
+        assert_histories_are_oldest_first,
+    )
+
+    reader, outside = lists
+    with outside.begin() as conn:
+        add_reports_with_histories(conn)
+
+    assert_histories_are_oldest_first(reader.service)
 
 
 def test_outside_sql_edit_is_seen_although_updated_at_is_unchanged(lists):
