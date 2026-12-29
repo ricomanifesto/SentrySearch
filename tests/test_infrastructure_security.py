@@ -5,12 +5,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# `source` or `.` wherever a shell command can start, not only on its own line.
+SOURCED = re.compile(
+    r"""(?:^|[;&|({!'"`]|\b(?:if|elif|then|else|while|until|do)|run:)[ \t]*(?:source|\.)[ \t]+\S""",
+    re.M,
+)
 
 
 class InfrastructureSourceTests(unittest.TestCase):
@@ -131,6 +137,36 @@ class InfrastructureSourceTests(unittest.TestCase):
         self.assertLess(install.index("sha256sum --check"), install.index("tar -xzf"))
         self.assertLess(install.index("tar -xzf"), install.index('"$elan_dir/elan-init"'))
         self.assertNotIn("elan-init.sh", install)
+
+    def test_workflow_lint_runs_for_every_file_it_reads(self) -> None:
+        workflows = ROOT / ".github/workflows"
+        lint = (workflows / "workflow-lint.yml").read_text()
+        paths = (
+            "    paths:\n      - '.github/**'\n      - '**/action.yml'\n      - '**/action.yaml'\n"
+        )
+        triggers = lint.split("\non:\n", 1)[1].split("\n\n", 1)[0] + "\n"
+        self.assertEqual(
+            triggers,
+            f"  pull_request:\n{paths}  push:\n    branches: [main]\n{paths}"
+            "  merge_group:\n  workflow_dispatch:\n",
+        )
+        # Linting a script file as well would need its path in the filter.
+        self.assertTrue(lint.endswith('          "$RUNNER_TEMP/actionlint" -color\n'))
+        # actionlint opens the files a local action names, so one outside .github
+        # would add inputs that the filter misses.
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", "*action.yml", "*action.yaml"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        actions = [p for p in tracked if Path(p).name in {"action.yml", "action.yaml"}]
+        self.assertEqual([p for p in actions if not p.startswith(".github/")], [])
+        # Inline ShellCheck follows sourced files, so none may be sourced.
+        for path in workflows.glob("*.y*ml"):
+            with self.subTest(workflow=path.name):
+                self.assertNotRegex(path.read_text(), SOURCED)
 
 
 class DeployScriptTests(unittest.TestCase):
