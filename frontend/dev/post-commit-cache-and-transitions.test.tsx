@@ -426,7 +426,9 @@ test('generate and report detail routes wire post-commit cache helpers without p
   assert.match(detailSource, /reconcileReportDetailMetadata\(/);
   assert.match(detailSource, /applyEvaluationRetryPending\(/);
   const retry = detailSource.slice(detailSource.indexOf('const evaluationMutation'), detailSource.indexOf('const dispositionMutation'));
-  assert.match(detailSource, /queryFn: \(\{ signal \}\) => api\.getReport\(reportId, true, \{ signal \}\)/);
+  assert.match(detailSource, /useQuery\(\{\s*\.\.\.reportDetailQuery\(reportId\)/);
+  const cacheSource = readFileSync(new URL('../src/lib/report-cache.ts', import.meta.url), 'utf8');
+  assert.match(cacheSource, /queryFn: \(\{ signal \}\) => api\.getReport\(reportId, true, \{ signal \}\)/);
   assert.doesNotMatch(retry, /reconcileReportDetailMetadata/);
   assert.doesNotMatch(detailSource, /getReport\(reportId, false\)/);
   assert.doesNotMatch(detailSource, /useOptimistic/);

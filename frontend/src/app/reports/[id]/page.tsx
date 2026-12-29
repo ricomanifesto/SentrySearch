@@ -42,6 +42,7 @@ import {
   invalidateReportSummaryQueries,
   pruneDeletedReportFromCache,
   reconcileReportDetailMetadata,
+  reportDetailQuery,
 } from '@/lib/report-cache';
 import { AuthGuard } from '@/components/auth-guard';
 import { BriefingExports } from '@/components/report/briefing-exports';
@@ -615,8 +616,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   const isFixtureRecord = Boolean(fixtureReport);
 
   const { data: fetchedReport, isLoading, error } = useQuery({
-    queryKey: ['report', reportId],
-    queryFn: ({ signal }) => api.getReport(reportId, true, { signal }),
+    ...reportDetailQuery(reportId),
     enabled: !!reportId && !fixtureReport,
     // Poll while a background generation is still running.
     refetchInterval: (query) => (
