@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""
-SentrySearch API Server Launcher
-
-Launch the FastAPI server for frontend integration.
-Optimized for development and Vercel deployment.
-"""
+"""Launch the SentrySearch API server."""
 
 import logging
 import os
 from dotenv import load_dotenv
 
-# Load environment variables
 load_dotenv()
 
-# Import and run the API
 if __name__ == "__main__":
     import uvicorn
     from src.api.main import app
@@ -35,6 +28,4 @@ if __name__ == "__main__":
         # Railway routes traffic to the container interface.
         host="0.0.0.0",  # nosec B104
         port=port,
-        reload=False,  # Disable reload in production
-        log_level="info",
     )
