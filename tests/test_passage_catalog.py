@@ -1311,7 +1311,7 @@ def test_catalog_preserves_a_short_action_at_capacity_without_adding_a_prompt_hi
     assert len(choices) == 24
     assert {content[7], action} <= set(choices.values())
     [field] = ledger.passage_field_cues(action)
-    assert field not in ledger.preferred_passage_positions(list(choices.values()))
+    assert field not in ledger._ranked_passage_positions(list(choices.values()))
 
 
 @pytest.mark.parametrize("extra", ["short_action", "ambiguous_behavior"])
@@ -1379,7 +1379,7 @@ def test_qualified_alternatives_leave_room_for_other_fields_and_sampling():
     content.insert(len(content) // 2, "Appendix notes.")
     choices = ledger.passage_catalog([_source(" ".join(content))])["S1"]
     assert {method, "Appendix notes."} <= set(choices.values())
-    assert "behavioralIndicators" not in ledger.preferred_passage_positions(list(choices.values()))
+    assert "behavioralIndicators" not in ledger._ranked_passage_positions(list(choices.values()))
 
 
 @pytest.mark.parametrize(
@@ -1458,7 +1458,7 @@ def test_bounded_catalog_surfaces_distinct_technical_and_response_evidence(defec
         else:
             content[87] = "No " + unusable
         content[85] = unusable
-        assert ledger.preferred_passage_positions(content)["behavioralIndicators"] == 85
+        assert ledger._ranked_passage_positions(content)["behavioralIndicators"][0] == 85
     source = _source(" ".join(content))
     source.update(
         url="https://research.vendor-security.com/report", title="Malware detection report"

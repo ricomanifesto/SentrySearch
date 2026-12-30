@@ -26,7 +26,6 @@ from src.core.report_content_policy import (
     InvalidArtifactPolicyTransition,
     artifact_policy_allows_reader,
     artifact_policy_status,
-    assert_report_content_allowed,
     effective_artifact_policy_status,
     load_checked_report,
     needs_artifact_policy_reconciliation,
@@ -178,7 +177,6 @@ def test_artifact_policy_staleness_reset_and_reconciliation_rules():
         evaluated_status=ArtifactPolicyStatus.UNKNOWN,
     )
     assert no_op.should_persist is False
-    assert no_op.reset_from_stale is False
     assert no_op.next_state == fresh_unknown
 
     # Resolved ALLOWED / EXCLUDED transitions cleanly from UNKNOWN.
@@ -188,7 +186,6 @@ def test_artifact_policy_staleness_reset_and_reconciliation_rules():
         evaluated_status=ArtifactPolicyStatus.ALLOWED,
     )
     assert resolved.should_persist is True
-    assert resolved.reset_from_stale is False
     assert resolved.next_state == fresh_allowed
 
     excluded = reconcile_artifact_policy(
@@ -206,7 +203,6 @@ def test_artifact_policy_staleness_reset_and_reconciliation_rules():
         evaluated_status=ArtifactPolicyStatus.EXCLUDED,
     )
     assert re_eval_version.should_persist is True
-    assert re_eval_version.reset_from_stale is True
     assert re_eval_version.next_state == ArtifactPolicyState(
         s3_key=key, status=ArtifactPolicyStatus.EXCLUDED, policy_version=ARTIFACT_POLICY_VERSION
     )
@@ -217,7 +213,6 @@ def test_artifact_policy_staleness_reset_and_reconciliation_rules():
         evaluated_status=ArtifactPolicyStatus.UNKNOWN,
     )
     assert re_eval_key.should_persist is True
-    assert re_eval_key.reset_from_stale is True
     assert re_eval_key.next_state == fresh_unknown
 
     # Already-fresh ALLOWED is a no-op when re-evaluated as ALLOWED, and rejects regression.
@@ -465,12 +460,6 @@ def test_public_report_content_and_load_checked_report_avoid_redundant_scans_and
     assert report == original
     # Ordinary clean report should invoke at most a couple MarkdownIt renders (e.g. long markdown body),
     # never hundreds/thousands across short JSON fields.
-    assert renders <= 4
-
-    # assert_report_content_allowed must not mutate and must stay fast.
-    renders = 0
-    assert_report_content_allowed(report)
-    assert report == original
     assert renders <= 4
 
     # load_checked_report should scan pre-loaded fields once and only scan newly attached markdown_content.

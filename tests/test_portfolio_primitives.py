@@ -15,7 +15,7 @@ import pytest
 from src.core import source_snapshot
 from src.core.evidence_admissibility import EvidenceDisposition, _classify_indicator
 from src.core.promotion_content import has_promotion_marker
-from src.core.source_snapshot import SourceSnapshotError, _validate_public_url
+from src.core.source_snapshot import SourceSnapshotError, _validate_public_destination
 from src.core.source_urls import canonical_source_url, parse_http_url
 from src.domain.model_routes import (
     ModelRouteAttemptObservation,
@@ -165,10 +165,11 @@ def test_ip_admissibility_and_snapshot_policy_match_contract_vectors(
         lambda *_args, **_kwargs: [(family, socket.SOCK_STREAM, 6, "", sockaddr)],
     )
     if expected_public:
-        assert _validate_public_url("https://example.test/report") == "https://example.test/report"
+        destination = _validate_public_destination("https://example.test/report")
+        assert destination.canonical_url == "https://example.test/report"
     else:
         with pytest.raises(SourceSnapshotError, match="non-public"):
-            _validate_public_url("https://example.test/report")
+            _validate_public_destination("https://example.test/report")
 
 
 @pytest.mark.parametrize(
@@ -184,7 +185,7 @@ def test_source_url_parser_and_snapshot_policy_enforce_contract_url_rules(
         assert parse_http_url(url) is None
         assert canonical_source_url(url) == ""
         with pytest.raises(SourceSnapshotError, match="HTTP or HTTPS"):
-            _validate_public_url(url)
+            _validate_public_destination(url)
         return
 
     if case["allowed_shape"]:
@@ -194,7 +195,7 @@ def test_source_url_parser_and_snapshot_policy_enforce_contract_url_rules(
 
     if "@" in url:
         with pytest.raises(SourceSnapshotError, match="credentials"):
-            _validate_public_url(url)
+            _validate_public_destination(url)
 
 
 def test_verifier_fetch_rejects_oversized_artifact(tmp_path: Path) -> None:

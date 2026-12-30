@@ -240,10 +240,6 @@ def _validate_public_destination(url: str) -> _ValidatedDestination:
     )
 
 
-def _validate_public_url(url: str) -> str:
-    return _validate_public_destination(url).canonical_url
-
-
 def _response_text(response: httpx.Response, body: bytes) -> str:
     content_type = response.headers.get("content-type", "").split(";", 1)[0].casefold()
     if content_type and not (

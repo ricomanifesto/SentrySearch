@@ -109,7 +109,6 @@ ALLOWED_WORKER_PHASE_TRANSITIONS: dict[WorkerPhase, frozenset[WorkerPhase]] = {
     WorkerPhase.STOPPED: frozenset({WorkerPhase.STOPPED}),
 }
 
-PHASES = {phase.value for phase in WorkerPhase}
 BACKLOG_FIELDS = {
     "pending_dispatches",
     "submitted_dispatches",

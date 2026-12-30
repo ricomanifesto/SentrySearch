@@ -56,7 +56,6 @@ class SourceLedgerError(ValueError):
 
 CLAIM_ATTRIBUTION_SCHEMA_VERSION = str(CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT)
 CLAIM_ATTRIBUTION_GENERATION_SHAPE = "embedded_evidence_items"
-SUPPORTED_CLAIM_ATTRIBUTION_VERSIONS = frozenset({"2", "3", "4", CLAIM_ATTRIBUTION_SCHEMA_VERSION})
 HIGH_RISK_CLAIM_CLASSES = frozenset(
     {
         "threat_activity",
@@ -864,11 +863,6 @@ def _ranked_passage_positions(passages: list[str]) -> dict[str, list[int]]:
             if len(indices) < _MAX_FIELD_CANDIDATES:
                 indices.append(i)
     return ranked
-
-
-def preferred_passage_positions(passages: list[str]) -> dict[str, int]:
-    """Pick one short candidate per field from the supplied choices."""
-    return {field: indices[0] for field, indices in _ranked_passage_positions(passages).items()}
 
 
 def _catalog_proposal(

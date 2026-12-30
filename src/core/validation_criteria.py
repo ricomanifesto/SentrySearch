@@ -13,9 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from src.domain.versioning import EVALUATION_SCHEMA_VERSION as EVALUATION_SCHEMA_VERSION
 
 CheckSeverity = Literal["blocking", "advisory"]
-CheckSource = Literal["deterministic", "judge"]
 SectionVerdict = Literal["pass", "needs_enhancement", "fail", "unavailable"]
-ReportVerdict = Literal["pass", "needs_enhancement", "fail", "unavailable"]
 
 
 class StrictEvaluationModel(BaseModel):

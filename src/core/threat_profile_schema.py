@@ -918,9 +918,3 @@ def _resolve_unique_attested_descendant(
         if same_host and is_descendant:
             matches.append(evidence_url)
     return matches[0] if len(matches) == 1 else ""
-
-
-def _normalize_url(value: str) -> str:
-    """Attestation comparison key; kept for callers of the historical name."""
-
-    return attestation_match_key(value)

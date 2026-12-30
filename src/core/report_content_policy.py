@@ -125,7 +125,6 @@ class ArtifactPolicyReconciliation:
 
     next_state: ArtifactPolicyState
     should_persist: bool
-    reset_from_stale: bool
 
 
 def artifact_policy_status(content: str | None) -> ArtifactPolicyStatus:
@@ -247,7 +246,6 @@ def reconcile_artifact_policy(
                 policy_version=policy_version,
             ),
             should_persist=True,
-            reset_from_stale=current is not None,
         )
 
     assert current is not None
@@ -261,7 +259,6 @@ def reconcile_artifact_policy(
             policy_version=policy_version,
         ),
         should_persist=should_persist,
-        reset_from_stale=False,
     )
 
 
@@ -390,12 +387,6 @@ def public_report_content(report: dict[str, Any]) -> dict[str, Any]:
             profile.get("_quality_assessment"), error_message
         )
     return public
-
-
-def assert_report_content_allowed(report: dict[str, Any]) -> None:
-    _assert_public_fields_allowed(report)
-    if report.get("_markdown_s3_key") and report.get("markdown_content") is None:
-        raise RuntimeError("Retained report content has not been loaded")
 
 
 def load_checked_report(report: dict[str, Any], load: Callable[[str], str]) -> dict[str, Any]:
