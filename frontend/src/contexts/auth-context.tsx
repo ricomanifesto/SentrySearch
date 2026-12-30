@@ -103,7 +103,6 @@ export function subscribeToAuthSession(
 export type AuthSessionLifecycleOptions = {
   apiClient?: Pick<SentrySearchAPI, 'setActiveUserId'>
   replica?: Pick<LocalReportCache, 'clearAll'>
-  queryClient?: { clear: () => void }
   onPurge?: () => void | Promise<void>
 }
 
@@ -117,7 +116,6 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
     // auth event that follows must then stop it and empty memory again.
     apiClient.setActiveUserId(null)
     clearPendingGenerateSubmission()
-    options.queryClient?.clear()
     await Promise.all([replica.clearAll(), options.onPurge?.()])
   }
 
@@ -132,7 +130,6 @@ export function createAuthSessionLifecycleSync(options: AuthSessionLifecycleOpti
 
     if (switchedOrSignedOut) {
       clearPendingGenerateSubmission()
-      options.queryClient?.clear()
       const clearPromise = replica.clearAll()
       await Promise.all([clearPromise, options.onPurge?.()])
       return true

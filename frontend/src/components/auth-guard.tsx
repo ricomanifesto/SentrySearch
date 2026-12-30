@@ -7,19 +7,18 @@ import { AuthFrame, authLinkClass } from '@/components/auth/auth-frame';
 
 interface AuthGuardProps {
   children: React.ReactNode;
-  requireAuth?: boolean;
 }
 
-export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
+export function AuthGuard({ children }: AuthGuardProps) {
   const { user, loading } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (!loading && requireAuth && !user) {
+    if (!loading && !user) {
       const nextPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       router.replace(`/auth/signin?next=${encodeURIComponent(nextPath)}`);
     }
-  }, [user, loading, requireAuth, router]);
+  }, [user, loading, router]);
 
   if (loading) {
     return (
@@ -41,7 +40,7 @@ export function AuthGuard({ children, requireAuth = true }: AuthGuardProps) {
     );
   }
 
-  if (requireAuth && !user) {
+  if (!user) {
     return (
       <AuthFrame
         title="Sign in to review saved intelligence"

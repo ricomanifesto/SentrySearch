@@ -772,7 +772,7 @@ test('auth lifecycle purges LocalReportCache and QueryClient on sign-out and use
   const lifecycle = createAuthSessionLifecycleSync({
     apiClient,
     replica,
-    queryClient,
+    onPurge: () => queryClient.clear(),
   });
 
   try {
