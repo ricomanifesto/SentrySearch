@@ -129,12 +129,10 @@ test('auth form machine preserves captcha token on client-side validation failur
   assert.equal(state.captchaToken, 'tok-valid');
   assert.equal(state.captchaResetKey, 0);
 
-  state = authFormReducer(state, { type: 'CLEAR_ERROR' });
-  assert.equal(state.status, 'ready');
-  assert.equal(state.error, null);
-  assert.equal(state.captchaToken, 'tok-valid');
-
   // Token expiry transitions ready -> idle
+  state = createAuthFormState({ requiresCaptcha: true });
+  state = authFormReducer(state, { type: 'CAPTCHA_CHANGED', token: 'tok-valid' });
+  assert.equal(state.status, 'ready');
   state = authFormReducer(state, { type: 'CAPTCHA_CHANGED', token: null });
   assert.equal(state.status, 'idle');
   assert.equal(state.captchaToken, null);

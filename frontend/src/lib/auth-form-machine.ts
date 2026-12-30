@@ -55,8 +55,7 @@ export type AuthFormAction =
   | { type: 'VALIDATION_FAILED'; error: string }
   | { type: 'SUBMIT_START' }
   | { type: 'SUBMIT_SUCCEEDED' }
-  | { type: 'SUBMIT_FAILED'; error: string }
-  | { type: 'CLEAR_ERROR' };
+  | { type: 'SUBMIT_FAILED'; error: string };
 
 export type ResetPasswordAccessState = 'checking' | 'unavailable' | 'ready';
 
@@ -215,28 +214,6 @@ export function authFormReducer(
           ? state.captchaResetKey + 1
           : state.captchaResetKey,
         error: action.error,
-      };
-    }
-
-    case 'CLEAR_ERROR': {
-      if (state.status !== 'failed') {
-        return state;
-      }
-      if (state.requiresCaptcha && !state.captchaToken) {
-        return {
-          status: 'idle',
-          requiresCaptcha: true,
-          captchaToken: null,
-          captchaResetKey: state.captchaResetKey,
-          error: null,
-        };
-      }
-      return {
-        status: 'ready',
-        requiresCaptcha: state.requiresCaptcha,
-        captchaToken: state.captchaToken,
-        captchaResetKey: state.captchaResetKey,
-        error: null,
       };
     }
   }
