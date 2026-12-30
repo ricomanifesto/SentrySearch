@@ -33,14 +33,6 @@ class RecommendationVerificationOutcome(StrEnum):
     UNVERIFIED_UNGROUNDED = "unverified_ungrounded"
 
 
-class PostVerificationGateAction(StrEnum):
-    """Assessment gate transition triggered after recommendation verification."""
-
-    PRESERVE = "preserve"
-    FLAG_NEEDS_IMPROVEMENT = "flag_needs_improvement"
-    DOWNGRADE_PASS_TO_ENHANCEMENT = "downgrade_pass_to_enhancement"
-
-
 @dataclass(frozen=True, slots=True)
 class RecommendationVerificationResult:
     """Outcome and grounded evidence for a single recommendation string."""
@@ -48,20 +40,6 @@ class RecommendationVerificationResult:
     outcome: RecommendationVerificationOutcome
     candidate_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     reason: str | None = None
-
-
-def resolve_post_verification_gate_action(
-    *,
-    current_verdict: Any,
-    has_unverified: bool,
-) -> PostVerificationGateAction:
-    """Determine the post-verification assessment gate transition."""
-
-    if not has_unverified:
-        return PostVerificationGateAction.PRESERVE
-    if current_verdict == "pass":
-        return PostVerificationGateAction.DOWNGRADE_PASS_TO_ENHANCEMENT
-    return PostVerificationGateAction.FLAG_NEEDS_IMPROVEMENT
 
 
 def _operational_snapshot_text(
@@ -246,12 +224,7 @@ def validate_quality_recommendations(
 
     assessment["recommendation_evidence"] = evidence
     assessment["unverified_recommendations"] = unverified
-    gate_action = resolve_post_verification_gate_action(
-        current_verdict=assessment.get("verdict"),
-        has_unverified=bool(unverified),
-    )
-    if gate_action is PostVerificationGateAction.FLAG_NEEDS_IMPROVEMENT:
+    if unverified:
         assessment["needs_improvement"] = True
-    elif gate_action is PostVerificationGateAction.DOWNGRADE_PASS_TO_ENHANCEMENT:
-        assessment["needs_improvement"] = True
-        assessment["verdict"] = "needs_enhancement"
+        if assessment.get("verdict") == "pass":
+            assessment["verdict"] = "needs_enhancement"

@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-import src.core.eval_calibration as eval_calibration
 import src.core.recommendation_integrity as recommendation_integrity
+from src.core.eval_calibration import build_judge_calibration
 from src.core.source_urls import attestation_match_key, canonical_source_url
 import src.core.workspace_context as workspace_context
 from src.domain.reports import (
@@ -211,59 +211,7 @@ def test_build_prior_workspace_context_filters_by_expected_user_id() -> None:
     assert context.excluded_count == 1
 
 
-def test_calibration_state_machine_is_total_over_all_signals() -> None:
-    outcome_cls = eval_calibration.CalibrationOutcome
-    judge_cls = eval_calibration.JudgeGateSignal
-    analyst_cls = eval_calibration.AnalystReviewSignal
-    matrix = eval_calibration._CALIBRATION_MATRIX
-
-    expected_keys = {(j, a) for j in judge_cls for a in analyst_cls}
-    assert set(matrix.keys()) == expected_keys
-
-    for review_status in ReviewStatus:
-        signal = eval_calibration.derive_judge_gate_signal(review_status)
-        assert isinstance(signal, judge_cls)
-    for disposition in AnalystDisposition:
-        signal = eval_calibration.derive_analyst_review_signal(disposition)
-        assert isinstance(signal, analyst_cls)
-
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.REVIEWABLE, AnalystDisposition.ACCEPTED
-        )
-        is outcome_cls.TRUE_PASS
-    )
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.NEEDS_ATTENTION, AnalystDisposition.REJECTED
-        )
-        is outcome_cls.TRUE_FLAG
-    )
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.REVIEWABLE, AnalystDisposition.NEEDS_REVISION
-        )
-        is outcome_cls.FALSE_PASS
-    )
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.NEEDS_ATTENTION, AnalystDisposition.ACCEPTED
-        )
-        is outcome_cls.FALSE_FLAG
-    )
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.REVIEWABLE, AnalystDisposition.UNREVIEWED
-        )
-        is outcome_cls.UNCALIBRATED
-    )
-    assert (
-        eval_calibration.classify_calibration_bucket(
-            ReviewStatus.GENERATION_FAILED, AnalystDisposition.ACCEPTED
-        )
-        is outcome_cls.UNCALIBRATED
-    )
-
+def test_calibration_skips_reviewed_records_that_never_reached_the_gate() -> None:
     records = [
         ReportAnalyticsRecord(
             created_at=datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc),
@@ -290,7 +238,7 @@ def test_calibration_state_machine_is_total_over_all_signals() -> None:
             analyst_disposition=AnalystDisposition.ACCEPTED,
         ),
     ]
-    summary = eval_calibration.build_judge_calibration(records)
+    summary = build_judge_calibration(records)
     assert summary["calibrated_count"] == 1
     assert summary["uncalibrated_evaluated_count"] == 0
     assert summary["true_pass_count"] == 1
@@ -411,11 +359,18 @@ def test_validate_public_http_url_parses_once_and_matches_source_url_helpers(
     assert match_key == expected_match_key
 
 
-def test_recommendation_integrity_post_verification_gate() -> None:
-    action_cls = recommendation_integrity.PostVerificationGateAction
-    resolve = recommendation_integrity.resolve_post_verification_gate_action
+def test_unverified_recommendation_flags_but_never_upgrades_a_failing_verdict() -> None:
+    assessment: dict[str, Any] = {
+        "verdict": "fail",
+        "needs_improvement": False,
+        "recommendations": ["Populate domains from the source ledger."],
+    }
 
-    assert resolve(current_verdict="fail", has_unverified=True) is action_cls.FLAG_NEEDS_IMPROVEMENT
+    recommendation_integrity.validate_quality_recommendations(assessment, [])
+
+    assert len(assessment["unverified_recommendations"]) == 1
+    assert assessment["needs_improvement"] is True
+    assert assessment["verdict"] == "fail"
 
 
 def test_validate_quality_recommendations_skips_snapshot_build_when_no_ioc_requested(

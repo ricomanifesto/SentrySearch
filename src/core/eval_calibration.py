@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from enum import StrEnum
+from collections.abc import Sequence
 from typing import Any
 
 from src.core.sample_bounds import half_width
@@ -15,90 +14,6 @@ from src.domain.reports import (
 )
 
 CALIBRATION_DELTA = 0.05
-
-
-class CalibrationOutcome(StrEnum):
-    """Confusion-matrix outcome comparing automated review gate against analyst disposition."""
-
-    TRUE_PASS = "true_pass"
-    TRUE_FLAG = "true_flag"
-    FALSE_PASS = "false_pass"
-    FALSE_FLAG = "false_flag"
-    UNCALIBRATED = "uncalibrated"
-
-
-class JudgeGateSignal(StrEnum):
-    """Normalized automated review-gate posture for calibration."""
-
-    INELIGIBLE = "ineligible"
-    CLEARED = "cleared"
-    FLAGGED = "flagged"
-
-
-class AnalystReviewSignal(StrEnum):
-    """Normalized analyst disposition posture for calibration."""
-
-    UNREVIEWED = "unreviewed"
-    ACCEPTED = "accepted"
-    FLAGGED_FOR_CHANGE = "flagged_for_change"
-
-
-_CALIBRATION_MATRIX: Mapping[tuple[JudgeGateSignal, AnalystReviewSignal], CalibrationOutcome] = {
-    (JudgeGateSignal.INELIGIBLE, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
-    (JudgeGateSignal.INELIGIBLE, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.UNCALIBRATED,
-    (
-        JudgeGateSignal.INELIGIBLE,
-        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
-    ): CalibrationOutcome.UNCALIBRATED,
-    (JudgeGateSignal.CLEARED, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
-    (JudgeGateSignal.CLEARED, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.TRUE_PASS,
-    (
-        JudgeGateSignal.CLEARED,
-        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
-    ): CalibrationOutcome.FALSE_PASS,
-    (JudgeGateSignal.FLAGGED, AnalystReviewSignal.UNREVIEWED): CalibrationOutcome.UNCALIBRATED,
-    (JudgeGateSignal.FLAGGED, AnalystReviewSignal.ACCEPTED): CalibrationOutcome.FALSE_FLAG,
-    (
-        JudgeGateSignal.FLAGGED,
-        AnalystReviewSignal.FLAGGED_FOR_CHANGE,
-    ): CalibrationOutcome.TRUE_FLAG,
-}
-
-
-def derive_judge_gate_signal(review_status: ReviewStatus) -> JudgeGateSignal:
-    """Project a review-gate status onto the normalized judge calibration signal."""
-
-    if review_status is ReviewStatus.REVIEWABLE:
-        return JudgeGateSignal.CLEARED
-    if review_status is ReviewStatus.NEEDS_ATTENTION:
-        return JudgeGateSignal.FLAGGED
-    return JudgeGateSignal.INELIGIBLE
-
-
-def derive_analyst_review_signal(
-    analyst_disposition: AnalystDisposition,
-) -> AnalystReviewSignal:
-    """Project an analyst disposition onto the normalized human calibration signal."""
-
-    if analyst_disposition is AnalystDisposition.UNREVIEWED:
-        return AnalystReviewSignal.UNREVIEWED
-    if analyst_disposition is AnalystDisposition.ACCEPTED:
-        return AnalystReviewSignal.ACCEPTED
-    return AnalystReviewSignal.FLAGGED_FOR_CHANGE
-
-
-def classify_calibration_bucket(
-    review_status: ReviewStatus,
-    analyst_disposition: AnalystDisposition,
-) -> CalibrationOutcome:
-    """Classify one (review_status, analyst_disposition) pair via the calibration matrix."""
-
-    return _CALIBRATION_MATRIX[
-        (
-            derive_judge_gate_signal(review_status),
-            derive_analyst_review_signal(analyst_disposition),
-        )
-    ]
 
 
 def resolve_record_review_status(record: ReportAnalyticsRecord) -> ReviewStatus:
@@ -127,21 +42,20 @@ def build_judge_calibration(records: Sequence[ReportAnalyticsRecord]) -> dict[st
 
     for record in records:
         review_status = resolve_record_review_status(record)
-        judge_signal = derive_judge_gate_signal(review_status)
-        if judge_signal is JudgeGateSignal.INELIGIBLE:
+        cleared = review_status is ReviewStatus.REVIEWABLE
+        if not cleared and review_status is not ReviewStatus.NEEDS_ATTENTION:
             continue
-        analyst_signal = derive_analyst_review_signal(record.analyst_disposition)
-        outcome = _CALIBRATION_MATRIX[(judge_signal, analyst_signal)]
-        if outcome is CalibrationOutcome.UNCALIBRATED:
+        accepted = record.analyst_disposition is AnalystDisposition.ACCEPTED
+        if record.analyst_disposition is AnalystDisposition.UNREVIEWED:
             uncalibrated_evaluated_count += 1
-        elif outcome is CalibrationOutcome.TRUE_PASS:
+        elif cleared and accepted:
             true_pass_count += 1
-        elif outcome is CalibrationOutcome.TRUE_FLAG:
-            true_flag_count += 1
-        elif outcome is CalibrationOutcome.FALSE_PASS:
+        elif cleared:
             false_pass_count += 1
-        elif outcome is CalibrationOutcome.FALSE_FLAG:
+        elif accepted:
             false_flag_count += 1
+        else:
+            true_flag_count += 1
 
     calibrated_count = true_pass_count + true_flag_count + false_pass_count + false_flag_count
     agreement_rate: float | None = None
