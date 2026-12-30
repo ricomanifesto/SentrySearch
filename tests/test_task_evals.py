@@ -7,11 +7,13 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
 import tarfile
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -29,6 +31,14 @@ from evals.task_harness import (
     run_oracle_trial,
     summarize_trials,
     transfer_sanitized_artifacts,
+)
+from src.core.detection_traps import (
+    COMBINATOR_OPERATORS,
+    LEAF_OPERATORS,
+    DetectionPredicate,
+    DetectionRule,
+    ObservableProvenance,
+    generate_fp_traps,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -194,6 +204,62 @@ def test_fp_traps_oracle_regrade_and_evalignore_hash(tmp_path: Path) -> None:
     assert regraded["reward"] == 1
     assert regraded["blocking_failures"] == 0
     assert regraded["verifier_sha256"] == result["verifier_sha256"]
+
+
+def _documented_rule_format() -> tuple[str, list[dict[str, Any]]]:
+    instruction = (FP_TRAPS_TASK / "instruction.md").read_text(encoding="utf-8")
+    [example] = re.findall(r"```json\n(.*?)```", instruction, re.DOTALL)
+    return instruction, json.loads(example)["rules"]
+
+
+def _documented_names(instruction: str, label: str) -> set[str]:
+    [names] = re.findall(rf"^- {label}: (.+)$", instruction, re.MULTILINE)
+    return set(re.findall(r"`(\w+)`", names))
+
+
+def test_fp_traps_instruction_documents_the_real_rule_format() -> None:
+    instruction, [example] = _documented_rule_format()
+    rule = DetectionRule.from_dict(example)
+    corpus = json.loads(
+        (FP_TRAPS_TASK / "environment" / "dossier" / "telemetry_corpus.json").read_text("utf-8")
+    )
+
+    assert _documented_names(instruction, "Leaf operators") == LEAF_OPERATORS
+    assert _documented_names(instruction, "Combinator operators") == COMBINATOR_OPERATORS
+    web_rule = DetectionRule(
+        rule_id="web", title="Web", predicate=DetectionPredicate(op="contains", value=".aspx")
+    )
+    events = [sample["event"] for sample in corpus["samples"]]
+    events += [trap.event for trap in generate_fp_traps(web_rule, parent_context="iis_w3wp")]
+    assert _documented_names(instruction, "Event fields") == {name for e in events for name in e}
+    documented_keys = set(re.findall(r"^\| `(\w+)` \|", instruction, re.MULTILINE))
+    assert documented_keys == set(rule.to_dict()) == set(example)
+    leaf = DetectionPredicate.from_dict({"op": "contains", "value": "x"}).to_dict()
+    assert set(re.findall(r"^- `(\w+)`:", instruction, re.MULTILINE)) == set(leaf)
+    assert leaf["field"] == "command_line" and leaf["case_sensitive"] is False
+    [provenance_row] = re.findall(r"^\| `provenance` .+$", instruction, re.MULTILINE)
+    documented_provenance = set(re.findall(r"`(\w+)`", provenance_row)) - {"provenance"}
+    assert documented_provenance == {item.value for item in ObservableProvenance}
+
+
+def test_fp_traps_instruction_example_works_but_does_not_solve_the_task(tmp_path: Path) -> None:
+    _, examples = _documented_rule_format()
+    rule = DetectionRule.from_dict(examples[0])
+    event = {
+        "parent_image": r"C:\Windows\explorer.exe",
+        "image": r"C:\Windows\System32\notepad.exe",
+        "command_line": "notepad.exe Draft-1.txt",
+    }
+    assert rule.matches(event) is True
+    assert rule.matches({**event, "command_line": "notepad.exe draft-1.txt"}) is False
+    assert rule.matches({**event, "command_line": "notepad.exe Draft-1.txt.bak"}) is False
+    assert rule.matches({**event, "parent_image": r"C:\Windows\System32\cmd.exe"}) is False
+
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "rules.json").write_text(json.dumps({"rules": examples}), "utf-8")
+    grade = _load_module(FP_TRAPS_TASK / "tests" / "grade.py", "fp_grade").grade_workspace(tmp_path)
+    assert grade["checks"]["rules_valid_schema"] is True
+    assert grade["checks"]["malicious_recall_complete"] is False
 
 
 @pytest.mark.parametrize("variant", ["1", "2"])
