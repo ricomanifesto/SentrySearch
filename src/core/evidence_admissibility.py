@@ -9,7 +9,7 @@ from hashlib import sha256
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 import re
 from typing import Any, Iterable, Mapping
-from urllib.parse import unquote
+from urllib.parse import SplitResult, unquote
 import posixpath
 
 from src.core.evidence_grounding import _EXACT_TECH_TOKENS, _ORDINARY_PROSE_WORDS
@@ -419,6 +419,14 @@ def _network_candidates(value: str) -> list[IPv4Network | IPv6Network]:
     return networks
 
 
+def _prose_ipv4_tokens(text: str) -> Iterable[str]:
+    """Yield each IPv4 address or network, reading ``http://<address>/24`` as a path."""
+
+    for match in _IPV4_TOKEN.finditer(text):
+        value = match[0]
+        yield value.partition("/")[0] if text.endswith("://", 0, match.start()) else value
+
+
 def _embedded_ipv4(candidate: IPv4Network | IPv6Network) -> IPv4Network | IPv6Network:
     """Classify IPv4-mapped and NAT64 well-known prefix values by their IPv4 part."""
 
@@ -525,6 +533,23 @@ def _classify_domain(value: str) -> tuple[EvidenceDisposition, str, str]:
     )
 
 
+def _url_ip_host(parts: SplitResult) -> str | None:
+    """Return the normalized IP address a URL names as its host, if it names one."""
+
+    host = (parts.hostname or "").removesuffix(".")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return None
+    if address.version == 6:
+        # A zone ID has meaning on one machine only, and text after the closing
+        # bracket makes the real host ambiguous.
+        authority = parts.netloc.rpartition("@")[2]
+        if "%" in host or not re.fullmatch(r"\[[^\]]*\](?::[0-9]*)?", authority):
+            return None
+    return str(address)
+
+
 def _classify_url(value: str) -> tuple[EvidenceDisposition, str, str]:
     parsed = split_url(value)
     if (
@@ -537,6 +562,15 @@ def _classify_url(value: str) -> tuple[EvidenceDisposition, str, str]:
             EvidenceDisposition.REJECTED,
             "Indicator is not a valid HTTP or HTTPS URL.",
             "indicator.url-invalid",
+        )
+    if address := _url_ip_host(parsed):
+        disposition, reason, rule_id = _classify_ip(address)
+        return disposition, reason, rule_id.replace("indicator.", "indicator.url-host-", 1)
+    if ":" in parsed.hostname:
+        return (
+            EvidenceDisposition.REJECTED,
+            "Indicator URL has an invalid IP address as its host.",
+            "indicator.url-host-ip-invalid",
         )
     disposition, reason, rule_id = _classify_domain(parsed.hostname)
     return disposition, reason, rule_id.replace("indicator.domain", "indicator.url-host")
@@ -902,6 +936,7 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
     indicator_observations: list[dict[str, Any]] = [
         dict(observation) for observation in excluded_indicator_observations
     ]
+    private_url_hosts: set[str] = set()
     for _, claim_field, claim_index, value in expected_values:
         if claim_field not in INDICATOR_FIELDS:
             continue
@@ -919,13 +954,19 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
         )
         if disposition is EvidenceDisposition.REJECTED:
             safety_findings.append(f"{claim_field}[{claim_index}] was rejected: {reason}")
+        elif rule_id == "indicator.url-host-ip-private-context":
+            private_url_hosts.add(url_hostname(value))
 
     observed_indicator_keys = {
         (observation["value"], observation["ruleId"]) for observation in indicator_observations
     }
+    # The scan below meets the same host inside the URL. Count it once.
+    observed_indicator_keys |= {
+        (host, "indicator.ip-private-context") for host in private_url_hosts
+    }
     versions = {} if coverage_findings else _version_prose(tables)
     for row in prose(tables):
-        for value in _IPV4_TOKEN.findall(row.text):
+        for value in _prose_ipv4_tokens(row.text):
             disposition, reason, rule_id = _classify_ip(value)
             observation_key = (value, rule_id)
             if (

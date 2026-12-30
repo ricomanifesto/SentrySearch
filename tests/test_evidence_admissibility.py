@@ -7,6 +7,7 @@ import pytest
 from src.core.evidence_admissibility import (
     EvidenceDisposition,
     SourcePurpose,
+    _classify_indicator,
     assess_profile_evidence,
     classify_research_sources,
     quarantine_rejected_indicator_items,
@@ -15,6 +16,7 @@ from src.core.evidence_admissibility import (
 from src.core.generation_failures import (
     EvidenceAdmissibilityError,
     EvidenceCoverageError,
+    _safety_reasons,
     build_generation_failure,
 )
 from src.domain.reports import GenerationStage
@@ -266,6 +268,121 @@ def test_malformed_urls_are_quarantined_beside_valid_indicators(claim_field, val
     assert profile["detectionAndMitigation"]["iocs"][claim_field] == [valid]
     assert observation["value"] == value
     assert observation["ruleId"] == rule_id
+
+
+@pytest.mark.parametrize(
+    ("host", "verdict"),
+    [
+        ("45.77.10.20", "public"),
+        ("45.77.10.20.", "public"),
+        ("45.77.10.20:8443", "public"),
+        ("user:pass@45.77.10.20", "public"),
+        ("[2606:4700::1111]", "public"),
+        ("[2606:4700::1111]:8443", "public"),
+        ("192.0.2.10", "documentation"),
+        ("[2001:db8::1]:443", "documentation"),
+        ("127.0.0.1", "special-use"),
+        ("169.254.169.254", "special-use"),
+        ("[::1]", "special-use"),
+        ("[::ffff:127.0.0.1]", "special-use"),
+        ("10.20.30.40", "private-context"),
+        ("[fd00::1]", "private-context"),
+        ("[::ffff:45.77.10.20]", "non-global"),
+        ("[2606:4700::1111%25eth0]", "invalid"),
+        ("[2606:4700::1111]evil.com", "invalid"),
+        ("[v1.evil:com]", "invalid"),
+    ],
+)
+def test_url_ip_hosts_follow_the_plain_address_rules(host, verdict):
+    url = f"http://{host}/payload"
+    profile = {"detectionAndMitigation": {"iocs": {"urls": [url]}}}
+
+    disposition, _, rule_id = _classify_indicator("urls", url)
+    observations = quarantine_rejected_indicator_items(profile)
+
+    assert rule_id == f"indicator.url-host-ip-{verdict}"
+    kept = verdict in {"public", "private-context"}
+    assert profile["detectionAndMitigation"]["iocs"]["urls"] == ([url] if kept else [])
+    assert [item["ruleId"] for item in observations] == ([] if kept else [rule_id])
+    if verdict != "invalid":
+        address = host.rpartition("@")[2].removesuffix(":8443").removesuffix(":443").strip("[].")
+        assert disposition == _classify_indicator("ips", address)[0]
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["2130706433", "0x7f000001", "0x7f.1", "127.1", "010.0.0.1", "300.1.1.1", "1.2.3.4.5"],
+)
+def test_url_hosts_that_only_resemble_an_address_stay_rejected(host):
+    disposition, _, rule_id = _classify_indicator("urls", f"http://{host}/payload")
+
+    assert disposition is EvidenceDisposition.REJECTED
+    assert rule_id == "indicator.url-host-invalid"
+
+
+@pytest.mark.parametrize(
+    ("url", "counted"),
+    [
+        ("http://45.77.10.20/1", "admittedIndicators"),
+        ("http://45.77.10.20/99", "admittedIndicators"),
+        ("http://192.168.10.20/99", "contextIndicators"),
+    ],
+)
+def test_a_url_with_an_ip_host_is_assessed_once(threat_profile_data, url, counted):
+    profile = deepcopy(threat_profile_data)
+    profile["detectionAndMitigation"]["iocs"]["urls"] = [url]
+    _append_claim(profile, claim_field="urls", claim_index=0, claim=url)
+
+    before = assess_profile_evidence(deepcopy(threat_profile_data), [OPERATIONAL_SOURCE])
+    assessment = assess_profile_evidence(profile, [OPERATIONAL_SOURCE])
+
+    assert assessment["status"] == "passed"
+    address_observations = [
+        item["value"] for item in assessment["indicatorObservations"] if ".10.20" in item["value"]
+    ]
+    assert address_observations == [url]
+    assert assessment["summary"][counted] == 1 + before["summary"][counted]
+
+
+def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_data):
+    profile = deepcopy(threat_profile_data)
+    profile["commandAndControl"][
+        "communicationMethods"
+    ] = "It polls http://198.51.100.87/99 hourly."
+
+    with pytest.raises(EvidenceAdmissibilityError) as captured:
+        assess_profile_evidence(profile, [OPERATIONAL_SOURCE])
+
+    [finding] = captured.value.assessment["blockingFindings"]
+    assert "rejected infrastructure 198.51.100.87: Documentation-only" in finding
+
+
+@pytest.mark.parametrize("network", ["45.77.10.20/1", "198.51.100.0/24"])
+def test_a_network_in_prose_is_still_judged_by_its_whole_range(threat_profile_data, network):
+    profile = deepcopy(threat_profile_data)
+    profile["commandAndControl"]["communicationMethods"] = f"It scans {network} hourly."
+
+    with pytest.raises(EvidenceAdmissibilityError):
+        assess_profile_evidence(profile, [OPERATIONAL_SOURCE])
+
+
+@pytest.mark.parametrize(
+    ("claim_field", "value"),
+    [("ips", "198.51.100.87"), ("urls", "http://198.51.100.87/payload")],
+)
+def test_safety_failure_names_the_address_rule_for_ips_and_urls(
+    threat_profile_data, claim_field, value
+):
+    profile = deepcopy(threat_profile_data)
+    profile["detectionAndMitigation"]["iocs"][claim_field] = [value]
+    _append_claim(profile, claim_field=claim_field, claim_index=0, claim=value)
+
+    with pytest.raises(EvidenceAdmissibilityError) as captured:
+        assess_profile_evidence(profile, [OPERATIONAL_SOURCE])
+
+    assert _safety_reasons(captured.value.assessment) == [
+        "Final safety checks rejected an address reserved for documentation."
+    ]
 
 
 def test_a_malformed_source_url_is_classified_without_a_host():

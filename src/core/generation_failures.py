@@ -81,7 +81,11 @@ def _safety_reasons(assessment: Mapping[str, Any]) -> list[str]:
         "indicator.ip-non-global": "a non-global address",
     }
     reasons = {
-        descriptions.get(item.get("ruleId"), "an unsafe indicator")
+        descriptions.get(
+            # A URL whose host is an address is rejected for that address's reason.
+            str(item.get("ruleId")).replace("indicator.url-host-ip-", "indicator.ip-"),
+            "an unsafe indicator",
+        )
         for item in assessment.get("indicatorObservations", [])
         if item.get("disposition") == "rejected"
     }
