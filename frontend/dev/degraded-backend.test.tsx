@@ -199,7 +199,7 @@ function dashboardAnalytics(totalReports: number): AnalyticsDashboard {
 }
 
 async function renderDashboard(
-  analytics: AnalyticsDashboard | 'pending' | 'failed',
+  analytics: AnalyticsDashboard | 'pending' | 'failed' | 'retrying',
   reviewQueue: 'empty' | 'pending' = 'empty',
 ) {
   const client = new QueryClient({
@@ -213,13 +213,22 @@ async function renderDashboard(
       pagination: { page: 1, limit: 5, total: 0, pages: 0 },
     });
   }
-  if (analytics === 'failed') {
+  if (analytics === 'failed' || analytics === 'retrying') {
     await client
       .fetchQuery({
         queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
         queryFn: () => Promise.reject(new Error('unavailable')),
       })
       .catch(() => undefined);
+    if (analytics === 'retrying') {
+      void client
+        .fetchQuery({
+          queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
+          queryFn: () => new Promise<never>(() => undefined),
+        })
+        .catch(() => undefined);
+      assert.equal(client.getQueryState([...DASHBOARD_ANALYTICS_QUERY_KEY])?.status, 'pending');
+    }
   } else if (analytics !== 'pending') {
     client.setQueryData([...DASHBOARD_ANALYTICS_QUERY_KEY], analytics);
   }
@@ -256,6 +265,16 @@ test('the dashboard never presents an unavailable total as an empty library', as
   assert.doesNotMatch(queue, /role="status"|href="\/generate"|Your saved archive remains available/);
   assert.doesNotMatch(html, claimsEmptyLibrary);
   assert.match(html, /The briefing could not refresh/);
+});
+
+test('a retry after a failed read leaves the settled dashboard as it is', async () => {
+  const failed = await renderDashboard('failed');
+  const retrying = await renderDashboard('retrying');
+  assert.match(retrying.queue, /Open all reports/);
+  assert.match(retrying.html, /The briefing could not refresh/);
+  assert.match(retrying.html, /Activity trail is unavailable right now/);
+  assert.doesNotMatch(retrying.html, /Loading (?:workspace briefing|recent reports|coverage map|activity trail)/);
+  assert.equal(retrying.html, failed.html);
 });
 
 test('a known total decides between a first report and a clear review queue', async () => {

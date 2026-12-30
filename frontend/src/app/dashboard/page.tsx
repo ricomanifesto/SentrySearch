@@ -68,7 +68,7 @@ export default function Dashboard() {
 function DashboardWorkspace({ userId }: { userId: string | null }) {
   const queryClient = useQueryClient();
   const isAuthenticated = Boolean(userId);
-  const { data: analytics, isPending: analyticsPending, error: analyticsError } = useQuery({
+  const { data: analytics, isFetched: analyticsFetched, error: analyticsError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: ({ signal }) => api.getDashboardAnalytics({ signal }),
     enabled: isAuthenticated,
@@ -114,9 +114,14 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
     [analytics?.threat_distribution],
   );
 
+  // A retry after a failure sets the query back to pending. Keep what is shown
+  // until it answers, so the page does not switch to loading at every retry.
+  const analyticsLoading = !analytics && !analyticsFetched;
+  const analyticsUnavailable = Boolean(analyticsError) || (!analytics && analyticsFetched);
+
   // Only a loaded total can say that the library is empty.
   const totalReports = analytics?.summary.total_reports;
-  const checkingEmptyQueue = recentReports?.reports.length === 0 && analyticsPending;
+  const checkingEmptyQueue = recentReports?.reports.length === 0 && analyticsLoading;
 
   return (
       <div data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
@@ -158,7 +163,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
             </Link>
           </section>
 
-          <DashboardBriefingSignals analytics={analytics} isLoading={analyticsPending} />
+          <DashboardBriefingSignals analytics={analytics} isLoading={analyticsLoading} />
 
           <ActiveBriefingTriage workspaceReports={workspaceMatchCandidates} />
 
@@ -269,7 +274,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
               <h2 className="text-base font-semibold text-zinc-950">Coverage map</h2>
               <p className="mt-1 text-sm text-zinc-500">Threat patterns represented in saved reports.</p>
               <div className="mt-4">
-                {analyticsPending ? (
+                {analyticsLoading ? (
                   <div className="space-y-3" role="status" aria-label="Loading coverage map">
                     {[...Array(4)].map((_, i) => (
                       <div key={i} className="h-4 animate-pulse rounded bg-[var(--surface-2)]" />
@@ -304,7 +309,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
             <ActivityFeed limit={6} compact={true} />
           </div>
 
-          {analyticsError && (
+          {analyticsUnavailable && (
             <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-medium text-red-900">The briefing could not refresh</p>
               <p className="mt-1 text-sm leading-6 text-red-700">

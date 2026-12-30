@@ -98,7 +98,7 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
     userId,
     limit,
   ]);
-  const { data: queriedFeed, isPending: queryPending, error: queryError } = useQuery({
+  const { data: queriedFeed, isFetched: queryFetched, error: queryError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
     select: mapDashboardAnalyticsToActivities,
@@ -107,8 +107,9 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
   });
 
   const feed = preloadedFeed ?? queriedFeed;
-  const isLoading = preloadedFeed === undefined && queryPending;
-  const error = preloadedFeed === undefined ? queryError : null;
+  const isLoading = feed === undefined;
+  // Each retry after a failure is pending again. Keep the notice until one answers.
+  const isUnavailable = preloadedFeed === undefined && (Boolean(queryError) || (!feed && queryFetched));
 
   // Only ever render real activity. Never fall back to fabricated events.
   const activityTrailRows = React.useMemo(
@@ -116,7 +117,7 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
     [feed?.events],
   );
 
-  if (error) {
+  if (isUnavailable) {
     return (
       <section data-contract="Dashboard.ActivityTrail.v1" className="min-w-0 border-l-4 border-red-500 pl-5">
         <h2 className="text-base font-semibold text-red-900">Activity trail</h2>
