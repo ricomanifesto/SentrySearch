@@ -1336,41 +1336,15 @@ Your entire response must be valid JSON that can be directly parsed."""
             blocks_seen = 0
             text_blocks_seen = 0
             if hasattr(response, "content") and response.content:
-                post_tool_text_blocks: list[str] = []
-                pre_tool_text_blocks: list[str] = []
-                found_tool_result = False
                 blocks_seen = len(response.content)
-
-                for content_block in response.content:
-                    block_type = getattr(content_block, "type", "unknown")
-
-                    if block_type == "web_search_tool_result":
-                        found_tool_result = True
-                    elif block_type == "text" and hasattr(content_block, "text"):
-                        text_content = content_block.text
-                        text_blocks_seen += 1
-
-                        # If we found tool results, only use text that comes after them
-                        if found_tool_result:
-                            post_tool_text_blocks.append(text_content)
-                        else:
-                            # If no tool results yet, still collect text (might be explanation)
-                            pre_tool_text_blocks.append(text_content)
-
-                # Prefer text blocks that come after tool results
-                if post_tool_text_blocks:
-                    response_text = " ".join(post_tool_text_blocks)
-                elif pre_tool_text_blocks:
-                    response_text = "\n".join(pre_tool_text_blocks)
-                else:
-                    # Fallback: collect all text content
-                    fallback_text_blocks = [
-                        content_block.text
-                        for content_block in response.content
-                        if getattr(content_block, "type", None) == "text"
-                        and hasattr(content_block, "text")
-                    ]
-                    response_text = "\n".join(fallback_text_blocks)
+                text_blocks = [
+                    content_block.text
+                    for content_block in response.content
+                    if getattr(content_block, "type", None) == "text"
+                    and hasattr(content_block, "text")
+                ]
+                text_blocks_seen = len(text_blocks)
+                response_text = "\n".join(text_blocks)
 
             response_text = response_text.strip()
             logger.debug(

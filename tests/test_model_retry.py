@@ -195,34 +195,26 @@ def test_section_validator_shares_429_cooldown_and_logs_constant_summary(monkeyp
     assert validator._request_evaluation(messages=[]) == "ok-2"
     assert any(w >= 4.0 for w in waits)
 
-    # 2. Inner-loop debug logging stays constant regardless of block/result counts.
+    # 2. Inner-loop debug logging stays constant regardless of result counts.
     source_logs: list[tuple[Any, ...]] = []
     monkeypatch.setattr(section_sources.logger, "debug", lambda *a, **_kw: source_logs.append(a))
 
     search_results = [
-        SimpleNamespace(
-            type="web_search_result",
-            url=f"https://vendor-{idx}.example.test/advisory/{idx}",
-            title=f"Advisory {idx}",
-            page_age="2026-10-01",
-        )
+        {
+            "url": f"https://vendor-{idx}.example.test/advisory/{idx}",
+            "title": f"Advisory {idx}",
+            "page_age": "2026-10-01",
+        }
         for idx in range(50)
     ]
-    blocks = [
-        *[SimpleNamespace(type="text", text=f"preamble {i}") for i in range(5)],
-        SimpleNamespace(type="web_search_tool_result", content=search_results),
-        *[SimpleNamespace(type="text", text=f"post {i}") for i in range(10)],
-    ]
-    fake_response = SimpleNamespace(content=blocks)
     extracted = validator._extract_web_search_sources_from_response(
-        fake_response, "technicalDetails", "ExampleTool"
+        SimpleNamespace(web_search_sources=search_results), "technicalDetails", "ExampleTool"
     )
     assert len(extracted) == 50
     assert len(source_logs) <= 2
 
     # Exercise _enhance_section_with_web_search block collection & text joining.
     json_blocks = [
-        SimpleNamespace(type="web_search_tool_result", content=search_results),
         SimpleNamespace(type="text", text='{"architecture":'),
         SimpleNamespace(type="text", text=' ["component A"]}'),
     ]

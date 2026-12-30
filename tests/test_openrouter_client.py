@@ -174,7 +174,6 @@ def test_default_evaluation_model_is_pinned_to_google_ai_studio(monkeypatch):
 def test_model_client_posts_native_openrouter_chat_completion():
     requests = []
     body = chat_response("threat report")
-    body["openrouter_metadata"] = {"strategy": "direct", "attempt": 1}
     client = model_client([(200, body, {})], requests)
 
     result = client.messages.create(
@@ -220,7 +219,6 @@ def test_model_client_posts_native_openrouter_chat_completion():
     assert result.content[0].text == "threat report"
     assert result.usage.input_tokens == 10
     assert result.usage.output_tokens == 20
-    assert result.router_metadata == {"strategy": "direct", "attempt": 1}
 
 
 def test_model_client_uses_same_model_paid_fallback_after_rate_limit():
@@ -276,11 +274,8 @@ def test_model_client_uses_same_model_paid_fallback_after_rate_limit():
         "require_parameters": True,
         "sort": "throughput",
     }
-    assert result.requested_model == "google/gemma-4-26b-a4b-it:free"
-    assert result.selected_model == "google/gemma-4-26b-a4b-it"
     assert result.model == "google/gemma-4-26b-a4b-it"
     assert result.provider == "TestProvider"
-    assert result.used_fallback is True
     assert client.route_provenance(
         ModelRoutePurpose.SYNTHESIS,
         requested_model="google/gemma-4-26b-a4b-it:free",
@@ -526,10 +521,7 @@ def test_model_client_captures_chat_citations():
         "web_search_call",
     ]
     assert result.tool_events[0]["source_count"] == 1
-    assert [block.type for block in result.content] == [
-        "web_search_tool_result",
-        "text",
-    ]
+    assert [block.type for block in result.content] == ["text"]
     assert result.usage.cached_tokens == 4
     assert result.usage.cache_write_tokens == 3
     assert result.usage.reasoning_tokens == 7
@@ -893,8 +885,6 @@ def test_model_client_falls_back_on_http_200_in_body_provider_error():
         "google/gemma-4-31b-it:free",
         "google/gemma-4-31b-it",
     ]
-    assert result.used_fallback is True
-    assert result.selected_model == "google/gemma-4-31b-it"
     provenance = client.route_provenance(
         ModelRoutePurpose.EVALUATION,
         requested_model="google/gemma-4-31b-it:free",
@@ -956,7 +946,6 @@ def test_model_client_falls_back_on_cancelled_or_error_finish_reason(finish_reas
     )
 
     assert result.content[0].text == "fallback complete"
-    assert result.used_fallback is True
     assert [json.loads(req.content)["model"] for req in requests] == [
         "google/gemma-4-31b-it:free",
         "google/gemma-4-31b-it",
@@ -994,8 +983,6 @@ def test_model_client_falls_back_after_persistent_empty_text_on_primary():
     )
 
     assert result.content[0].text == "fallback text"
-    assert result.used_fallback is True
-    assert result.selected_model == "google/gemma-4-31b-it"
     assert [json.loads(req.content)["model"] for req in requests] == [
         "google/gemma-4-31b-it:free",
         "google/gemma-4-31b-it:free",
@@ -1045,7 +1032,6 @@ def test_model_client_expands_length_budget_on_primary_before_falling_back():
     )
 
     assert result.parsed == StructuredResult(value="from-fallback")
-    assert result.used_fallback is True
     bodies = [json.loads(req.content) for req in requests]
     assert [(body["model"], body["max_tokens"]) for body in bodies] == [
         ("google/gemma-4-31b-it:free", 16_384),
@@ -1079,7 +1065,6 @@ def test_model_client_falls_back_on_http_200_choice_level_in_body_error(error_ty
     )
 
     assert result.content[0].text == "fallback choice ok"
-    assert result.used_fallback is True
     assert [json.loads(req.content)["model"] for req in requests] == [
         "google/gemma-4-31b-it:free",
         "google/gemma-4-31b-it",
@@ -1667,7 +1652,7 @@ def test_paid_backup_caps_full_context_and_records_discounted_invoice():
         "stream": False,
     }
     assert response.parsed == StructuredResult(value="complete")
-    assert response.usage.cost == response.model_call.cost_usd == 0.00001
+    assert client.call_log[-1].cost_usd == 0.00001
     run = GenerationRun(tool_name="Example", model=primary["model"])
     run.start_metrics()
     run.api_ended_clock = run.metrics_started_clock + 1
@@ -2132,8 +2117,8 @@ def test_a_stalled_call_is_asked_again_by_the_retry_policy():
 def test_a_stalled_model_moves_to_the_next_model():
     client, _, bodies = padded_client([30_000, 6])
     with client:
-        result = ask(client, model="vendor/first", fallback_models=["vendor/second"])
-    assert result.selected_model == "vendor/second"
+        ask(client, model="vendor/first", fallback_models=["vendor/second"])
+    assert client.call_log[-1].selected_model == "vendor/second"
     assert len(bodies) == 2
 
 

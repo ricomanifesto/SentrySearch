@@ -956,21 +956,6 @@ class ModelClient:
                     body, choice
                 )
                 usage = self._usage(body, web_search_calls)
-                if paid:
-                    usage.cost = cost_usd
-                content: list[SimpleNamespace] = []
-                if web_search_sources:
-                    content.append(
-                        SimpleNamespace(
-                            type="web_search_tool_result",
-                            content=[
-                                SimpleNamespace(type="web_search_result", **source)
-                                for source in web_search_sources
-                            ],
-                        )
-                    )
-                content.append(SimpleNamespace(type="text", text=text))
-
                 actual_model = str(body.get("model") or state.selected_model)
                 provider_name = str(body.get("provider") or "")
                 model_call = ModelCall(
@@ -995,23 +980,14 @@ class ModelClient:
                 run.calls.append(model_call)
 
                 return SimpleNamespace(
-                    content=content,
+                    content=[SimpleNamespace(type="text", text=text)],
                     parsed=parsed,
                     web_search_sources=web_search_sources,
                     tool_events=tool_events,
                     response_id=str(body.get("id") or ""),
                     model=actual_model,
                     provider=provider_name,
-                    requested_model=state.requested_model,
-                    selected_model=state.selected_model,
-                    used_fallback=state.selected_model != state.requested_model,
-                    router_metadata=(
-                        dict(body["openrouter_metadata"])
-                        if isinstance(body.get("openrouter_metadata"), dict)
-                        else {}
-                    ),
                     usage=usage,
-                    model_call=model_call,
                 )
 
         if last_error is not None:
@@ -1283,8 +1259,6 @@ class ModelClient:
 
             tool = dict(raw_tool)
             tool_type = str(tool.get("type", ""))
-            if tool_type == "available research tools":
-                raise ModelClientError("Legacy research-tool declarations are not supported")
             if tool_type in {"web_search", "openrouter:web_search"}:
                 tool["type"] = "openrouter:web_search"
                 parameters = dict(tool.get("parameters") or {})

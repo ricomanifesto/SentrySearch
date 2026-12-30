@@ -60,59 +60,6 @@ class SectionSources:
                 len(sources),
                 section_name,
             )
-            return sources
-
-        blocks_seen = 0
-        tool_result_blocks = 0
-        search_results_seen = 0
-        if hasattr(response, "content") and response.content:
-            blocks_seen = len(response.content)
-            for content_block in response.content:
-                block_type = getattr(content_block, "type", "unknown")
-
-                # Look for web_search_tool_result blocks (official API format)
-                if block_type == "web_search_tool_result":
-                    tool_result_blocks += 1
-
-                    # Extract content array from the tool result
-                    if hasattr(content_block, "content"):
-                        search_content = content_block.content
-
-                        if isinstance(search_content, list):
-                            search_results_seen += len(search_content)
-                            for result in search_content:
-                                result_type = getattr(result, "type", "unknown")
-
-                                # Look for web_search_result items
-                                if result_type == "web_search_result":
-                                    url = getattr(result, "url", "")
-                                    title = getattr(result, "title", "")
-                                    page_age = getattr(result, "page_age", "unknown")
-
-                                    if url and title:
-                                        source = {
-                                            "url": url,
-                                            "title": title,
-                                            "domain": self._extract_domain(url),
-                                            "snippet": "",  # No snippet in basic format, will try to extract from content
-                                            "publishedDate": self._parse_page_age(page_age),
-                                            "accessedDate": accessed_date,
-                                            "relevanceToSection": section_name,
-                                            "toolContext": tool_name,
-                                            "searchPhase": "enhancement",
-                                            "contentType": self._classify_content_type(url, title),
-                                            "pageAge": page_age,
-                                        }
-                                        sources.append(source)
-
-        logger.debug(
-            "Extracted %d web search sources from %d blocks (%d tool result blocks, %d results) for %s",
-            len(sources),
-            blocks_seen,
-            tool_result_blocks,
-            search_results_seen,
-            section_name,
-        )
         return sources
 
     def _extract_domain(self, url: str) -> str:

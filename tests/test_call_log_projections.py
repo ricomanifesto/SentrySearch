@@ -276,18 +276,15 @@ def test_each_run_owns_its_call_log_on_a_shared_client():
 
     client = model_client([(200, chat_response("first"), {}), (200, chat_response("second"), {})])
     first_run = client.bind_call_log([])
-    first = client.messages.create(
-        route_purpose="research", messages=[{"role": "user", "content": "one"}]
-    )
+    client.messages.create(route_purpose="research", messages=[{"role": "user", "content": "one"}])
     second_run = client.bind_call_log([])
-    second = client.messages.create(
-        route_purpose="research", messages=[{"role": "user", "content": "two"}]
-    )
+    client.messages.create(route_purpose="research", messages=[{"role": "user", "content": "two"}])
 
-    assert first_run == [first.model_call]
-    assert second_run == [second.model_call]
-    assert first.model_call.input_tokens == 10 and first.model_call.output_tokens == 20
-    assert first.model_call.ended_at >= first.model_call.started_at
+    [first] = first_run
+    [second] = second_run
+    assert first is not second
+    assert first.input_tokens == 10 and first.output_tokens == 20
+    assert first.ended_at >= first.started_at
     provenance = client.route_provenance("research", requested_model="google/gemma-4-26b-a4b-it")
     assert provenance.request_count == 1
 
