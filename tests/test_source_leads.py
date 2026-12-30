@@ -23,9 +23,7 @@ from src.core.source_leads import (
     build_source_leads_package,
     extract_claims_free_sources,
     get_remediation_hint,
-    render_source_leads_markdown,
 )
-from src.core.source_urls import markdown_link_urls
 from src.domain.reports import (
     AnalystDisposition,
     ClaimAttributionStatus,
@@ -296,7 +294,7 @@ def test_failed_check_remediations_are_deterministic_and_never_echo_raw_prose():
         assert forbidden not in serialized
 
 
-def test_build_and_render_source_leads_markdown_omits_claims_and_narrative():
+def test_source_leads_package_omits_claims_and_narrative():
     report = _sample_failed_gate_report()
     package = build_source_leads_package(
         report,
@@ -311,13 +309,8 @@ def test_build_and_render_source_leads_markdown_omits_claims_and_narrative():
     assert package.epistemic_notice == EPISTEMIC_NOTICE
     assert package.eligible_for_handoff is False
 
-    markdown = render_source_leads_markdown(package)
-    assert "# Source Leads: Example RCE Target" in markdown
-    assert EPISTEMIC_NOTICE in markdown
-    assert "https://vendor.example.org/advisories/cve-2026-0001" in markdown
-    assert "## Gate Remediation Guidance" in markdown
-    assert "## Canonical Discovery Sources" in markdown
-
+    serialized = str(package.to_dict())
+    assert "https://vendor.example.org/advisories/cve-2026-0001" in serialized
     for forbidden in (
         "SECRET_KEY_FINDING_MUST_NOT_LEAK",
         "UNVERIFIED_NARRATIVE_MARKER",
@@ -326,10 +319,10 @@ def test_build_and_render_source_leads_markdown_omits_claims_and_narrative():
         "198.51.100.87",
         "evil-unverified.example",
     ):
-        assert forbidden not in markdown
+        assert forbidden not in serialized
 
 
-def test_source_leads_links_open_the_exact_source_url():
+def test_source_leads_keep_the_exact_source_url():
     urls = ["https://vendor.com/wiki/Loader_(malware)", "https://vendor.com/a>b)c"]
     package = build_source_leads_package(
         {"web_sources": [{"url": url, "title": "Advisory"} for url in urls]},
@@ -339,9 +332,7 @@ def test_source_leads_links_open_the_exact_source_url():
         eligible_for_handoff=True,
     )
 
-    markdown = render_source_leads_markdown(package)
-
-    assert [url for line in markdown.splitlines() for url in markdown_link_urls(line)] == urls
+    assert [source.url for source in package.sources] == urls
 
 
 def _run_request(

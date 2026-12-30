@@ -768,20 +768,7 @@ def test_generation_run_stage_transitions_auto_close_open_spans_and_guard_termin
     with pytest.raises(ValueError):
         run.fail(RuntimeError("second failure"))
 
-    # to_trace() exposes expected backwards-compatible fields
-    trace = run.to_trace(api_calls=[{"purpose": "research"}])
-    assert trace["tool_name"] == "Havoc"
-    assert trace["started_at"] is not None
-    assert trace["completed_at"] is not None
-    assert trace["failed_at"] is not None
-    assert trace["api_calls"] == [{"purpose": "research"}]
-    assert trace["contract_valid"] is False
-    assert trace["error"] == "synthesis boom"
-    assert isinstance(trace["wall_clock_ms"], int)
-    assert trace["stages"]["web_search"]["ended_at"] is not None
-    assert trace["stages"]["profile_synthesis"]["ended_at"] is not None
-
-    # project_trace() also receives closed web_search stage and schema provenance
+    # project_trace() receives closed web_search stage and schema provenance
     exported = project_trace(run)
     assert "end_time" in exported["stages"]["web_search"]
     assert "duration_ms" in exported["stages"]["web_search"]
@@ -801,12 +788,6 @@ def test_generation_run_complete_closes_open_stage_and_rejects_post_terminal():
     assert run.phase is RunLifecyclePhase.COMPLETED
     assert run.stages["quality_validation"].ended_at == run.completed_at
     assert run.completed_profile is True
-
-    trace = run.to_trace()
-    assert trace["failed_at"] is None
-    assert trace["error"] is None
-    assert trace["contract_valid"] is True
-    assert trace["stages"]["quality_validation"]["ended_at"] is not None
 
     with pytest.raises(ValueError):
         run.fail(RuntimeError("late failure"))

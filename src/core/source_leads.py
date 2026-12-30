@@ -9,7 +9,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlunsplit
 
-from src.core.source_urls import bracketed_link_target, split_url
+from src.core.source_urls import split_url
 from src.domain.versioning import SOURCE_LEADS_SCHEMA_VERSION
 
 SCHEMA_NAME = "sentrysearch.source_leads"
@@ -611,18 +611,6 @@ def build_failed_check_remediations(  # noqa: C901 - existing per-check remedies
                     )
                     _add(check_id, section_name, _normalize_severity(check.get("severity")))
 
-        for top_key in ("criterion_checks", "checks"):
-            flat_checks = assessment.get(top_key)
-            if isinstance(flat_checks, Sequence) and not isinstance(flat_checks, (str, bytes)):
-                for check in flat_checks:
-                    if not isinstance(check, Mapping) or check.get("passed") is not False:
-                        continue
-                    check_id = _normalize_check_id(
-                        check.get("check_id") or check.get("id") or check.get("label")
-                    )
-                    section_name = str(check.get("section") or "evaluation")
-                    _add(check_id, section_name, _normalize_severity(check.get("severity")))
-
         consistency = assessment.get("consistency")
         if isinstance(consistency, Mapping):
             consistency_flags = (
@@ -767,57 +755,3 @@ def build_source_leads_package(
         failed_checks=failed_checks,
         sources=sources,
     )
-
-
-def _escape_markdown_link_text(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-
-
-def render_source_leads_markdown(package: SourceLeadsPackage) -> str:
-    """Render a deterministic, claims-free Markdown discovery package."""
-
-    lines: list[str] = [
-        f"# Source Leads: {package.target}",
-        "",
-        f"> **Epistemic notice:** {package.epistemic_notice}",
-        "",
-        "## Record Metadata",
-        "",
-        f"- **Schema:** `{package.schema}` (v{package.schema_version})",
-        f"- **Report ID:** `{package.report_id}`",
-        f"- **Target:** {package.target}",
-        f"- **Created at:** {package.created_at or 'Unknown'}",
-        f"- **Evaluation status:** {package.evaluation_status}",
-        f"- **Evaluation verdict:** {package.evaluation_verdict or 'unrecorded'}",
-        f"- **Review status:** {package.review_status}",
-        f"- **Eligible for handoff:** {'Yes' if package.eligible_for_handoff else 'No'}",
-        "",
-        "## Gate Remediation Guidance",
-        "",
-    ]
-
-    if package.failed_checks:
-        for item in package.failed_checks:
-            badge = "BLOCKING" if item.severity == "blocking" else "ADVISORY"
-            lines.append(
-                f"- **[{badge}] `{item.section}` / `{item.check_id}`:** {item.remediation_hint}"
-            )
-    else:
-        lines.append("No failed gate checks recorded.")
-
-    lines.extend(["", "## Canonical Discovery Sources", ""])
-
-    if package.sources:
-        for index, source in enumerate(package.sources, start=1):
-            label = _escape_markdown_link_text(source.title)
-            meta_parts: list[str] = [source.domain]
-            if source.access_date:
-                meta_parts.append(f"accessed {source.access_date}")
-            if source.evidence_role:
-                meta_parts.append(f"role: {source.evidence_role}")
-            meta = " | ".join(meta_parts)
-            lines.append(f"{index}. [{label}]({bracketed_link_target(source.url)}) — {meta}")
-    else:
-        lines.append("No canonical discovery sources recorded.")
-
-    return "\n".join(lines) + "\n"

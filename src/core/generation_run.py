@@ -8,15 +8,13 @@ metrics and trace files are projections of this record plus the run's
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 import time
 from typing import Any
 import uuid
-
-TRACE_STAGES = ("initialization", "web_search", "quality_validation", "completion")
 
 
 class RunLifecyclePhase(StrEnum):
@@ -175,39 +173,3 @@ class GenerationRun:
         self.completed_mono = clock
         self.completed_profile = profile
         self.phase = RunLifecyclePhase.COMPLETED
-
-    def to_trace(self, api_calls: Sequence[Any] = ()) -> dict[str, Any]:
-        """Return a serializable trace snapshot of this run and its stage spans."""
-
-        end_ts = self.completed_at or self.error_at
-        end_mono = self.completed_mono if self.completed_mono is not None else self.error_mono
-        if self.started_mono is not None and end_mono is not None:
-            wall_clock_ms: int | None = max(0, int((end_mono - self.started_mono) * 1000))
-        elif end_ts is not None and self.started_at is not None:
-            wall_clock_ms = max(0, int((end_ts - self.started_at).total_seconds() * 1000))
-        else:
-            wall_clock_ms = None
-        return {
-            "tool_name": self.tool_name,
-            "phase": self.phase.value,
-            "started_at": self.started_at.isoformat() if self.started_at is not None else None,
-            "completed_at": (
-                self.completed_at.isoformat() if self.completed_at is not None else None
-            ),
-            "failed_at": self.error_at.isoformat() if self.error_at is not None else None,
-            "stages": {
-                name: {
-                    "started_at": (
-                        span.started_at.isoformat() if span.started_at is not None else None
-                    ),
-                    "ended_at": span.ended_at.isoformat() if span.ended_at is not None else None,
-                    "duration_ms": span.duration_ms(),
-                    "metadata": dict(span.metadata),
-                }
-                for name, span in self.stages.items()
-            },
-            "api_calls": list(api_calls),
-            "contract_valid": self.contract_valid,
-            "error": self.error,
-            "wall_clock_ms": wall_clock_ms,
-        }
