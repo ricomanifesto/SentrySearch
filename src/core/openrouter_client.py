@@ -38,6 +38,15 @@ from src.domain.reports import GenerationErrorCode
 
 EMPTY_RESPONSE_RETRIES = 3
 EMPTY_RESPONSE_RETRY_DELAY = 1.5
+# The HTTP timeout only limits silence. A stalled reply that is kept open with
+# whitespace never goes silent, so each call needs a limit on its whole length too.
+# It allows a minute to start plus the largest permitted output at a speed below the
+# slowest published one: 217 tokens a second for the pinned Gemini models and 35 for
+# the other default routes.
+CALL_START_SECONDS = 60.0
+PINNED_TOKENS_PER_SECOND = 100
+OTHER_TOKENS_PER_SECOND = 30
+SPENDING_CHECK_SECONDS = 10.0
 MAX_COMPLETION_TOKENS = 65_536
 HIGH_REASONING_COMPLETION_TOKENS = 16_384
 
@@ -614,8 +623,12 @@ class ModelClient:
     def spending_limit_exhausted(self) -> bool | None:
         """Check the active key once. Unknown metadata must not disable scoring."""
         try:
-            response = self._get_http_client().get(
-                "/key", headers=self._headers(), timeout=min(self.timeout, 2.0)
+            response = self._send(
+                "GET",
+                "/key",
+                ends_at=self._clock() + SPENDING_CHECK_SECONDS,
+                headers=self._headers(),
+                timeout=min(self.timeout, 2.0),
             )
             if response.status_code != 200:
                 return None
@@ -1094,6 +1107,36 @@ class ModelClient:
             requested_providers=requested_providers,
         )
 
+    def _call_seconds(self, request: dict[str, Any]) -> float:
+        """Longest time a healthy reply of the permitted size can take."""
+        speed = (
+            PINNED_TOKENS_PER_SECOND
+            if request["model"] in PINNED_SYNTHESIS_MODELS
+            else OTHER_TOKENS_PER_SECOND
+        )
+        return max(self.timeout, CALL_START_SECONDS + request["max_tokens"] / speed)
+
+    def _send(self, method: str, path: str, *, ends_at: float, **kwargs: Any) -> httpx.Response:
+        """Read a whole reply, giving up at ends_at even while bytes keep arriving."""
+        with self._get_http_client().stream(method, path, **kwargs) as streamed:
+            chunks: list[bytes] = []
+            for chunk in streamed.iter_bytes():
+                chunks.append(chunk)
+                if self._clock() > ends_at:
+                    raise httpx.ReadTimeout("Reply was not complete in time")
+            # The chunks are already decoded, so drop the headers that describe the wire.
+            headers = [
+                (key, value)
+                for key, value in streamed.headers.multi_items()
+                if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+            ]
+            return httpx.Response(
+                streamed.status_code,
+                headers=headers,
+                content=b"".join(chunks),
+                request=streamed.request,
+            )
+
     def _post(
         self,
         request: dict[str, Any],
@@ -1105,16 +1148,16 @@ class ModelClient:
             "json": request,
             "headers": self._headers(),
         }
+        now = self._clock()
+        ends_at = now + self._call_seconds(request)
         if deadline is not None:
-            remaining = deadline - self._clock()
+            remaining = deadline - now
             if remaining <= 0:
                 raise ModelTimeoutError("OpenRouter request exceeded deadline")
             post_kwargs["timeout"] = min(self.timeout, remaining)
+            ends_at = min(ends_at, deadline)
         try:
-            response = self._get_http_client().post(
-                "/chat/completions",
-                **post_kwargs,
-            )
+            response = self._send("POST", "/chat/completions", ends_at=ends_at, **post_kwargs)
         except httpx.TimeoutException as error:
             raise ModelTimeoutError("OpenRouter request timed out") from error
         except httpx.RequestError as error:

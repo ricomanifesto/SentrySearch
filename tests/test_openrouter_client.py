@@ -1954,3 +1954,158 @@ def test_model_client_stops_empty_retry_without_sleeping_past_monotonic_deadline
 
     assert len(requests) == 1
     assert sleeps == []
+
+
+class PaddedBody(httpx.SyncByteStream):
+    """Send whitespace every three seconds until the answer is ready, on a fake clock."""
+
+    def __init__(self, clock: list[float], *, answer_after: float, payload: bytes) -> None:
+        self.clock = clock
+        self.answer_after = answer_after
+        self.payload = payload
+        self.closed = False
+
+    def __iter__(self):
+        for _ in range(int(self.answer_after // 3)):
+            self.clock[0] += 3
+            yield b"\n         \n"
+        yield self.payload
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def padded_client(answer_after, *, status=200, headers=None, payload=None, sleep=None):
+    clock = [1_000.0]
+    bodies: list[PaddedBody] = []
+    waits = list(answer_after)
+    content = json.dumps(chat_response("ready")).encode() if payload is None else payload
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(PaddedBody(clock, answer_after=waits.pop(0), payload=content))
+        return httpx.Response(status, headers=headers, stream=bodies[-1])
+
+    client = ModelClient(
+        api_key="test-key",
+        transport=httpx.MockTransport(respond),
+        clock=lambda: clock[0],
+        sleep=sleep or (lambda _seconds: None),
+    )
+    return client, clock, bodies
+
+
+def ask(client, **kwargs):
+    return client.messages.create(messages=[{"role": "user", "content": "hello"}], **kwargs)
+
+
+GEMINI = "google/gemini-3.5-flash-lite"
+HELIUM = "google/gemini-helium"
+BACKUP = "deepseek/deepseek-v4.1-flash-1214"
+EVALUATOR = "google/gemma-4-31b-it:free"
+
+
+@pytest.mark.parametrize(
+    ("model", "max_tokens", "limit"),
+    [
+        (EVALUATOR, 1_000, 180),
+        (EVALUATOR, 2_000, 180),
+        (EVALUATOR, 8_000, 327),
+        (GEMINI, 8_192, 180),
+        (GEMINI, 16_384, 224),
+        (GEMINI, 65_536, 716),
+        (HELIUM, 65_536, 716),
+        (BACKUP, 65_536, 2_245),
+    ],
+)
+def test_a_reply_kept_open_with_whitespace_ends_at_its_limit(model, max_tokens, limit):
+    from src.core.openrouter_client import ModelTimeoutError
+
+    client, clock, bodies = padded_client([30_000])
+    with client, pytest.raises(ModelTimeoutError):
+        ask(
+            client,
+            model=model,
+            max_tokens=max_tokens,
+            route_purpose=ModelRoutePurpose.EVALUATION.value,
+        )
+
+    assert limit - 3 <= clock[0] - 1_000 <= limit + 3
+    assert len(bodies) == 1
+    assert bodies[0].closed
+    assert [str(call.error_code) for call in client.call_log] == ["provider_timeout"]
+
+
+@pytest.mark.parametrize(
+    ("model", "max_tokens", "tokens_per_second"),
+    [
+        # The slowest published speed of each default route.
+        (GEMINI, 65_536, 344),
+        (HELIUM, 65_536, 217),
+        (BACKUP, 65_536, 77),
+        (EVALUATOR, 8_000, 35),
+    ],
+)
+def test_the_largest_reply_at_the_slowest_published_speed_is_kept(
+    model, max_tokens, tokens_per_second
+):
+    client, _, _ = padded_client([max_tokens / tokens_per_second + 30])
+    with client:
+        assert ask(client, model=model, max_tokens=max_tokens).content[0].text == "ready"
+
+
+def test_a_caller_deadline_also_stops_a_reply_kept_open_with_whitespace():
+    from src.core.openrouter_client import ModelTimeoutError
+
+    client, clock, _ = padded_client([30_000])
+    with client, pytest.raises(ModelTimeoutError):
+        ask(client, deadline=1_030.0)
+    assert clock[0] <= 1_033
+
+
+def test_a_stalled_call_is_asked_again_by_the_retry_policy():
+    from src.core.model_retry import call_with_model_retry
+
+    client, clock, bodies = padded_client([30_000, 6])
+    with client:
+        result = call_with_model_retry(
+            lambda: ask(client), operation="test", sleep=lambda _seconds: None
+        )
+    assert result.content[0].text == "ready"
+    assert len(bodies) == 2
+    assert clock[0] < 1_700
+
+
+def test_a_stalled_model_moves_to_the_next_model():
+    client, _, bodies = padded_client([30_000, 6])
+    with client:
+        result = ask(client, model="vendor/first", fallback_models=["vendor/second"])
+    assert result.selected_model == "vendor/second"
+    assert len(bodies) == 2
+
+
+def test_a_padded_refusal_keeps_its_meaning():
+    client, _, bodies = padded_client(
+        [6], status=429, headers={"retry-after": "7"}, payload=b'{"error":{"code":429}}'
+    )
+    with client, pytest.raises(ModelRateLimitError) as error:
+        ask(client)
+    assert error.value.response.headers["retry-after"] == "7"
+    assert error.value.response.json() == {"error": {"code": 429}}
+    assert bodies[0].closed
+
+
+def test_a_compressed_reply_is_still_decoded():
+    import gzip
+
+    payload = gzip.compress(json.dumps(chat_response("ready")).encode())
+    client, _, _ = padded_client([0], headers={"content-encoding": "gzip"}, payload=payload)
+    with client:
+        assert ask(client).content[0].text == "ready"
+
+
+def test_the_spending_check_does_not_wait_for_a_reply_kept_open():
+    client, clock, bodies = padded_client([30_000], payload=b'{"data":{"limit_remaining":0}}')
+    with client:
+        assert client.spending_limit_exhausted() is None
+    assert clock[0] <= 1_020
+    assert bodies[0].closed
