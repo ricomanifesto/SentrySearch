@@ -15,6 +15,7 @@ from src.core.evidence_grounding import summarize_evidence_gaps
 from src.core.profile_tables import flatten
 from src.core.research_plan import METHODS
 from src.core.source_ledger import attribution_status
+from src.core.source_urls import markdown_link_target, markdown_url_link
 from src.domain.reports import ClaimAttributionStatus
 
 logger = logging.getLogger(__name__)
@@ -1084,7 +1085,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
 
                         md.append(f"**{title}**")
                         if url:
-                            md.append(f"- **URL**: [{url}]({url})")
+                            md.append(f"- **URL**: {markdown_url_link(url)}")
                         md.append(f"- **Domain**: {domain}")
                         md.append(f"- **Content Type**: {content_type}")
                         md.append(f"- **Relevance**: {relevance}")
@@ -1108,7 +1109,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         purpose = str(source.get("purpose") or "unknown").replace("_", " ")
                         md.append(f"**{title}**")
                         if url:
-                            md.append(f"- **URL**: [{url}]({url})")
+                            md.append(f"- **URL**: {markdown_url_link(url)}")
                         md.append(f"- **Disposition**: {purpose.title()}")
                         md.append(f"- **Reason**: {source.get('reason') or 'Not recorded'}")
                         md.append("")
@@ -1153,7 +1154,9 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         relevance = source.get("relevanceScore", "")
 
                         if url:
-                            md.append(f"- [{title}]({url}) - {date} (Relevance: {relevance})")
+                            md.append(
+                                f"- [{title}]({markdown_link_target(url)}) - {date} (Relevance: {relevance})"
+                            )
                         else:
                             md.append(f"- {title} - {date} (Relevance: {relevance})")
                 md.append("")
@@ -1171,7 +1174,9 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         focus = _source_text(resource.get("focus", ""))
 
                         if url:
-                            md.append(f"- **{name}** ({resource_type}) - [{url}]({url}) - {focus}")
+                            md.append(
+                                f"- **{name}** ({resource_type}) - {markdown_url_link(url)} - {focus}"
+                            )
                         else:
                             md.append(f"- **{name}** ({resource_type}) - {focus}")
                 md.append("")
@@ -1264,7 +1269,7 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
 
                             if url:
                                 md.append(
-                                    f"- **[{title}]({url})** ({domain}) - *{content_type}* - {pub_date}"
+                                    f"- **[{title}]({markdown_link_target(url)})** ({domain}) - *{content_type}* - {pub_date}"
                                 )
                             else:
                                 md.append(
@@ -1287,7 +1292,9 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         content_type = source.get("contentType", "Unknown")
 
                         if url:
-                            md.append(f"- **[{title}]({url})** ({domain}) - *{content_type}*")
+                            md.append(
+                                f"- **[{title}]({markdown_link_target(url)})** ({domain}) - *{content_type}*"
+                            )
                         else:
                             md.append(f"- **{title}** ({domain}) - *{content_type}*")
 

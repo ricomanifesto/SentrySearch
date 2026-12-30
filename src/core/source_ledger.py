@@ -33,7 +33,7 @@ from src.core.profile_tables import (
     write_back,
 )
 from src.core.evidence_limits import MAX_PERSISTED_SUPPORT_EXCERPT, MAX_SNAPSHOT_TEXT
-from src.core.source_urls import canonical_source_url
+from src.core.source_urls import canonical_source_url, markdown_link_urls
 from src.domain.reports import (
     ClaimAttributionStatus,
     EvidenceAdmissibilityStatus,
@@ -77,7 +77,6 @@ for _claim_class, _claim_field, _field_path in CLAIM_FIELDS:
     CLAIM_CLASS_SELECTORS.setdefault(_claim_class, {})[_claim_field] = _field_path
 
 
-_MARKDOWN_LINK = re.compile(r"\]\((https?://[^)\s]+)\)")
 _SUPPORT_TOKEN = re.compile(r"[a-z0-9][a-z0-9._/-]{2,}")
 _MAX_PASSAGE_CHOICES = 24
 _MAX_PASSAGE_JSON_CHARS = 4096
@@ -1901,7 +1900,11 @@ def _markdown_subsection_urls(markdown: str, heading: str) -> tuple[str, ...]:
     for line in lines[start:]:
         if line.startswith("## ") or line.startswith("### "):
             break
-        urls.extend(_normalized_http_url(match) for match in _MARKDOWN_LINK.findall(line))
+        try:
+            targets = markdown_link_urls(line)
+        except ValueError as exc:
+            raise SourceLedgerError(f"Markdown {heading} has an unreadable source link") from exc
+        urls.extend(_normalized_http_url(target) for target in targets)
     return tuple(dict.fromkeys(urls))
 
 

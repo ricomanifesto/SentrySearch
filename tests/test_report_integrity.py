@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from markdown_it import MarkdownIt
 
 from src.core.source_ledger import (
     SourceLedgerError,
@@ -531,6 +532,105 @@ def test_rendered_source_subsections_must_match_the_evidence_rail():
     )
     with pytest.raises(SourceLedgerError, match="Primary Sources diverges"):
         assert_markdown_source_ledger_consistent(tampered, sources)
+
+
+WIKI_URL = "https://en.wikipedia.org/wiki/Turla_(malware)"
+
+
+def _reader_links(markdown: str) -> list[str]:
+    """Return link targets as a CommonMark reader opens them, before percent-encoding."""
+
+    parser = MarkdownIt("commonmark")
+    parser.normalizeLink = lambda url: url  # type: ignore[method-assign]
+    return [
+        str(child.attrs["href"])
+        for token in parser.parse(markdown)
+        for child in token.children or []
+        if child.type == "link_open" and str(child.attrs["href"]).startswith("http")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "target"),
+    [
+        ("https://example.com/report?a=1&b=2", "https://example.com/report?a=1&b=2"),
+        (WIKI_URL, WIKI_URL),
+        ("https://example.com/a_(b_(c))/(d)", "https://example.com/a_(b_(c))/(d)"),
+        ("https://example.com/a)b", "<https://example.com/a)b>"),
+        ("https://example.com/a_(b", "<https://example.com/a_(b>"),
+        ("https://example.com/a b", "<https://example.com/a b>"),
+        ("https://example.com/a>b<c", r"<https://example.com/a\>b\<c>"),
+        (r"https://example.com/a\(b", r"<https://example.com/a\\(b>"),
+        ("https://example.com/?a=1&copy;=2", r"<https://example.com/?a=1\&copy;=2>"),
+        ("https://example.com/list?tag[]=x", "https://example.com/list?tag[]=x"),
+        (
+            "https://example.com/a](https://other.example/b",
+            "<https://example.com/a](https://other.example/b>",
+        ),
+    ],
+)
+def test_every_written_source_link_reads_back_as_its_ledger_url(url, target):
+    raw = source_profile()
+    raw["webSearchSources"]["primarySources"][0]["url"] = url
+    profile, sources = canonicalize_profile_sources(raw)
+
+    markdown = generate_markdown(profile)
+
+    assert_markdown_source_ledger_consistent(markdown, sources)
+    assert markdown.count(f"]({target})") == 3
+    assert _reader_links(markdown) == [url] * 3
+
+
+def _source_sections(link: str, title: str = "Primary analysis") -> str:
+    return "\n\n".join(
+        f"{heading}\n\n**{title}**\n- **URL**: {link}"
+        for heading in ("### Primary Sources", "### Sources", "### Community Resources")
+    )
+
+
+@pytest.mark.parametrize("target", [WIKI_URL, f"<{WIKI_URL}>", f'{WIKI_URL} "Turla"'])
+def test_saved_reports_with_parentheses_in_a_source_link_stay_readable(target):
+    markdown = _source_sections(f"[{WIKI_URL}]({target})")
+
+    assert_markdown_source_ledger_consistent(markdown, [{"url": WIKI_URL}])
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://en.wikipedia.org/wiki/Turla",
+        "https://en.wikipedia.org/wiki/Turla_(malware",
+        "https://en.wikipedia.org/wiki/Turla_(group)",
+        f"{WIKI_URL}(extra)",
+        f"{WIKI_URL} broken",
+        r"https://en.wikipedia.org/wiki/Turla_(malware\)",
+        f"<{WIKI_URL}",
+        f"<{WIKI_URL}.evil.example>",
+        "https://evil[.]example/report",
+    ],
+)
+def test_a_source_link_that_is_not_the_ledger_url_is_refused(target):
+    markdown = _source_sections(f"[{WIKI_URL}]({target})")
+
+    with pytest.raises(SourceLedgerError):
+        assert_markdown_source_ledger_consistent(markdown, [{"url": WIKI_URL}])
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Report [mirror](https://other.example/a_(b))",
+        "Report [mirror](<https://other.example/a>)",
+        "Report [mirror](HTTPS://other.example/a)",
+        'Report [mirror](https://other.example/a "note")',
+        "Report [mirror](https://other.example/a_(b",
+    ],
+)
+def test_an_extra_link_beside_the_ledger_url_is_refused(title):
+    markdown = _source_sections(f"[{WIKI_URL}]({WIKI_URL})", title)
+
+    with pytest.raises(SourceLedgerError):
+        assert_markdown_source_ledger_consistent(markdown, [{"url": WIKI_URL}])
 
 
 def test_review_readiness_separates_generation_evaluation_and_analyst_attention():

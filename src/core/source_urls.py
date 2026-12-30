@@ -24,10 +24,25 @@ network location. ``tests/test_source_urls.py`` pins every rule that differs.
 
 from __future__ import annotations
 
+import re
+import string
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 _TRACKING_PARAMETERS = frozenset({"fbclid", "gclid"})
 _TRACKING_PREFIX = "utm_"
+
+_LINK_START = re.compile(r"\]\([ \t]*")
+_HTTP_START = re.compile(r"<?https?://", re.IGNORECASE)
+_BRACKETED_TARGET = re.compile(r"<((?:\\.|[^\\<>])*)>")
+# An optional quoted title may sit between the target and the closing parenthesis.
+_LINK_END = re.compile(
+    r"""(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*\)"""
+)
+_ESCAPED_PUNCTUATION = re.compile(r"\\([!-/:-@\[-`{-~])")
+# Markdown changes these inside a target unless they are escaped. "&copy;" is one.
+_SPECIAL_IN_TARGET = re.compile(r"[\\<>]|&(?=#?[A-Za-z0-9]+;)")
+_SPECIAL_IN_LABEL = re.compile(r"[\\\[\]<>`]|(?<=\])\(")
+_SPACE_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
 
 
 def split_url(value: object) -> SplitResult | None:
@@ -94,3 +109,72 @@ def attestation_match_key(value: object) -> str:
     )
     suffix = f"?{query}" if query else ""
     return f"{parts.netloc.lower()}{path}{suffix}"
+
+
+def _bare_target_end(text: str, start: int) -> int | None:
+    """Return where a bare Markdown target ends, or None when its parentheses never balance."""
+
+    depth = 0
+    position = start
+    while position < len(text) and text[position] > " " and text[position] != "\x7f":
+        character = text[position]
+        if character == "\\" and text[position + 1 : position + 2] in set(string.punctuation):
+            position += 1
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        position += 1
+    return None if depth else position
+
+
+def bracketed_link_target(url: str) -> str:
+    """Write a Markdown link target that can hold any URL."""
+
+    escaped = _SPECIAL_IN_TARGET.sub(r"\\\g<0>", url)
+    return f"<{escaped}>"
+
+
+def markdown_link_target(url: str) -> str:
+    """Write a URL as a Markdown link target that ``markdown_link_urls`` reads back."""
+
+    if _SPACE_OR_CONTROL.search(url) or _SPECIAL_IN_TARGET.search(url):
+        return bracketed_link_target(url)
+    return url if _bare_target_end(url, 0) == len(url) else bracketed_link_target(url)
+
+
+def markdown_url_link(url: str) -> str:
+    """Write a Markdown link that shows its own URL."""
+
+    label = _SPECIAL_IN_LABEL.sub(r"\\\g<0>", url)
+    return f"[{label}]({markdown_link_target(url)})"
+
+
+def markdown_link_urls(line: str) -> list[str]:
+    """Return every HTTP(S) link target in one Markdown line.
+
+    Unescaped character references stay as written, because reports saved before
+    targets were escaped carry them that way.
+    Raise ``ValueError`` for a target that starts like a link but cannot be read,
+    so a caller comparing links never overlooks one.
+    """
+
+    urls: list[str] = []
+    position = 0
+    while opening := _LINK_START.search(line, position):
+        position = opening.end()
+        if not _HTTP_START.match(line, position):
+            continue
+        end: int | None
+        if bracketed := _BRACKETED_TARGET.match(line, position):
+            target, end = bracketed[1], bracketed.end()
+        else:
+            end = _bare_target_end(line, position)
+            target = line[position:end]
+        if end is None or not _LINK_END.match(line, end):
+            raise ValueError("Markdown link target cannot be read")
+        urls.append(_ESCAPED_PUNCTUATION.sub(r"\1", target))
+        position = end
+    return urls

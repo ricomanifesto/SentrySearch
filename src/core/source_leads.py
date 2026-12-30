@@ -9,7 +9,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlunsplit
 
-from src.core.source_urls import split_url
+from src.core.source_urls import bracketed_link_target, split_url
 from src.domain.versioning import SOURCE_LEADS_SCHEMA_VERSION
 
 SCHEMA_NAME = "sentrysearch.source_leads"
@@ -814,7 +814,7 @@ def render_source_leads_markdown(package: SourceLeadsPackage) -> str:
             if source.evidence_role:
                 meta_parts.append(f"role: {source.evidence_role}")
             meta = " | ".join(meta_parts)
-            lines.append(f"{index}. [{label}](<{source.url}>) — {meta}")
+            lines.append(f"{index}. [{label}]({bracketed_link_target(source.url)}) — {meta}")
     else:
         lines.append("No canonical discovery sources recorded.")
 

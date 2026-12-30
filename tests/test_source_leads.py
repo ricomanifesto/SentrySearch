@@ -24,6 +24,7 @@ from src.core.source_leads import (
     get_remediation_hint,
     render_source_leads_markdown,
 )
+from src.core.source_urls import markdown_link_urls
 from src.domain.reports import (
     AnalystDisposition,
     ClaimAttributionStatus,
@@ -325,6 +326,21 @@ def test_build_and_render_source_leads_markdown_omits_claims_and_narrative():
         "evil-unverified.example",
     ):
         assert forbidden not in markdown
+
+
+def test_source_leads_links_open_the_exact_source_url():
+    urls = ["https://vendor.com/wiki/Loader_(malware)", "https://vendor.com/a>b)c"]
+    package = build_source_leads_package(
+        {"web_sources": [{"url": url, "title": "Advisory"} for url in urls]},
+        evaluation_status="completed",
+        evaluation_verdict="pass",
+        review_status="ready",
+        eligible_for_handoff=True,
+    )
+
+    markdown = render_source_leads_markdown(package)
+
+    assert [url for line in markdown.splitlines() for url in markdown_link_urls(line)] == urls
 
 
 def _run_request(
