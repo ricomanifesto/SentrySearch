@@ -2,8 +2,9 @@
 # IP indicator rule
 
 A model of `_classify_ip` in `src/core/evidence_admissibility.py`. A value yields candidate networks,
-each an inclusive address range (a single address is a one-address range). IPv4-mapped and NAT64
-values are unwrapped to IPv4 before this point, so the model works on plain ranges.
+each an inclusive address range (a single address is a one-address range). IPv4-mapped,
+IPv4-compatible, IPv4-translated and NAT64 values are unwrapped to IPv4 before this point, so the model
+works on plain ranges.
 
 The decision is ordered and applies to the whole value: no candidate is invalid; then any overlap
 with documentation space, then special-use space, then private space; then any candidate whose first

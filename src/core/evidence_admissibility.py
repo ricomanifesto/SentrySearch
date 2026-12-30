@@ -149,6 +149,7 @@ _SPECIAL_USE_NETWORKS: tuple[IPv4Network | IPv6Network, ...] = (
     ip_network("::1/128"),
     ip_network("100::/64"),
     ip_network("fe80::/10"),
+    ip_network("fec0::/10"),
     ip_network("ff00::/8"),
     # Non-global IANA IPv6 blocks that Python 3.11's ``is_global`` does not
     # cover by network address alone.
@@ -160,11 +161,16 @@ _SPECIAL_USE_NETWORKS: tuple[IPv4Network | IPv6Network, ...] = (
 # Fail closed against the IANA special-purpose registries: an address marked
 # globally reachable inside a non-global block (such as 192.0.0.9/32), or one
 # whose reachability is blank or N/A, is still not admitted.
-_IPV4_MAPPED_PREFIX = IPv6Network("::ffff:0:0/96")
+_IPV4_ALIAS_PREFIXES: tuple[IPv6Network, ...] = (
+    IPv6Network("::ffff:0:0/96"),  # IPv4-mapped
+    IPv6Network("::/96"),  # IPv4-compatible, deprecated
+    IPv6Network("::ffff:0:0:0/96"),  # IPv4-translated
+)
 _EMBEDDED_IPV4_PREFIXES: tuple[IPv6Network, ...] = (
-    _IPV4_MAPPED_PREFIX,
+    *_IPV4_ALIAS_PREFIXES,
     IPv6Network("64:ff9b::/96"),
 )
+_IPV6_GLOBAL_UNICAST = IPv6Network("2000::/3")
 _IPV4_TOKEN = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2})?")
 # The part of a URL that can stand before an address: userinfo or earlier path segments.
 _URL_BEFORE_ADDRESS = re.compile(r"://(?:[^\s/?#]*@|[^\s?#]*/)?\Z")
@@ -431,7 +437,7 @@ def _prose_ipv4_tokens(text: str) -> Iterable[str]:
 
 
 def _embedded_ipv4(candidate: IPv4Network | IPv6Network) -> IPv4Network | IPv6Network:
-    """Classify IPv4-mapped and NAT64 well-known prefix values by their IPv4 part."""
+    """Classify NAT64 values and the IPv4 alias forms by their IPv4 part."""
 
     if isinstance(candidate, IPv6Network) and candidate.prefixlen >= 96:
         for prefix in _EMBEDDED_IPV4_PREFIXES:
@@ -451,6 +457,8 @@ def _network_in(candidate: IPv4Network | IPv6Network, networks: tuple) -> bool:
 
 
 def _is_global(candidate: IPv4Network | IPv6Network) -> bool:
+    if isinstance(candidate, IPv6Network) and not candidate.subnet_of(_IPV6_GLOBAL_UNICAST):
+        return False
     return candidate.network_address.is_global and candidate.broadcast_address.is_global
 
 
@@ -482,7 +490,7 @@ def _classify_ip(value: str) -> tuple[EvidenceDisposition, str, str]:
             "indicator.ip-private-context",
         )
     if any(not _is_global(network) for network in networks) or any(
-        _network_in(network, (_IPV4_MAPPED_PREFIX,)) for network in raw_networks
+        _network_in(network, _IPV4_ALIAS_PREFIXES) for network in raw_networks
     ):
         return (
             EvidenceDisposition.REJECTED,
