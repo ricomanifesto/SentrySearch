@@ -24,17 +24,6 @@ import {
   toggleAllVisibleSelection,
 } from '@/lib/export-readiness';
 
-type ExportEvidenceRecord = {
-  id: string;
-  title: string;
-  gateLabel: string;
-  gateClasses: string;
-  date: string;
-  threatType?: string;
-  reviewStatus: ReviewStatus;
-  analystDisposition: AnalystDisposition;
-};
-
 type PackageScopeControl = {
   key: 'review_statuses' | 'analyst_dispositions' | 'date_range_days' | 'threat_types' | 'evaluation_verdicts';
   label: string;
@@ -97,20 +86,6 @@ function dispositionsForHandoff(value: string): AnalystDisposition[] | undefined
 
 function handoffValueForDispositions(dispositions?: AnalystDisposition[]): string {
   return dispositions?.[0] ?? 'all';
-}
-
-function buildExportEvidenceRecord(report: Report): ExportEvidenceRecord {
-  const gate = getEvaluationGatePresentation(report);
-  return {
-    id: report.id,
-    title: report.tool_name,
-    gateLabel: gate.value,
-    gateClasses: gate.classes,
-    date: formatDate(report.created_at),
-    threatType: report.threat_type ? formatTaxonomyLabel(report.threat_type) : undefined,
-    reviewStatus: report.review_status,
-    analystDisposition: report.analyst_disposition,
-  };
 }
 
 const selectClass =
@@ -215,11 +190,6 @@ function ExportWorkspace() {
   const allVisibleSelected = React.useMemo(
     () => areAllVisibleSelected(reconciledSelectedReports, visibleReportIds),
     [reconciledSelectedReports, visibleReportIds],
-  );
-
-  const exportEvidenceRecords = React.useMemo(
-    () => (reportsData?.reports ?? []).map(buildExportEvidenceRecord),
-    [reportsData?.reports],
   );
 
   const handleReportSelection = React.useCallback((reportId: string, selected: boolean) => {
@@ -504,7 +474,7 @@ function ExportWorkspace() {
                         isPlaceholderData ? 'opacity-65' : ''
                       }`}
                     >
-                      {exportEvidenceRecords.map((record) => (
+                      {reportsData.reports.map((record) => (
                         <ExportEvidenceQueueRecord
                           key={record.id}
                           record={record}
@@ -595,11 +565,12 @@ function ExportEvidenceQueueRecord({
   disabled,
   onSelectionChange,
 }: {
-  record: ExportEvidenceRecord;
+  record: Report;
   isSelected: boolean;
   disabled: boolean;
   onSelectionChange: (reportId: string, selected: boolean) => void;
 }) {
+  const gate = getEvaluationGatePresentation(record);
   return (
     <label
       data-contract="Export.EvidenceQueueRecord.v1"
@@ -618,19 +589,19 @@ function ExportEvidenceQueueRecord({
       />
       <span className="min-w-0 flex-1">
         <span className="flex items-start justify-between gap-3">
-          <span className="truncate text-sm font-medium text-zinc-950">{record.title}</span>
-          <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm font-medium ${record.gateClasses}`}>{record.gateLabel}</span>
+          <span className="truncate text-sm font-medium text-zinc-950">{record.tool_name}</span>
+          <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm font-medium ${gate.classes}`}>{gate.value}</span>
         </span>
         <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <span className="tabular-nums text-zinc-500">{record.date}</span>
-          <span className={`rounded-md px-2 py-0.5 font-medium ${getReviewStatusClasses(record.reviewStatus)}`}>
-            {getReviewStatusLabel(record.reviewStatus)}
+          <span className="tabular-nums text-zinc-500">{formatDate(record.created_at)}</span>
+          <span className={`rounded-md px-2 py-0.5 font-medium ${getReviewStatusClasses(record.review_status)}`}>
+            {getReviewStatusLabel(record.review_status)}
           </span>
-          <span className={`rounded-md px-2 py-0.5 font-medium ${getAnalystDispositionClasses(record.analystDisposition)}`}>
-            {getAnalystDispositionLabel(record.analystDisposition)}
+          <span className={`rounded-md px-2 py-0.5 font-medium ${getAnalystDispositionClasses(record.analyst_disposition)}`}>
+            {getAnalystDispositionLabel(record.analyst_disposition)}
           </span>
-          {record.threatType ? (
-            <span className="text-zinc-500">· {record.threatType}</span>
+          {record.threat_type ? (
+            <span className="text-zinc-500">· {formatTaxonomyLabel(record.threat_type)}</span>
           ) : null}
         </span>
       </span>
