@@ -832,8 +832,6 @@ def compute_assembly_fingerprint(
     *,
     solution_variant: str = "1",
     model_route: str = "oracle/reference",
-    context_sha256_override: str | None = None,
-    tools_sha256_override: str | None = None,
 ) -> dict[str, str]:
     """Compute the 3-axis agentic assembly fingerprint: context, tools, and model route."""
 
@@ -843,51 +841,45 @@ def compute_assembly_fingerprint(
         )
 
     root = Path(task_dir).resolve()
-    if context_sha256_override is not None:
-        context_sha256 = context_sha256_override
-    else:
-        context_hasher = hashlib.sha256()
-        _hash_part(context_hasher, "domain", b"eval-context/v1")
-        for rel in ("task.toml", "instruction.md"):
-            candidate = root / rel
-            if candidate.is_file():
-                _hash_part(context_hasher, f"file:{rel}", candidate.read_bytes())
-            else:
-                _hash_part(context_hasher, f"missing:{rel}", b"")
-        steps_dir = root / "steps"
-        if steps_dir.is_dir():
-            _hash_part(context_hasher, "tree:steps", _sha256_tree(steps_dir).encode("ascii"))
+    context_hasher = hashlib.sha256()
+    _hash_part(context_hasher, "domain", b"eval-context/v1")
+    for rel in ("task.toml", "instruction.md"):
+        candidate = root / rel
+        if candidate.is_file():
+            _hash_part(context_hasher, f"file:{rel}", candidate.read_bytes())
         else:
-            _hash_part(context_hasher, "missing:steps", b"")
-        env_dir = root / "environment"
-        if env_dir.is_dir():
-            _hash_part(
-                context_hasher,
-                "tree:environment",
-                _sha256_tree(env_dir, exclude_relpaths=frozenset({"Dockerfile"})).encode("ascii"),
-            )
-        else:
-            _hash_part(context_hasher, "missing:environment", b"")
-        context_sha256 = context_hasher.hexdigest()
-
-    if tools_sha256_override is not None:
-        tools_sha256 = tools_sha256_override
+            _hash_part(context_hasher, f"missing:{rel}", b"")
+    steps_dir = root / "steps"
+    if steps_dir.is_dir():
+        _hash_part(context_hasher, "tree:steps", _sha256_tree(steps_dir).encode("ascii"))
     else:
-        solution_dir = root / "solution"
-        ignore_patterns = _load_ignore_patterns(solution_dir / ".evalignore")
-        tools_hasher = hashlib.sha256()
-        _hash_part(tools_hasher, "domain", b"eval-tools/v1")
+        _hash_part(context_hasher, "missing:steps", b"")
+    env_dir = root / "environment"
+    if env_dir.is_dir():
         _hash_part(
-            tools_hasher,
-            "tree:solution",
-            _sha256_tree(
-                solution_dir,
-                ignore_patterns=ignore_patterns,
-                exclude_relpaths=frozenset({".evalignore"}),
-            ).encode("ascii"),
+            context_hasher,
+            "tree:environment",
+            _sha256_tree(env_dir, exclude_relpaths=frozenset({"Dockerfile"})).encode("ascii"),
         )
-        _hash_part(tools_hasher, "variant", solution_variant.encode("utf-8"))
-        tools_sha256 = tools_hasher.hexdigest()
+    else:
+        _hash_part(context_hasher, "missing:environment", b"")
+    context_sha256 = context_hasher.hexdigest()
+
+    solution_dir = root / "solution"
+    ignore_patterns = _load_ignore_patterns(solution_dir / ".evalignore")
+    tools_hasher = hashlib.sha256()
+    _hash_part(tools_hasher, "domain", b"eval-tools/v1")
+    _hash_part(
+        tools_hasher,
+        "tree:solution",
+        _sha256_tree(
+            solution_dir,
+            ignore_patterns=ignore_patterns,
+            exclude_relpaths=frozenset({".evalignore"}),
+        ).encode("ascii"),
+    )
+    _hash_part(tools_hasher, "variant", solution_variant.encode("utf-8"))
+    tools_sha256 = tools_hasher.hexdigest()
 
     return {
         "context_sha256": context_sha256,
@@ -964,7 +956,6 @@ def _run_verifier(
     verifier_workspace: Path,
     verifier_logs_dir: Path,
     step_id: str | None = None,
-    extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     verifier_logs_dir.mkdir(parents=True, exist_ok=True)
     reward_path = verifier_logs_dir / "reward.json"
@@ -996,8 +987,6 @@ def _run_verifier(
         )
         if step_id is not None:
             env["EVAL_STEP_ID"] = step_id
-        if extra_env:
-            env.update(extra_env)
 
         completed = subprocess.run(  # nosec B603
             ["/bin/bash", str(staged_tests / "test.sh")],
@@ -1024,9 +1013,6 @@ def run_oracle_trial(
     *,
     solution_variant: str = "1",
     model_route: str = "oracle/reference",
-    context_sha256_override: str | None = None,
-    tools_sha256_override: str | None = None,
-    extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run an oracle trial in isolated agent and verifier workspaces and persist artifacts."""
 
@@ -1042,8 +1028,6 @@ def run_oracle_trial(
         root,
         solution_variant=solution_variant,
         model_route=model_route,
-        context_sha256_override=context_sha256_override,
-        tools_sha256_override=tools_sha256_override,
     )
 
     out_root = Path(output_dir).resolve()
@@ -1073,8 +1057,6 @@ def run_oracle_trial(
                     "PYTHON_BIN": sys.executable,
                 }
             )
-            if extra_env:
-                agent_env.update(extra_env)
 
             solve_run = subprocess.run(  # nosec B603
                 ["/bin/bash", str(solve_script)],
@@ -1099,7 +1081,6 @@ def run_oracle_trial(
                     task_dir=root,
                     verifier_workspace=verifier_ws,
                     verifier_logs_dir=verifier_logs,
-                    extra_env=extra_env,
                 )
 
             manifest_payload: dict[str, Any] = {
@@ -1160,8 +1141,6 @@ def run_oracle_trial(
                         "PYTHON_BIN": sys.executable,
                     }
                 )
-                if extra_env:
-                    agent_env.update(extra_env)
 
                 if setup_script.is_file():
                     setup_run = subprocess.run(  # nosec B603
@@ -1208,7 +1187,6 @@ def run_oracle_trial(
                         verifier_workspace=verifier_ws,
                         verifier_logs_dir=verifier_logs,
                         step_id=step_id,
-                        extra_env=extra_env,
                     )
 
                 step_results.append(
@@ -1304,7 +1282,6 @@ def regrade_trial(
     trial_dir: Path | str,
     *,
     output_dir: Path | str | None = None,
-    extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Re-score saved trial artifacts offline without rerunning solution/solve.sh."""
 
@@ -1327,7 +1304,6 @@ def regrade_trial(
                 task_dir=root,
                 verifier_workspace=verifier_ws,
                 verifier_logs_dir=verifier_logs,
-                extra_env=extra_env,
             )
 
         regraded: dict[str, Any] = {
@@ -1366,7 +1342,6 @@ def regrade_trial(
                     verifier_workspace=verifier_ws,
                     verifier_logs_dir=verifier_logs,
                     step_id=step_id,
-                    extra_env=extra_env,
                 )
             step_results.append(
                 {
