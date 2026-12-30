@@ -147,13 +147,7 @@ export type ReportSubmissionLookupResult =
 const SESSION_ABORT_PREFIX = 'Session aborted: ';
 
 export function createSessionAbortReason(reason: SessionAbortReason): Error {
-  const message = `${SESSION_ABORT_PREFIX}${reason}`;
-  if (typeof DOMException === 'function') {
-    return new DOMException(message, 'AbortError');
-  }
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
+  return new DOMException(`${SESSION_ABORT_PREFIX}${reason}`, 'AbortError');
 }
 
 export function getSessionAbortReason(value: unknown): SessionAbortReason | null {
