@@ -255,8 +255,7 @@ export type AnalystJudgmentFormState = {
 
 export type AnalystJudgmentFormAction =
   | { type: 'SELECT_DISPOSITION'; disposition: StoredAnalystDisposition; acceptanceBlocked: boolean }
-  | { type: 'SET_NOTE'; note: string }
-  | { type: 'RESET'; initialDisposition: StoredAnalystDisposition | '' };
+  | { type: 'SET_NOTE'; note: string };
 
 export type AnalystJudgmentContext = {
   eligibleForJudgment: boolean;
@@ -271,46 +270,33 @@ export type AnalystJudgmentGate =
   | { status: 'ineligible' }
   | {
       status: 'submitting';
-      selected: StoredAnalystDisposition | '';
       conflictNoteRequired: boolean;
-      acceptanceBlocked: boolean;
     }
   | {
       status: 'disabled';
-      selected: StoredAnalystDisposition | '';
       conflictNoteRequired: boolean;
-      acceptanceBlocked: boolean;
     }
   | {
       status: 'unselected';
       conflictNoteRequired: false;
-      acceptanceBlocked: boolean;
     }
   | {
       status: 'acceptance_blocked';
-      selected: 'accepted';
       conflictNoteRequired: boolean;
-      acceptanceBlocked: true;
     }
   | {
       status: 'note_required';
-      selected: 'accepted';
-      conflictCount: number;
       conflictNoteRequired: true;
-      acceptanceBlocked: false;
     }
   | {
       status: 'unchanged';
-      selected: StoredAnalystDisposition;
       conflictNoteRequired: boolean;
-      acceptanceBlocked: boolean;
     }
   | {
       status: 'ready';
       selected: StoredAnalystDisposition;
       note: string;
       conflictNoteRequired: boolean;
-      acceptanceBlocked: boolean;
     };
 
 export function createJudgmentFormState(
@@ -341,9 +327,6 @@ export function judgmentFormReducer(
         return state;
       }
       return { ...state, note: action.note };
-
-    case 'RESET':
-      return createJudgmentFormState(action.initialDisposition);
   }
 }
 
@@ -361,18 +344,14 @@ export function deriveJudgmentSubmissionGate(
   if (context.pending) {
     return {
       status: 'submitting',
-      selected: form.selected,
       conflictNoteRequired,
-      acceptanceBlocked,
     };
   }
 
   if (context.disabled) {
     return {
       status: 'disabled',
-      selected: form.selected,
       conflictNoteRequired,
-      acceptanceBlocked,
     };
   }
 
@@ -380,26 +359,20 @@ export function deriveJudgmentSubmissionGate(
     return {
       status: 'unselected',
       conflictNoteRequired: false,
-      acceptanceBlocked,
     };
   }
 
   if (form.selected === 'accepted' && acceptanceBlocked) {
     return {
       status: 'acceptance_blocked',
-      selected: 'accepted',
       conflictNoteRequired,
-      acceptanceBlocked: true,
     };
   }
 
   if (form.selected === 'accepted' && context.conflictCount > 0 && form.note.trim().length === 0) {
     return {
       status: 'note_required',
-      selected: 'accepted',
-      conflictCount: context.conflictCount,
       conflictNoteRequired: true,
-      acceptanceBlocked: false,
     };
   }
 
@@ -410,9 +383,7 @@ export function deriveJudgmentSubmissionGate(
   ) {
     return {
       status: 'unchanged',
-      selected: form.selected,
       conflictNoteRequired,
-      acceptanceBlocked,
     };
   }
 
@@ -421,6 +392,5 @@ export function deriveJudgmentSubmissionGate(
     selected: form.selected,
     note: form.note,
     conflictNoteRequired,
-    acceptanceBlocked,
   };
 }

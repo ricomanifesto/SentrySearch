@@ -303,7 +303,6 @@ test('analyst judgment machine enforces eligibility, acceptance admissibility, a
   });
   assert.equal(blockedGate.status, 'acceptance_blocked');
   assert.equal(blockedGate.conflictNoteRequired, true);
-  assert.equal(blockedGate.acceptanceBlocked, true);
 
   // Eligible acceptance with conflicts requires a non-whitespace note
   let form = judgmentFormReducer(initial, {
@@ -364,9 +363,7 @@ test('analyst judgment machine enforces eligibility, acceptance admissibility, a
   });
   assert.equal(unchangedGate.status, 'unchanged');
   if (unchangedGate.status === 'unchanged') {
-    assert.equal(unchangedGate.selected, 'needs_revision');
     assert.equal(unchangedGate.conflictNoteRequired, false);
-    assert.equal(unchangedGate.acceptanceBlocked, false);
   }
 
   // Adding a non-whitespace note or switching disposition unlocks ready
