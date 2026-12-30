@@ -472,8 +472,6 @@ def render(tables: ProfileTables) -> dict[str, Any]:
 def with_claims(
     tables: ProfileTables,
     claims: Iterable[ClaimRow],
-    *,
-    claim_support: Iterable[ClaimSupportRow] | None = None,
 ) -> ProfileTables:
     """Replace claim rows and renumber ``ordinal`` to the surviving positions."""
 
@@ -486,11 +484,7 @@ def with_claims(
         renumbered.extend(replace(row, ordinal=ordinal) for ordinal, row in enumerate(rows))
     kept_ids = {row.claim_id for row in renumbered}
     kept_ids.update(row.attribution_id for row in tables.attributions)
-    support = (
-        tuple(claim_support)
-        if claim_support is not None
-        else tuple(row for row in tables.claim_support if row.owner_id in kept_ids)
-    )
+    support = tuple(row for row in tables.claim_support if row.owner_id in kept_ids)
     return replace(tables, claims=tuple(renumbered), claim_support=support)
 
 

@@ -1730,14 +1730,6 @@ def attribution_status(
     return _ERA_VALIDATORS[era](tables, version)
 
 
-def require_consistent_attribution(tables: ProfileTables) -> None:
-    """Fail closed when a new profile lacks the versioned high-risk evidence map."""
-
-    status, _ = attribution_status(tables)
-    if status is not ClaimAttributionStatus.ATTRIBUTED:
-        raise SourceLedgerError("Report claim attribution is inconsistent")
-
-
 # -- dictionary adapters ------------------------------------------------------
 
 
@@ -1791,7 +1783,9 @@ def claim_attribution_status(
 def assert_claim_attribution_consistent(profile: Mapping[str, Any]) -> None:
     """Fail closed when a new profile lacks the versioned high-risk evidence map."""
 
-    require_consistent_attribution(flatten(profile))
+    status, _ = attribution_status(flatten(profile))
+    if status is not ClaimAttributionStatus.ATTRIBUTED:
+        raise SourceLedgerError("Report claim attribution is inconsistent")
 
 
 def canonicalize_profile_sources(profile: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict]]:
