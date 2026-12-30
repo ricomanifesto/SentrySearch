@@ -1417,14 +1417,20 @@ function hydrateReportWithOverlay(
     return seed;
   }
 
+  // A stored history also holds a copy of the seed's own events. Take their notes from
+  // the current seed, so wording corrected since then does not come back.
+  const seedNotes = new Map(seed.disposition_history.map((event) => [event.id, event.note]));
+  const withSeedNote = (event: AnalystDispositionEvent) =>
+    seedNotes.has(event.id) ? { ...event, note: seedNotes.get(event.id) ?? null } : event;
+
   return {
     ...seed,
     analyst_disposition: overlay.analyst_disposition,
-    current_disposition: overlay.current_disposition,
-    disposition_history:
-      overlay.disposition_history.length > 0
-        ? overlay.disposition_history
-        : [overlay.current_disposition],
+    current_disposition: withSeedNote(overlay.current_disposition),
+    disposition_history: (overlay.disposition_history.length > 0
+      ? overlay.disposition_history
+      : [overlay.current_disposition]
+    ).map(withSeedNote),
     eligible_for_acceptance: acceptanceAllowed,
     eligible_for_handoff: acceptanceAllowed && overlay.analyst_disposition === 'accepted',
   };

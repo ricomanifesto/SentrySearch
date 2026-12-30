@@ -12,11 +12,29 @@ import type { ReportDetail } from '../src/lib/api-contracts';
 import { canBrief, type LibraryBriefing } from '../src/lib/library-briefing';
 import {
   SANDBOX_EXAMPLE_SOURCE_TEXTS,
+  SANDBOX_OVERLAY_SCHEMA_VERSION,
   applySandboxDisposition,
   createSandboxSeedReports,
   exportSandboxPackage,
+  loadSandboxReports,
 } from '../src/lib/local-sandbox-store';
+import { portableCitations } from '../src/lib/portable-markdown';
 import { buildReportBriefing } from '../src/lib/report-briefing';
+
+// The smallest IndexedDB stand-in that lets the store read one saved record.
+function storeHolding(record: unknown): IDBFactory {
+  const request = <T,>(result: T) => {
+    const req = { result, error: null, onsuccess: null as ((event: Event) => void) | null };
+    queueMicrotask(() => req.onsuccess?.({ target: req } as unknown as Event));
+    return req;
+  };
+  const database = {
+    objectStoreNames: { contains: () => true },
+    transaction: () => ({ objectStore: () => ({ getAll: () => request([record]) }) }),
+    close: () => {},
+  };
+  return { open: () => request(database) } as unknown as IDBFactory;
+}
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -137,5 +155,70 @@ test('an exported sandbox package carries only example sources and matching hash
     assert.ok(urls.length > 0, format);
     for (const url of urls) assert.match(new URL(url).hostname, /\.invalid$/, `${format} ${url}`);
     for (const hash of hashesIn(payload)) assert.ok(recorded.has(hash), `${format} ${hash}`);
+  }
+});
+
+test('a narrative exported on its own marks its citations as examples and links to none', () => {
+  const accepted = createSandboxSeedReports().filter((report) => report.eligible_for_handoff);
+  assert.ok(accepted.length > 0);
+  for (const format of ['json', 'markdown', 'csv', 'xml'] as const) {
+    const payload = exportSandboxPackage(accepted, {
+      format,
+      include_content: true,
+      include_metadata: false,
+      include_sources: false,
+      include_tags: false,
+    });
+    assert.match(payload, /\[S2, example source\]/, format);
+    assert.doesNotMatch(payload, /\]\([^)]*https?:/, format);
+  }
+  assert.equal(
+    portableCitations('Loader seen [S1](#source-S1).', [
+      { source_id: 'S1', url: 'https://vendor.example.org/advisory' },
+    ]),
+    'Loader seen [S1](<https://vendor.example.org/advisory>).',
+  );
+});
+
+test('a judgment stored before the examples were relabelled shows the current seed note', async () => {
+  const seed = createSandboxSeedReports()[0];
+  const [seedEvent] = seed.disposition_history;
+  const own = { ...seedEvent, id: 'visitor-1', note: 'My own note.', disposition: 'rejected' as const };
+  const stale = { ...seedEvent, note: 'Checked against a real advisory.', is_current: false };
+  const stored = {
+    schemaVersion: SANDBOX_OVERLAY_SCHEMA_VERSION,
+    report_id: seed.id,
+    eligible_for_handoff: false,
+    updated_at: seedEvent.created_at,
+  };
+  for (const [overlay, notes] of [
+    [
+      {
+        ...stored,
+        analyst_disposition: 'rejected',
+        current_disposition: own,
+        disposition_history: [own, stale],
+      },
+      ['My own note.', seedEvent.note],
+    ],
+    [
+      {
+        ...stored,
+        analyst_disposition: 'accepted',
+        current_disposition: stale,
+        disposition_history: [],
+      },
+      [seedEvent.note],
+    ],
+  ] as const) {
+    const { reports, storageMode } = await loadSandboxReports(storeHolding(overlay));
+    assert.equal(storageMode, 'indexeddb');
+    const [report] = reports;
+    assert.deepEqual(
+      report.disposition_history.map((event) => event.note),
+      notes,
+    );
+    assert.equal(report.current_disposition?.note, notes[0]);
+    assert.equal(report.disposition_history.at(-1)?.is_current, false);
   }
 });
