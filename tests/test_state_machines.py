@@ -59,10 +59,6 @@ from src.storage.models import Report, ReportArtifact
 from src.storage.report_queries import ReportQueries
 from src.storage.report_service import ReportStorageService
 
-# ---------------------------------------------------------------------------
-# 1. Report Generation Lifecycle & Stage Progression
-# ---------------------------------------------------------------------------
-
 
 def test_generation_lifecycle_monotonic_forward_progression():
     state = GenerationLifecycleState.initial()
@@ -212,11 +208,6 @@ def test_storage_update_generation_stage_enforces_monotonic_progression():
     assert commits == 1
 
 
-# ---------------------------------------------------------------------------
-# 2. Runtime Dispatch & Fencing Lifecycle
-# ---------------------------------------------------------------------------
-
-
 RUN_ID_1 = "11111111-1111-1111-1111-111111111111"
 RUN_ID_2 = "22222222-2222-2222-2222-222222222222"
 
@@ -245,7 +236,6 @@ def test_dispatch_submit_and_failure_transitions():
     assert checked.last_error_code == "runtime_run_missing"
     assert record_dispatch_check_error(pending, "runtime_run_missing") is None
 
-    # Re-submitting with a different run ID raises ValueError("...does not match...").
     with pytest.raises(ValueError, match="does not match"):
         submit_runtime_dispatch(submitted, RUN_ID_2)
 
@@ -278,25 +268,21 @@ def test_generation_fence_validation_enforces_all_invariants():
     # Legacy unfenced write (no dispatch, no lease) passes.
     validate_generation_fence(report_status=ReportStatus.GENERATING, dispatch=None, lease=None)
 
-    # Terminal report raises GenerationLeaseLost.
     for terminal_status in (ReportStatus.COMPLETED, ReportStatus.FAILED, None):
         with pytest.raises(GenerationLeaseLost):
             validate_generation_fence(
                 report_status=terminal_status, dispatch=submitted, lease=lease
             )
 
-    # Missing dispatch with lease raises GenerationLeaseLost.
     with pytest.raises(GenerationLeaseLost):
         validate_generation_fence(report_status=ReportStatus.GENERATING, dispatch=None, lease=lease)
 
-    # Unsubmitted (pending) dispatch raises GenerationLeaseLost.
     pending = RuntimeDispatchSnapshot(state=DispatchState.PENDING)
     with pytest.raises(GenerationLeaseLost):
         validate_generation_fence(
             report_status=ReportStatus.GENERATING, dispatch=pending, lease=lease
         )
 
-    # Terminal dispatch raises GenerationLeaseLost.
     for terminal_dispatch_state in (DispatchState.SUCCEEDED, DispatchState.FAILED):
         terminal_dispatch = RuntimeDispatchSnapshot(
             state=terminal_dispatch_state,
@@ -309,7 +295,6 @@ def test_generation_fence_validation_enforces_all_invariants():
                 report_status=ReportStatus.GENERATING, dispatch=terminal_dispatch, lease=lease
             )
 
-    # Mismatched runtime_run_id raises GenerationLeaseLost with "does not match".
     with pytest.raises(GenerationLeaseLost, match="does not match"):
         validate_generation_fence(
             report_status=ReportStatus.GENERATING,
@@ -317,7 +302,6 @@ def test_generation_fence_validation_enforces_all_invariants():
             lease=GenerationLease(RUN_ID_2, "worker-1", 2),
         )
 
-    # Stale lease_version or wrong owner raises GenerationLeaseLost.
     with pytest.raises(GenerationLeaseLost):
         validate_generation_fence(
             report_status=ReportStatus.GENERATING,
@@ -340,7 +324,6 @@ def test_begin_runtime_attempt_transition_rules():
     lease_v1 = GenerationLease(RUN_ID_1, "worker-a", 1)
     lease_v2 = GenerationLease(RUN_ID_1, "worker-b", 2)
 
-    # Pending dispatch transitions to submitted with lease registered.
     pending = RuntimeDispatchSnapshot(state=DispatchState.PENDING)
     started = begin_runtime_attempt_transition(
         report_status=ReportStatus.GENERATING, dispatch=pending, lease=lease_v1
@@ -357,7 +340,6 @@ def test_begin_runtime_attempt_transition_rules():
     )
     assert same == started
 
-    # Newer lease version takes over.
     taken_over = begin_runtime_attempt_transition(
         report_status=ReportStatus.GENERATING, dispatch=started, lease=lease_v2
     )
@@ -379,7 +361,6 @@ def test_begin_runtime_attempt_transition_rules():
         is None
     )
 
-    # Terminal or missing dispatch raises GenerationLeaseLost.
     with pytest.raises(GenerationLeaseLost):
         begin_runtime_attempt_transition(
             report_status=ReportStatus.GENERATING, dispatch=None, lease=lease_v2
@@ -391,7 +372,6 @@ def test_begin_runtime_attempt_transition_rules():
             lease=lease_v2,
         )
 
-    # Mismatched run ID raises GenerationLeaseLost with "does not match".
     with pytest.raises(GenerationLeaseLost, match="does not match"):
         begin_runtime_attempt_transition(
             report_status=ReportStatus.GENERATING,
@@ -399,7 +379,6 @@ def test_begin_runtime_attempt_transition_rules():
             lease=GenerationLease(RUN_ID_2, "worker-b", 3),
         )
 
-    # Stale lease_version or competing owner at same version raises GenerationLeaseLost.
     with pytest.raises(GenerationLeaseLost):
         begin_runtime_attempt_transition(
             report_status=ReportStatus.GENERATING, dispatch=taken_over, lease=lease_v1
@@ -501,11 +480,6 @@ def test_reconcile_runtime_observation_transitions():
     assert late_failure.report_failure is None
 
 
-# ---------------------------------------------------------------------------
-# 3. Evaluation Lease, Vintage & Recovery Lifecycle
-# ---------------------------------------------------------------------------
-
-
 def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     state = EvaluationLifecycleState(
@@ -524,7 +498,6 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     assert state.evaluation_attempts == 1
     assert state.evaluation_recoveries == 0
 
-    # Claim transitions QUEUED -> LEASED.
     token_1 = str(uuid.uuid4())
     claim_1 = state.claim(now=t0, lease_token=token_1, lease_seconds=60)
     assert claim_1.status is EvaluationClaimStatus.CLAIMED
@@ -787,11 +760,6 @@ def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_
     assert unavail_state.evaluation_status is EvaluationStatus.UNRECORDED
 
 
-# ---------------------------------------------------------------------------
-# 4. Worker Supervisor Lifecycle & Health Machine
-# ---------------------------------------------------------------------------
-
-
 def test_worker_supervisor_lifecycle_transitions():
     settings = WorkerSettings(generation_seconds=10.0)
     state = WorkerLifecycleState.initial(now=100.0)
@@ -832,11 +800,6 @@ def test_worker_supervisor_lifecycle_transitions():
     stopped = state.apply_phase(WorkerPhase.STOPPED, observed_at=105.0)
     assert stopped.health_state(settings, now=105.5) is WorkerHealthState.STOPPED
     assert stopped.apply_phase(WorkerPhase.STOPPED, observed_at=105.5).phase is WorkerPhase.STOPPED
-
-
-# ---------------------------------------------------------------------------
-# 5. Artifact Policy State Machine Wiring & Fail-Closed Version Gates
-# ---------------------------------------------------------------------------
 
 
 def test_content_policy_sql_filter_requires_current_policy_version():

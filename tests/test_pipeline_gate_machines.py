@@ -63,10 +63,6 @@ from src.domain.reports import ClaimAttributionStatus, GenerationProgress
 from tests.test_llm_evaluation import evaluated_section
 from tests.test_passage_catalog import _catalog, _source
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _section_judge_payload(section_name: str) -> dict[str, Any]:
     return {
@@ -184,11 +180,6 @@ def _v4_or_v5_profile(*, version: str, valid_sha: bool = True) -> dict[str, Any]
             ],
         },
     }
-
-
-# ---------------------------------------------------------------------------
-# 1. Synthesis & Evidence-Gate Repair Lifecycle Machine
-# ---------------------------------------------------------------------------
 
 
 def test_synthesis_gate_state_machine_classifies_all_failure_kinds():
@@ -538,11 +529,6 @@ def test_synthesize_validated_profile_handles_embedded_repair_errors(
         )
 
 
-# ---------------------------------------------------------------------------
-# 2. Section & Profile Gate Verdict State Machine
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("was_evaluated", "blocking", "advisory", "expected_verdict", "expected_action"),
     [
@@ -729,11 +715,6 @@ def test_recommendation_integrity_gate_and_shared_completion_predicate():
     )
 
 
-# ---------------------------------------------------------------------------
-# 3. GenerationRun Trace Lifecycle & Stage Span State Machine
-# ---------------------------------------------------------------------------
-
-
 def test_generation_run_stage_transitions_auto_close_open_spans_and_guard_terminal():
     run = GenerationRun(tool_name="Havoc", model="google/gemini-2.5-flash")
     assert run.phase is RunLifecyclePhase.RUNNING
@@ -795,11 +776,6 @@ def test_generation_run_complete_closes_open_stage_and_rejects_post_terminal():
         run.complete(profile=False)
 
 
-# ---------------------------------------------------------------------------
-# 4. Claim Attribution Schema Era Verification Machine
-# ---------------------------------------------------------------------------
-
-
 def test_claim_attribution_era_classifier_and_dispatch_across_all_eras():
     legacy_tables = flatten({"webSearchSources": {"primarySources": []}})
     assert classify_claim_attribution_era(legacy_tables) == (
@@ -839,11 +815,6 @@ def test_claim_attribution_era_classifier_and_dispatch_across_all_eras():
 
     v5_bad_sha_tables = flatten(_v4_or_v5_profile(version="5", valid_sha=False))
     assert attribution_status(v5_bad_sha_tables) == (ClaimAttributionStatus.UNATTRIBUTED, "5")
-
-
-# ---------------------------------------------------------------------------
-# 5. Speed, CPU & Allocation Optimizations
-# ---------------------------------------------------------------------------
 
 
 def test_source_context_serialized_once_per_bucket_across_complete_profile(monkeypatch):
@@ -1108,11 +1079,6 @@ def test_compiled_regex_helpers_in_markdown_and_section_validator():
     assert validator._fix_and_parse_json('{"a": 1, "b": [2, 3,],}') == {"a": 1, "b": [2, 3]}
     extracted = validator._extract_json_from_text('Here is the result:\n```json\n{"ok": true}\n```')
     assert extracted == {"ok": True}
-
-
-# ---------------------------------------------------------------------------
-# 6. Clean ModelClient Lifecycle Teardown
-# ---------------------------------------------------------------------------
 
 
 def test_threat_profile_generator_close_closes_client(monkeypatch):

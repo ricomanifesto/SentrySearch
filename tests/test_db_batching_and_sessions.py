@@ -36,11 +36,6 @@ ANALYST = AuthenticatedUser(
 )
 
 
-# ---------------------------------------------------------------------------
-# 1. Schema Check & Readiness Probe Consolidation
-# ---------------------------------------------------------------------------
-
-
 def test_require_schema_batches_set_config_and_all_table_column_checks_into_four_statements():
     executed_sql: list[str] = []
     expected_revisions = [(rev.version, rev.checksum) for rev in schema.REVISIONS]
@@ -146,7 +141,6 @@ def test_check_columns_executes_single_statement_on_sqlite_and_fails_on_missing_
 def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schema(monkeypatch):
     expected_revisions = [(rev.version, rev.checksum) for rev in schema.REVISIONS]
 
-    # 1. Connection failure -> (False, None).
     class DisconnectedEngine:
         @contextmanager
         def begin(self):
@@ -155,7 +149,6 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
 
     assert schema.probe_schema(cast(Any, DisconnectedEngine())) == (False, None)
 
-    # 2. Connected but schema incompatible -> (True, False).
     class IncompatibleConnection:
         invalidated = False
 
@@ -172,7 +165,6 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
 
     assert schema.probe_schema(cast(Any, IncompatibleEngine())) == (True, False)
 
-    # 3. Connection dropped mid-check -> (False, None).
     class DroppedConnection:
         invalidated = True
 
@@ -186,7 +178,6 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
 
     assert schema.probe_schema(cast(Any, DroppedEngine())) == (False, None)
 
-    # 4. Connected and compatible -> (True, True).
     class HealthyConnection:
         invalidated = False
 
@@ -203,7 +194,7 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
 
     assert schema.probe_schema(cast(Any, HealthyEngine())) == (True, True)
 
-    # 5. Unpatched default API readiness uses probe_readiness() without calling test_connection().
+    # Unpatched default API readiness uses probe_readiness() without calling test_connection().
     for target, attr in (
         (api_main.report_service, "test_connection"),
         (api_main.db_manager, "test_connection"),
@@ -224,11 +215,6 @@ def test_probe_schema_and_readiness_endpoint_distinguish_connectivity_from_schem
     assert api_main._probe_readiness_sync() == (True, True)
     response = asyncio.run(api_main.readiness_check())
     assert response == {"status": "ready", "database": "connected", "schema": "compatible"}
-
-
-# ---------------------------------------------------------------------------
-# 2. Read-Only Session Lifecycle & S3 Download Boundary
-# ---------------------------------------------------------------------------
 
 
 def test_database_manager_get_read_session_uses_autocommit_and_closes_without_commit():
@@ -554,11 +540,6 @@ def test_get_report_and_get_reports_batch_close_read_session_before_s3_downloads
     ]
 
 
-# ---------------------------------------------------------------------------
-# 3. Single-Session Pagination & Analytics Endpoints
-# ---------------------------------------------------------------------------
-
-
 def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkeypatch):
     now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
     sample_report = Report(
@@ -734,11 +715,6 @@ def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkey
     assert len(analytics_result["recent_activity"]) == 1
     assert dashboard_result["summary"]["total_reports"] == 1
     assert len(dashboard_result["recent_activity"]) == 1
-
-
-# ---------------------------------------------------------------------------
-# 4. Row-Lock Eager Loading, Batched Reconciliation Discovery & Admission Upsert
-# ---------------------------------------------------------------------------
 
 
 def test_locked_report_attaches_selectinload_for_all_seven_write_collections():

@@ -88,11 +88,6 @@ def _valid_report(
     return record
 
 
-# ---------------------------------------------------------------------------
-# A. Sibling Briefing Seed Ingestion
-# ---------------------------------------------------------------------------
-
-
 def test_validate_sibling_seeds_accepts_valid_producers_and_sets_boundary_flags():
     bundle = validate_sibling_seed_context(
         [
@@ -639,11 +634,6 @@ def test_render_sibling_seed_prompt_block_emits_hunting_focus_for_high_priority_
     )
     rendered_routine = render_sibling_seed_prompt_block(routine_only)
     assert "[orientation signal:" not in rendered_routine
-
-
-# ---------------------------------------------------------------------------
-# B. Prior Accepted Workspace Memory
-# ---------------------------------------------------------------------------
 
 
 def test_prior_workspace_context_accepts_legacy_scored_and_binary_rubric_reports():

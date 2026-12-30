@@ -49,11 +49,6 @@ CONNECTIONS_CONTRACT: dict[str, Any] = json.loads(
 )
 
 
-# ---------------------------------------------------------------------------
-# 1. Contract Conformance: reporting-connections-v1.json
-# ---------------------------------------------------------------------------
-
-
 def test_contract_constants_match_reporting_connections_v1() -> None:
     params = CONNECTIONS_CONTRACT["parameters"]
     norm = CONNECTIONS_CONTRACT["normalization_and_tokenization"]
@@ -125,11 +120,6 @@ def test_normalize_reporting_url_strips_default_ports_and_fragments() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# 2. Deterministic Operational Indicator Extraction
-# ---------------------------------------------------------------------------
-
-
 def test_extract_operational_indicators_admits_public_unicast_and_rejects_special_use() -> None:
     sha256_sample = "4a8f" * 16
     text = (
@@ -170,11 +160,6 @@ def test_extract_operational_indicators_admits_public_unicast_and_rejects_specia
         "vendor-sec.org",
     ):
         assert forbidden not in indicators
-
-
-# ---------------------------------------------------------------------------
-# 3. 30-Day Sibling Seed Thread Correlation
-# ---------------------------------------------------------------------------
 
 
 def _glinet_seed_payloads(*, include_shared_ip: bool = False) -> list[dict[str, Any]]:
@@ -502,11 +487,6 @@ def test_render_sibling_seed_prompt_block_includes_threads_when_correlated() -> 
     report = correlate_sibling_seed_threads(bundle)
     thread_block = render_sibling_seed_threads_prompt_block(report)
     assert "ORIENTATION ONLY" in thread_block
-
-
-# ---------------------------------------------------------------------------
-# 4. Read-Only 30-Day Post-Vintage Dossier Freshness Advisories
-# ---------------------------------------------------------------------------
 
 
 def _saved_glinet_report_record() -> dict[str, Any]:

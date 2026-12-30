@@ -467,16 +467,13 @@ def test_source_leads_endpoint_enforces_auth_ownership_status_and_content_policy
         SimpleNamespace(auth=SimpleNamespace(get_user=lambda _token: None)),
     )
 
-    # Unauthenticated request rejected.
     unauth = _run_request("GET", "/api/reports/rep-owned/source-leads", user=None)
     assert unauth.status_code in {401, 403}
 
-    # Another user cannot read owner's report.
     cross_owner = _run_request("GET", "/api/reports/rep-owned/source-leads", user=other_user)
     assert cross_owner.status_code == 404
     assert cross_owner.json()["detail"] == "Report not found"
 
-    # Generating and failed reports return 409.
     gen_resp = _run_request("GET", "/api/reports/rep-generating/source-leads", user=owner)
     assert gen_resp.status_code == 409
     assert gen_resp.json()["detail"] == "Source leads are only available for completed reports"
@@ -485,7 +482,6 @@ def test_source_leads_endpoint_enforces_auth_ownership_status_and_content_policy
     assert fail_resp.status_code == 409
     assert fail_resp.json()["detail"] == "Source leads are only available for completed reports"
 
-    # Content-policy-excluded report returns 404.
     policy_resp = _run_request("GET", "/api/reports/rep-excluded/source-leads", user=owner)
     assert policy_resp.status_code == 404
     assert policy_resp.json()["detail"] == "Report unavailable under content policy"

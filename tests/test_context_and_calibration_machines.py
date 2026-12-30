@@ -51,11 +51,6 @@ def _valid_prior_report(**overrides: Any) -> dict[str, Any]:
     return record
 
 
-# ---------------------------------------------------------------------------
-# 1. Sibling Seed Validation & Budget Gate State Machine
-# ---------------------------------------------------------------------------
-
-
 def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
     reason_cls = workspace_context.SeedRejectionReason
     bundle = workspace_context.validate_sibling_seed_context(
@@ -123,11 +118,6 @@ def test_validate_sibling_seeds_emits_typed_rejection_reasons() -> None:
     ]
     assert all(isinstance(item.reason, reason_cls) for item in bundle.rejected)
     assert bundle.rejected[1].reason == "unsupported_producer"
-
-
-# ---------------------------------------------------------------------------
-# 2. Prior-Report Context Eligibility State Machine
-# ---------------------------------------------------------------------------
 
 
 def test_evaluate_prior_report_eligibility_returns_specific_reasons() -> None:
@@ -221,11 +211,6 @@ def test_build_prior_workspace_context_filters_by_expected_user_id() -> None:
     assert context.excluded_count == 1
 
 
-# ---------------------------------------------------------------------------
-# 3. Judge-Analyst Calibration Confusion-Matrix State Machine
-# ---------------------------------------------------------------------------
-
-
 def test_calibration_state_machine_is_total_over_all_signals() -> None:
     outcome_cls = eval_calibration.CalibrationOutcome
     judge_cls = eval_calibration.JudgeGateSignal
@@ -309,11 +294,6 @@ def test_calibration_state_machine_is_total_over_all_signals() -> None:
     assert summary["calibrated_count"] == 1
     assert summary["uncalibrated_evaluated_count"] == 0
     assert summary["true_pass_count"] == 1
-
-
-# ---------------------------------------------------------------------------
-# 4. Workspace Context Speed & Call-Count Optimizations
-# ---------------------------------------------------------------------------
 
 
 def test_check_url_and_text_safety_skips_duplicate_unquote_promotion_scan(
@@ -429,11 +409,6 @@ def test_validate_public_http_url_parses_once_and_matches_source_url_helpers(
     assert urlsplit_calls == 1
     assert canonical == expected_canonical
     assert match_key == expected_match_key
-
-
-# ---------------------------------------------------------------------------
-# 5. Recommendation Integrity State Machine & Lazy Memoized Scanning
-# ---------------------------------------------------------------------------
 
 
 def test_recommendation_integrity_post_verification_gate() -> None:

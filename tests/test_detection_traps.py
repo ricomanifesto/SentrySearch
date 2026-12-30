@@ -101,7 +101,6 @@ def test_naive_rce_rule_fails_force_resource_source_and_parent_traps_while_harde
     assert any("word-boundary" in rec for rec in naive_res.hardening_recommendations)
     assert any("required_parent_images" in rec for rec in naive_res.hardening_recommendations)
 
-    # Evaluate hardened rule against malicious sample + exact same -Force:/Resource:/Source: traps + baselines.
     hardened_report = evaluate_rule_suite(
         [hardened],
         corpus=[malicious, *traps],
@@ -236,7 +235,6 @@ def test_benign_parent_baselines_and_predicate_validation():
     with pytest.raises(ValueError, match="Unsupported predicate operator"):
         DetectionPredicate(op="unknown_op", field="command_line", value="abc")
 
-    # Combinators all_of / any_of / not_of
     combo = DetectionPredicate(
         op="all_of",
         children=(
@@ -275,7 +273,6 @@ def test_offline_cli_json_markdown_fail_on_fp_and_malformed_schema(tmp_path: Pat
     malformed_path = tmp_path / "malformed.json"
     malformed_path.write_text("{not-valid-json", encoding="utf-8")
 
-    # 1. Naive rule with --format json and --fail-on-fp returns exit code 1.
     naive_proc = subprocess.run(
         [
             sys.executable,
@@ -297,7 +294,6 @@ def test_offline_cli_json_markdown_fail_on_fp_and_malformed_schema(tmp_path: Pat
     assert naive_json["total_false_positives"] >= 4
     assert naive_json["results"][0]["rule_id"] == "naive-rce-substring"
 
-    # 2. Hardened rule with --format markdown and --fail-on-fp returns exit code 0.
     hardened_proc = subprocess.run(
         [
             sys.executable,
@@ -321,7 +317,6 @@ def test_offline_cli_json_markdown_fail_on_fp_and_malformed_schema(tmp_path: Pat
     assert "`hardened-w3wp-rce-prefix`" in hardened_proc.stdout
     assert "100.00%" in hardened_proc.stdout
 
-    # 3. Malformed JSON returns exit code 2 with concise stderr error.
     bad_proc = subprocess.run(
         [sys.executable, str(CLI_SCRIPT), "--rules", str(malformed_path)],
         capture_output=True,

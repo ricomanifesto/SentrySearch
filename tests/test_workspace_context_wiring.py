@@ -305,11 +305,6 @@ def _api_request(method: str, path: str, **kwargs):
     return asyncio.run(run())
 
 
-# ---------------------------------------------------------------------------
-# 1. Stateless Byte-Identical Prompt Parity & Seed Renderer Contract
-# ---------------------------------------------------------------------------
-
-
 def test_render_sibling_seed_prompt_block_contract():
     empty_bundle = validate_sibling_seed_context([])
     assert empty_bundle.admitted == ()
@@ -355,11 +350,6 @@ def test_stateless_generation_prompts_are_byte_identical_to_baseline(
 
     assert sorted(prompts_baseline["research"]) == sorted(prompts_empty_ctx["research"])
     assert prompts_baseline["synthesis"] == prompts_empty_ctx["synthesis"]
-
-
-# ---------------------------------------------------------------------------
-# 2. Prior Workspace Recall Wiring & Graceful Degradation
-# ---------------------------------------------------------------------------
 
 
 def test_prior_workspace_recall_filters_owner_and_eligibility_and_records_run_metadata(
@@ -443,7 +433,6 @@ def test_prior_workspace_recall_filters_owner_and_eligibility_and_records_run_me
     assert plan["questionSignals"] == [1, 1, 1]
     assert "avoid redundant citations" in recorded_prompts["synthesis"][0]
 
-    # GenerationRun initialization stage metadata records prior_workspace_reports=1.
     assert generator.last_run is not None
     assert generator.last_run.stages["initialization"].metadata["prior_workspace_reports"] == 1
 
@@ -470,11 +459,6 @@ def test_prior_workspace_loader_degrades_gracefully_on_storage_error(
     for prompt in recorded_prompts["research"]:
         assert "PRIOR ACCEPTED WORKSPACE CONTEXT" not in prompt
     reports.finalize_report.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# 3. API ReportCreate seed_context Fail-Closed Validation, Persistence & Worker
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -655,7 +639,6 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
     runtime.fail.assert_not_called()
     runtime.complete.assert_called_once()
 
-    # Prompts received the sibling seed orientation block.
     assert len(recorded_prompts["research"]) == 3
     for prompt in recorded_prompts["research"]:
         assert "https://nvd.nist.gov/vuln/detail/CVE-2026-1111" in prompt
@@ -673,7 +656,6 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
         src["url"] for src in completed_row["web_sources"]
     ]
 
-    # GenerationRun initialization stage metadata recorded seed_items_admitted=1.
     assert generator.last_run is not None
     assert generator.last_run.stages["initialization"].metadata["seed_items_admitted"] == 1
 
