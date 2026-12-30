@@ -4,6 +4,7 @@ Markdown generator for converting threat intelligence JSON to readable format
 
 import logging
 import re
+from itertools import pairwise
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -364,6 +365,46 @@ def _markdown_lines(markdown: str) -> list[str]:
     return re.split(r"(?<=\n)|(?<=\r)(?!\n)", markdown)
 
 
+_SECTION_HEADING = re.compile(r"#{1,2}(?=[ \t\r\n]|$)")
+_CODE_FENCE = re.compile(r"`{3,}(?=[^`]*$)|~{3,}")
+_UNDERLINE = re.compile(r" {0,3}(?:-+|=+)[ \t]*[\r\n]*$")
+# HTML blocks, and headings or fences that may belong to a list item above them.
+_NEEDS_PARSER = re.compile(r"<| {1,3}(?:<|```|~~~|#{1,2}(?:[ \t\r\n]|$))")
+
+
+def _top_level_headings(markdown: str, lines: list[str]) -> list[tuple[int, int]]:
+    """Return the level and line of each top-level h1 and h2, as the Markdown parser sees them.
+
+    Parsing a saved report takes most of the time needed to show it. Reports as we write
+    them keep headings and fences at the start of a line, where the line alone decides.
+    Anything that depends on its surroundings goes to the parser.
+    """
+    headings: list[tuple[int, int]] = []
+    closing_fence: re.Pattern[str] | None = None
+    after_text = False
+    for number, line in enumerate(lines):
+        if closing_fence:
+            if closing_fence.match(line):
+                closing_fence = None
+            continue
+        if _NEEDS_PARSER.match(line) or (after_text and _UNDERLINE.match(line)):
+            return [
+                (int(block.tag[1]), block.map[0])
+                for block in MarkdownIt("commonmark").disable("inline").parse(markdown)
+                if block.type == "heading_open"
+                and block.map
+                and not block.level
+                and block.tag in {"h1", "h2"}
+            ]
+        if heading := _SECTION_HEADING.match(line):
+            headings.append((heading.end(), number))
+        elif fence := _CODE_FENCE.match(line):
+            marker = fence.group()
+            closing_fence = re.compile(rf" {{0,3}}{marker[0]}{{{len(marker)},}}[ \t]*[\r\n]*$")
+        after_text = closing_fence is None and bool(line.strip(" \t\r\n"))
+    return headings
+
+
 def without_evaluation_markdown(markdown: str) -> str:
     """Hide generated scores while retaining narrative and following source sections."""
     if "**Quality " not in markdown and "## Quality Assessment Report" not in markdown:
@@ -372,37 +413,30 @@ def without_evaluation_markdown(markdown: str) -> str:
     # Block positions let us slice the original text without rewriting citations
     # or treating headings in quotes and fenced examples as report sections.
     lines = _markdown_lines(markdown)
-    blocks = MarkdownIt("commonmark").disable("inline").parse(markdown)
-    header = True
-    appendix_start = None
+    headings = _top_level_headings(markdown, lines)
+    header_end = next((start for level, start in headings if level == 2), len(lines))
     omitted: list[tuple[int, int]] = []
-    for block in blocks:
+    header = "".join(lines[:header_end])
+    for block in MarkdownIt("commonmark").disable("inline").parse(header):
         if block.level or not block.map:
             continue
-        start, end = block.map
         if block.type == "hr":
-            header = False
-        elif block.type == "heading_open" and block.tag in {"h1", "h2"}:
-            if appendix_start is not None:
-                omitted.append((appendix_start, start))
-                appendix_start = None
-            if block.tag == "h2":
-                header = False
-                if (
-                    lines[start].rstrip() == "## Quality Assessment Report"
-                    and start + 2 < len(lines)
-                    and lines[start + 2].rstrip() == "### Summary"
-                ):
-                    appendix_start = start
-        elif header and block.type == "paragraph_open" and end == start + 1:
+            break
+        start, end = block.map
+        if block.type == "paragraph_open" and end == start + 1:
             if lines[start].startswith(("**Quality Gate**: ", "**Quality Score**: ")):
                 if end < len(lines) and not lines[end].strip():
                     end += 1
                 omitted.append((start, end))
-    if appendix_start is not None:
-        if appendix_start and not lines[appendix_start - 1].strip():
-            appendix_start -= 1
-        omitted.append((appendix_start, len(lines)))
+    for (_, start), (_, end) in pairwise([*headings, (0, len(lines))]):
+        if (
+            lines[start].rstrip() == "## Quality Assessment Report"
+            and start + 2 < len(lines)
+            and lines[start + 2].rstrip() == "### Summary"
+        ):
+            if end == len(lines) and start and not lines[start - 1].strip():
+                start -= 1
+            omitted.append((start, end))
     for start, end in reversed(omitted):
         del lines[start:end]
     return "".join(lines)
@@ -434,17 +468,15 @@ _APPENDICES = ("## Quality Assessment Report", "## Comprehensive Web Search Sour
 def _profile_sections(markdown: str, lines: list[str]) -> dict[str, int]:
     """Locate unique top-level sections, ignoring headings in quoted and fenced examples."""
     starts: dict[str, int] = {}
-    for block in MarkdownIt("commonmark").disable("inline").parse(markdown):
-        if block.level or not block.map or block.type != "heading_open":
-            continue
-        start = block.map[0]
-        if block.tag == "h1" and start != 0:
-            return {}
-        if block.tag == "h2":
-            heading = lines[start].rstrip()
-            if heading in starts:
+    for level, start in _top_level_headings(markdown, lines):
+        if level == 1:
+            if start != 0:
                 return {}
-            starts[heading] = start
+            continue
+        heading = lines[start].rstrip()
+        if heading in starts:
+            return {}
+        starts[heading] = start
     return starts
 
 
