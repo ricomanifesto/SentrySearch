@@ -31,7 +31,6 @@ export type SourceFocusEnvironment = {
   mode: 'initial' | 'navigate';
   /** The target already received focus for this jump and the reader has since moved elsewhere. */
   readerMovedOn?: boolean;
-  margin?: number;
 };
 
 export type SourceFocusOutcome = 'focused' | 'highlighted-only' | 'cleared' | 'missing';
@@ -42,7 +41,6 @@ export type SourceRecheckEnvironment = {
   getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   activeElement: ActiveFocusLike;
   viewportHeight: number;
-  margin?: number;
 };
 
 export type SourceRecheckOutcome = 'scrolled' | 'visible' | 'skipped';
@@ -69,7 +67,6 @@ export type SourceRecheckSchedulerHost<TTimer = ReturnType<typeof setTimeout> | 
   cancelFrame: (id: number) => void;
   setTimer: (cb: () => void, ms: number) => TTimer;
   clearTimer: (id: TTimer) => void;
-  margin?: number;
 };
 
 const SETTLE_FALLBACK_DELAYS_MS = [120, 350] as const;
@@ -223,7 +220,7 @@ export function focusSourceTarget(
   }
 
   const scrollContainer = env.getScrollContainer?.(target) ?? null;
-  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer);
+  scrollSourceIntoViewIfClipped(target, env.viewportHeight, 16, scrollContainer);
   target.focus({ preventScroll: true });
   return 'focused';
 }
@@ -243,7 +240,7 @@ export function recheckInitialSourceVisibility(
   }
 
   const scrollContainer = env.getScrollContainer?.(target) ?? null;
-  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer)
+  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, 16, scrollContainer)
     ? 'scrolled'
     : 'visible';
 }
@@ -308,7 +305,6 @@ export function scheduleInitialSourceRecheck<TTimer = ReturnType<typeof setTimeo
         getScrollContainer: host.getScrollContainer,
         activeElement: host.getActiveElement(),
         viewportHeight: host.getViewportHeight(),
-        margin: host.margin,
       });
       if (stopAfter || outcome === 'skipped') {
         stop();

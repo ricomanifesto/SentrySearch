@@ -3,7 +3,6 @@
 import React from 'react';
 
 import type {
-  AnalystDispositionEvent,
   ReportDetail,
   StoredAnalystDisposition,
 } from '@/lib/api-contracts';
@@ -29,16 +28,13 @@ export type HitstopTimerHandles = {
   release: ReturnType<typeof setTimeout> | null;
 };
 
-export function clearHitstopTimers(
-  timers: HitstopTimerHandles,
-  cancelTimer: typeof clearTimeout = clearTimeout,
-): void {
+export function clearHitstopTimers(timers: HitstopTimerHandles): void {
   if (timers.freeze !== null) {
-    cancelTimer(timers.freeze);
+    clearTimeout(timers.freeze);
     timers.freeze = null;
   }
   if (timers.release !== null) {
-    cancelTimer(timers.release);
+    clearTimeout(timers.release);
     timers.release = null;
   }
 }
@@ -51,28 +47,19 @@ export function prefersReducedMotion(): boolean {
 export function triggerHitstopBeat(
   timers: HitstopTimerHandles,
   setPhase: (phase: HitstopPhase) => void,
-  options: {
-    isReducedMotion?: () => boolean;
-    schedule?: typeof setTimeout;
-    cancelTimer?: typeof clearTimeout;
-  } = {},
 ): void {
-  const isReducedMotion = options.isReducedMotion ?? prefersReducedMotion;
-  const schedule = options.schedule ?? setTimeout;
-  const cancelTimer = options.cancelTimer ?? clearTimeout;
+  clearHitstopTimers(timers);
 
-  clearHitstopTimers(timers, cancelTimer);
-
-  if (isReducedMotion()) {
+  if (prefersReducedMotion()) {
     setPhase('idle');
     return;
   }
 
   setPhase('freeze');
-  timers.freeze = schedule(() => {
+  timers.freeze = setTimeout(() => {
     timers.freeze = null;
     setPhase('release');
-    timers.release = schedule(() => {
+    timers.release = setTimeout(() => {
       timers.release = null;
       setPhase('idle');
     }, HITSTOP_RELEASE_MS);
@@ -121,10 +108,6 @@ function recordingFailureMessage(failed: boolean, unconfirmed: boolean): string 
   return failed
     ? 'This attempt was not recorded, and an earlier one could not be confirmed. Check any judgment history below before you record it again.'
     : 'The page could not confirm whether the judgment was recorded. Check any judgment history below before you record it again.';
-}
-
-function dispositionEventLabel(event: AnalystDispositionEvent): string {
-  return `${getAnalystDispositionLabel(event.disposition)} · evaluation ${event.evaluation_attempt}`;
 }
 
 export function AnalystDispositionPanel({
@@ -299,7 +282,7 @@ export function AnalystDispositionPanel({
               <li key={event.id} className="py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={`rounded-md px-2 py-0.5 text-sm font-medium ${getAnalystDispositionClasses(event.disposition)}`}>
-                    {dispositionEventLabel(event)}
+                    {`${getAnalystDispositionLabel(event.disposition)} · evaluation ${event.evaluation_attempt}`}
                   </span>
                   <span className="text-sm text-zinc-500">{formatDate(event.created_at)}{event.is_current ? ' · current vintage' : ' · historical'}</span>
                 </div>
