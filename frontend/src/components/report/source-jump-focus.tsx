@@ -55,6 +55,13 @@ function focusSourceHeadingInRail(onlyWhenInRail: boolean): void {
 export function SourceJumpFocus() {
   useEffect(() => {
     let cancelInitialRecheck: (() => void) | null = null;
+    let railRestoreFrameId: number | null = null;
+    const cancelRailRestoreFrame = () => {
+      if (railRestoreFrameId !== null) {
+        window.cancelAnimationFrame(railRestoreFrameId);
+        railRestoreFrameId = null;
+      }
+    };
     let pendingRailScrollRestore: {
       hash: string;
       scrollX: number;
@@ -99,26 +106,47 @@ export function SourceJumpFocus() {
     const handleHashChange = () => {
       cancelInitialRecheck?.();
       cancelInitialRecheck = null;
+      cancelRailRestoreFrame();
       const { hash } = window.location;
-      if (
+      const restore =
         pendingRailScrollRestore &&
         pendingRailScrollRestore.hash === hash &&
         Date.now() - pendingRailScrollRestore.at < RAIL_RESTORE_WINDOW_MS
-      ) {
-        window.scrollTo(pendingRailScrollRestore.scrollX, pendingRailScrollRestore.scrollY);
-      }
+          ? pendingRailScrollRestore
+          : null;
       pendingRailScrollRestore = null;
+
+      if (restore) {
+        window.scrollTo(restore.scrollX, restore.scrollY);
+      }
 
       if (hash === SOURCE_HEADING_HASH) {
         runSourceFocus('', 'navigate');
         focusSourceHeadingInRail(true);
-        return;
+      } else {
+        const readerMovedOn =
+          focusedHash === hash && document.activeElement?.id !== parseSourceHash(hash);
+        focusedHash = null;
+        runSourceFocus(hash, 'navigate', readerMovedOn);
       }
 
-      const readerMovedOn =
-        focusedHash === hash && document.activeElement?.id !== parseSourceHash(hash);
-      focusedHash = null;
-      runSourceFocus(hash, 'navigate', readerMovedOn);
+      if (restore) {
+        // Preserve whatever window scroll position settled after rail-aware visibility recovery:
+        // - Pinned rails keep window.scrollY === restore.scrollY.
+        // - Unpinned rails that had to scroll the window to unclip a below-the-fold target keep
+        //   that revealed scroll position instead of snapping back off-screen.
+        const settledX = window.scrollX;
+        const settledY = window.scrollY;
+        railRestoreFrameId = window.requestAnimationFrame(() => {
+          railRestoreFrameId = null;
+          if (
+            window.location.hash === restore.hash &&
+            (window.scrollX !== settledX || window.scrollY !== settledY)
+          ) {
+            window.scrollTo(settledX, settledY);
+          }
+        });
+      }
     };
 
     const handleSourceLinkClick = (event: MouseEvent) => {
@@ -145,6 +173,8 @@ export function SourceJumpFocus() {
       if (!sourceTargetId && !isHeading) {
         return;
       }
+
+      cancelRailRestoreFrame();
 
       if (hrefHash === window.location.hash) {
         event.preventDefault();
@@ -178,6 +208,7 @@ export function SourceJumpFocus() {
     document.addEventListener('click', handleSourceLinkClick);
     return () => {
       cancelInitialRecheck?.();
+      cancelRailRestoreFrame();
       document.removeEventListener('focusin', handleFocusIn);
       window.removeEventListener('hashchange', handleHashChange);
       document.removeEventListener('click', handleSourceLinkClick);

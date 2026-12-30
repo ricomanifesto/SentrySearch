@@ -96,17 +96,21 @@ export function findScrollableAncestor(element: unknown): SourceScrollContainer 
     return null;
   }
   let current = element.parentElement;
+  let stickyAncestor: SourceScrollContainer | null = null;
   while (current && current !== document.body && current !== document.documentElement) {
-    const overflowY = window.getComputedStyle(current).overflowY;
+    const style = window.getComputedStyle(current);
     if (
-      (overflowY === 'auto' || overflowY === 'scroll') &&
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
       current.scrollHeight > current.clientHeight
     ) {
       return current;
     }
+    if (!stickyAncestor && style.position === 'sticky') {
+      stickyAncestor = current;
+    }
     current = current.parentElement;
   }
-  return null;
+  return stickyAncestor;
 }
 
 export function isScrollContainerInViewport(
@@ -114,7 +118,7 @@ export function isScrollContainerInViewport(
   viewportHeight: number,
   margin = 16,
 ): boolean {
-  if (!scrollContainer || scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+  if (!scrollContainer) {
     return false;
   }
   const containerRect = scrollContainer.getBoundingClientRect();
@@ -131,28 +135,52 @@ export function scrollSourceIntoViewIfClipped(
   const rect = target.getBoundingClientRect();
 
   if (scrollContainer && isScrollContainerInViewport(scrollContainer, viewportHeight, margin)) {
-    const containerRect = scrollContainer.getBoundingClientRect();
-    const visibleTop = Math.max(margin, containerRect.top + margin);
-    const visibleBottom = Math.min(viewportHeight - margin, containerRect.bottom - margin);
-    if (alignToTop) {
-      if (Math.abs(rect.top - visibleTop) <= 1) {
+    if (scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+      // Non-overflowing pinned rail already visible in viewport: avoid yanking window scroll
+      // when the target itself already sits within the viewport bounds.
+      if (rect.top >= margin && rect.bottom <= viewportHeight - margin) {
         return false;
       }
-      scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (rect.top - visibleTop));
+    } else {
+      const containerRect = scrollContainer.getBoundingClientRect();
+      const visibleTop = Math.max(margin, containerRect.top + margin);
+      const visibleBottom = Math.min(viewportHeight - margin, containerRect.bottom - margin);
+      const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+      const beforeScrollTop = scrollContainer.scrollTop;
+      let desiredDelta = 0;
+
+      if (alignToTop) {
+        if (Math.abs(rect.top - visibleTop) > 1) {
+          desiredDelta = rect.top - visibleTop;
+        }
+      } else if (rect.top < visibleTop) {
+        desiredDelta = rect.top - visibleTop;
+      } else if (rect.bottom > visibleBottom) {
+        desiredDelta = rect.bottom - visibleBottom;
+      }
+
+      let appliedDelta = 0;
+      if (desiredDelta !== 0) {
+        const nextScrollTop = Math.min(maxScrollTop, Math.max(0, beforeScrollTop + desiredDelta));
+        scrollContainer.scrollTop = nextScrollTop;
+        appliedDelta = nextScrollTop - beforeScrollTop;
+      }
+
+      const predictedTop = rect.top - appliedDelta;
+      const predictedBottom = rect.bottom - appliedDelta;
+      if (predictedTop >= margin && predictedBottom <= viewportHeight - margin) {
+        return appliedDelta !== 0;
+      }
+      // Clamping scrollContainer.scrollTop still left the target outside the viewport (for
+      // example, an unpinned sticky rail whose bottom extends past viewportHeight at scrollY=0).
+      // Fall through to window scroll so the target becomes fully visible on the first jump.
+      if (predictedTop < margin) {
+        target.scrollIntoView({ block: 'start', behavior: 'auto' });
+        return true;
+      }
+      target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
       return true;
     }
-    if (rect.top < visibleTop) {
-      scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (rect.top - visibleTop));
-      return true;
-    }
-    if (rect.bottom > visibleBottom) {
-      scrollContainer.scrollTop = Math.max(
-        0,
-        scrollContainer.scrollTop + (rect.bottom - visibleBottom),
-      );
-      return true;
-    }
-    return false;
   }
 
   if (alignToTop || rect.top < margin) {

@@ -436,6 +436,18 @@ test('readers reach findings in the first screen before supporting sections on p
 });
 
 test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipped source jumps, and reveals sources from the outline without losing scroll position', async () => {
+  const watchHashSettled = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          window.addEventListener(
+            'hashchange',
+            () => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())),
+            { once: true },
+          );
+        }),
+    );
+
   for (const path of ['/reports/long', '/sample']) {
     const isSample = path === '/sample';
     const page = await open(path, isSample);
@@ -454,7 +466,10 @@ test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipp
     // Clicking "Review sources" / "Sources" in the desktop outline reveals #source-evidence-heading
     // and #source-S1 inside the sticky rail without yanking window.scrollY back to the top.
     const outline = page.locator('[data-contract="Report.OutlineTree.v1"]');
-    await outline.getByRole('link', { name: isSample ? 'Sources' : 'Review sources', exact: true }).click();
+    await Promise.all([
+      watchHashSettled(page),
+      outline.getByRole('link', { name: isSample ? 'Sources' : 'Review sources', exact: true }).click(),
+    ]);
     await page.waitForFunction(() => {
       const aside = document.getElementById('source-evidence')!;
       const heading = document.getElementById('source-evidence-heading')!;
@@ -463,6 +478,8 @@ test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipp
       const headingRect = heading.getBoundingClientRect();
       const s1Rect = s1.getBoundingClientRect();
       return (
+        window.location.hash === '#source-evidence-heading' &&
+        document.activeElement?.id === 'source-evidence-heading' &&
         headingRect.top >= asideRect.top - 1 &&
         headingRect.bottom <= asideRect.bottom + 1 &&
         s1Rect.top >= asideRect.top - 1 &&
@@ -471,7 +488,7 @@ test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipp
     });
     const scrollAfterOutline = await page.evaluate(() => window.scrollY);
     assert.ok(
-      Math.abs(scrollAfterOutline - scrollBefore) <= 24,
+      Math.abs(scrollAfterOutline - scrollBefore) <= 2,
       `${path}: outline Sources jump yanked window.scrollY from ${scrollBefore} to ${scrollAfterOutline}`,
     );
 
@@ -483,21 +500,24 @@ test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipp
       await s12Link.scrollIntoViewIfNeeded();
       const scrollBeforeS12 = await page.evaluate(() => window.scrollY);
       assert.ok(scrollBeforeS12 >= 800, `Expected scrolled narrative before [S12] click, got ${scrollBeforeS12}`);
-      await s12Link.click();
+      await Promise.all([watchHashSettled(page), s12Link.click()]);
       await page.waitForFunction(() =>
         document.activeElement?.id === 'source-S12' &&
         document.activeElement.getAttribute('data-active-source') === 'true',
       );
       const scrollAfterS12 = await page.evaluate(() => window.scrollY);
       assert.ok(
-        Math.abs(scrollAfterS12 - scrollBeforeS12) <= 24,
+        Math.abs(scrollAfterS12 - scrollBeforeS12) <= 2,
         `[S12] jump yanked window.scrollY from ${scrollBeforeS12} to ${scrollAfterS12}`,
       );
 
       const s1Link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S1"]').nth(5);
       await s1Link.scrollIntoViewIfNeeded();
-      await s1Link.click();
-      await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+      await Promise.all([watchHashSettled(page), s1Link.click()]);
+      await page.waitForFunction(() =>
+        document.activeElement?.id === 'source-S1' &&
+        document.activeElement.getAttribute('data-active-source') === 'true',
+      );
 
       // Scroll the rail downward so #source-S1 sits clipped above the rail's 80px top edge (around y=30).
       await page.evaluate(() => {
@@ -520,9 +540,59 @@ test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipp
       });
       const scrollAfterSameHash = await page.evaluate(() => window.scrollY);
       assert.ok(
-        Math.abs(scrollAfterSameHash - scrollBeforeSameHash) <= 24,
+        Math.abs(scrollAfterSameHash - scrollBeforeSameHash) <= 2,
         `Same-hash [S1] recovery yanked window.scrollY from ${scrollBeforeSameHash} to ${scrollAfterSameHash}`,
       );
+    } else {
+      // Tall-monitor viewport where the sticky rail fits without internal overflow:
+      // clicking a citation while pinned preserves window.scrollY without yanking to top-20.
+      await page.setViewportSize({ width: 1440, height: 1500 });
+      await page.evaluate(() => window.scrollTo(0, 600));
+      await page.waitForFunction(() => window.scrollY >= 400);
+      const tallScrollBefore = await page.evaluate(() => window.scrollY);
+      const s3Link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S3"]').first();
+      await s3Link.scrollIntoViewIfNeeded();
+      const tallScrollReady = await page.evaluate(() => window.scrollY);
+      await Promise.all([watchHashSettled(page), s3Link.click()]);
+      await page.waitForFunction(() =>
+        document.activeElement?.id === 'source-S3' &&
+        document.activeElement.getAttribute('data-active-source') === 'true',
+      );
+      const tallScrollAfter = await page.evaluate(() => window.scrollY);
+      assert.ok(
+        tallScrollBefore >= 400 && Math.abs(tallScrollAfter - tallScrollReady) <= 2,
+        `/sample tall viewport: [S3] jump yanked window.scrollY from ${tallScrollReady} to ${tallScrollAfter}`,
+      );
+
+      // Unpinned sticky rail at scrollY=0 (both non-overflowing 1440×1500 and overflowing 1280×1000):
+      // clicking [S3] on the first jump must reveal #source-S3 fully inside [0, innerHeight].
+      for (const viewport of [
+        { width: 1440, height: 1500 },
+        { width: 1280, height: 1000 },
+      ]) {
+        const freshSample = await open('/sample', true);
+        await freshSample.setViewportSize(viewport);
+        await freshSample.locator('[data-contract="Report.OutlineTree.v1"]').waitFor();
+        await freshSample.evaluate(() => window.scrollTo(0, 0));
+        await freshSample.waitForFunction(() => window.scrollY === 0);
+        const firstS3Link = freshSample
+          .locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S3"]')
+          .first();
+        await Promise.all([watchHashSettled(freshSample), firstS3Link.click()]);
+        await freshSample.waitForFunction(() =>
+          document.activeElement?.id === 'source-S3' &&
+          document.activeElement.getAttribute('data-active-source') === 'true',
+        );
+        const s3Bounds = await freshSample.evaluate(() => {
+          const rect = document.getElementById('source-S3')!.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, vh: window.innerHeight };
+        });
+        assert.ok(
+          s3Bounds.top >= 0 && s3Bounds.bottom <= s3Bounds.vh,
+          `/sample unpinned ${viewport.width}×${viewport.height}: #source-S3 clipped (${JSON.stringify(s3Bounds)})`,
+        );
+        await freshSample.close();
+      }
     }
 
     await page.close();
