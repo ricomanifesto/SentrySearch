@@ -10,7 +10,6 @@ import {
   LocalReportCache,
   REPORT_REPLICA_DB_NAME,
   REPORT_REPLICA_STORE_NAME,
-  buildReportVintageStamp,
   buildSummaryVintageStamp,
   matchesSummaryVintage,
 } from '../src/lib/local-report-cache';
@@ -475,24 +474,6 @@ test('enforces 24h default TTL expiry and 200-entry bounded retention evicting o
 test('computes deterministic vintage stamps and reconciles or clears entries accurately', async () => {
   const idb = createMockReplicaIndexedDB();
   const cache = new LocalReportCache({ idbFactory: idb.factory });
-
-  const base = makeReport({ id: 'r-vintage' });
-  const baseStamp = buildReportVintageStamp(base);
-  assert.equal(baseStamp, buildReportVintageStamp(makeReport({ id: 'r-vintage' })));
-
-  // Any vintage field change alters the stamp
-  assert.notEqual(baseStamp, buildReportVintageStamp(makeReport({ id: 'r-vintage', evaluation_attempts: 2 })));
-  assert.notEqual(baseStamp, buildReportVintageStamp(makeReport({ id: 'r-vintage', analyst_disposition: 'rejected' })));
-  assert.notEqual(baseStamp, buildReportVintageStamp(makeReport({ id: 'r-vintage', eligible_for_handoff: false })));
-  assert.notEqual(
-    baseStamp,
-    buildReportVintageStamp(
-      makeReport({
-        id: 'r-vintage',
-        current_disposition: { ...base.current_disposition!, id: 'disp-2' },
-      }),
-    ),
-  );
 
   // Store 3 entries for user-a and 1 for user-b
   const rSame = makeReport({ id: 'r-same' });

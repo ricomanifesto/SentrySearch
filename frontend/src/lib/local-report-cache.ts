@@ -32,7 +32,6 @@ export interface LocalReportCacheEntry {
   reportId: string;
   cachedAt: number;
   includeContent: boolean;
-  vintage: string;
   summaryVintage: string;
   report: ReportDetail;
 }
@@ -94,19 +93,6 @@ export function buildSummaryVintageStamp(summary: Report): string {
     summary.review_status ?? 'needs_evaluation',
     summary.analyst_disposition ?? 'unreviewed',
     summary.eligible_for_handoff === true,
-  ]);
-}
-
-export function buildReportVintageStamp(report: ReportDetail): string {
-  return JSON.stringify([
-    normalizeVintageStatus(report.status),
-    report.evaluation_attempts ?? 0,
-    report.evaluation_status ?? 'unrecorded',
-    normalizeVintageVerdict(report),
-    report.review_status ?? 'needs_evaluation',
-    report.analyst_disposition ?? 'unreviewed',
-    report.current_disposition?.id ?? null,
-    report.eligible_for_handoff === true,
   ]);
 }
 
@@ -506,7 +492,6 @@ export class LocalReportCache {
         reportId: cloned.id,
         cachedAt: nowMs,
         includeContent: Boolean(includeContent),
-        vintage: buildReportVintageStamp(cloned),
         summaryVintage: buildSummaryVintageStamp(cloned),
         report: cloned,
       });
