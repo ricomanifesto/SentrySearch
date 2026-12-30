@@ -264,13 +264,77 @@ def test_correlate_sibling_seed_threads_links_13d_glinet_progression_across_prod
     reversed_report = correlate_sibling_seed_threads(reversed_bundle)
     assert reversed_report == report
 
-    # Serialized threads keep the orientation-only flags.
-    serialized = serialize_sibling_seed_thread_report(report)
-    assert len(serialized["threads"]) == 1
-    for raw_thread in serialized["threads"]:
-        assert raw_thread["orientation_only"] is True
-        assert raw_thread["admissible_as_direct_evidence"] is False
-        assert raw_thread["requires_live_snapshot_capture"] is True
+    # The serialized thread is what the prompt shows, so check all of it.
+    digest, grc, insight = _glinet_seed_payloads(include_shared_ip=False)
+
+    def expected_seed(payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **payload,
+            "match_key": payload["source_url"].removeprefix("https://"),
+            "published_at": payload["published_at"].replace("Z", "+00:00"),
+        }
+
+    def expected_edge(
+        newer: dict[str, Any],
+        earlier: dict[str, Any],
+        days_apart: int,
+        shared_terms: list[str],
+        corroborating_terms: list[str],
+    ) -> dict[str, Any]:
+        return {
+            "newer_source_url": newer["source_url"],
+            "newer_match_key": newer["source_url"].removeprefix("https://"),
+            "newer_producer": newer["producer"],
+            "earlier_source_url": earlier["source_url"],
+            "earlier_match_key": earlier["source_url"].removeprefix("https://"),
+            "earlier_producer": earlier["producer"],
+            "basis": "inferred_30d_thread",
+            "epistemic_label": "Earlier related coverage (30d)",
+            "days_apart": days_apart,
+            "shared_terms": shared_terms,
+            "corroborating_terms": corroborating_terms,
+        }
+
+    flags = {
+        "epistemic_disclosure": report.epistemic_disclosure,
+        "orientation_only": True,
+        "admissible_as_direct_evidence": False,
+        "requires_live_snapshot_capture": True,
+    }
+    assert serialize_sibling_seed_thread_report(report) == {
+        **flags,
+        "window_days": 30,
+        "threads": [
+            {
+                **flags,
+                "thread_id": thread.thread_id,
+                "days_span": 13,
+                "earliest_published_at": "2026-11-22T18:45:37+00:00",
+                "latest_published_at": "2026-12-05T15:05:15+00:00",
+                "producers": ["grcinsight", "sentrydigest", "sentryinsight"],
+                "bases": ["inferred_30d_thread"],
+                "shared_terms": ["GL.iNet", "GoodCloud"],
+                "seeds": [expected_seed(payload) for payload in (digest, grc, insight)],
+                "edges": [
+                    expected_edge(
+                        grc,
+                        digest,
+                        1,
+                        ["GL.iNet", "GoodCloud"],
+                        ["device", "kvm", "management", "remote", "router"],
+                    ),
+                    expected_edge(insight, grc, 12, ["GL.iNet"], ["router"]),
+                    expected_edge(
+                        insight,
+                        digest,
+                        13,
+                        ["GL.iNet"],
+                        ["customer", "reverse", "router", "shell"],
+                    ),
+                ],
+            }
+        ],
+    }
 
 
 def test_correlate_sibling_seed_threads_supports_all_four_explicit_bases() -> None:
