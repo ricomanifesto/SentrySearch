@@ -97,11 +97,7 @@ class EvaluationLifecycleState:
                 quality_score=quality_score,
                 quality_assessment=quality_assessment,
             ),
-            evaluation_lease_id=(
-                str(report.evaluation_lease_id)
-                if getattr(report, "evaluation_lease_id", None) is not None
-                else None
-            ),
+            evaluation_lease_id=getattr(report, "evaluation_lease_id", None),
             evaluation_lease_expires_at=getattr(report, "evaluation_lease_expires_at", None),
             evaluation_attempts=int(getattr(report, "evaluation_attempts", None) or 0),
             evaluation_recoveries=int(getattr(report, "evaluation_recoveries", None) or 0),

@@ -117,10 +117,6 @@ class ReaderStateMaintenance:
                 count += 1
         return count
 
-    @classmethod
-    def _source_count(cls, report: Report) -> int:
-        return cls._source_count_from_values(report.web_sources, report.threat_data)
-
     # Retained records keep some reader-state inputs inside the profile. The
     # stored state uses the same fallbacks as the API's read projection.
 
@@ -195,7 +191,7 @@ class ReaderStateMaintenance:
             ),
             quality_score=quality_score,
             quality_assessment=quality_assessment,
-            source_count=cls._source_count(report),
+            source_count=cls._source_count_from_values(report.web_sources, report.threat_data),
             evidence_admissibility_status=cls._evidence_status(report),
             analyst_disposition=analyst_disposition or cls._current_disposition(report),
         )
@@ -501,10 +497,6 @@ class ReaderStateMaintenance:
         """
         Categorize a tool/threat into category and threat_type based on tool name and metadata.
 
-        Args:
-            tool_name: Name of the tool/threat to categorize
-            threat_data: Optional threat intelligence data for more accurate categorization
-
         Returns:
             tuple: (category, threat_type) where:
                 - category: 'malware', 'threat_group', 'legitimate_software', or 'unknown'
@@ -553,8 +545,6 @@ class ReaderStateMaintenance:
 
     @classmethod
     def _stale_artifact_kinds(cls, report: Any) -> List[tuple[str, str]]:
-        """Artifact kinds whose row is missing, outdated, or ``unknown`` for the current key."""
-
         return cls._stale_artifact_kinds_from_values(
             markdown_s3_key=report.markdown_s3_key,
             trace_s3_key=report.trace_s3_key,
@@ -593,11 +583,9 @@ class ReaderStateMaintenance:
             changed += 1
         return changed
 
-    def _read_artifact_policy(self, report: Any, *, read_artifacts: bool) -> Dict[str, str]:
+    def _read_artifact_policy(self, report: Any) -> Dict[str, str]:
         """Read every stale artifact object for its content policy."""
 
-        if not read_artifacts:
-            return {}
         return {
             key: self._artifact_policy_from_storage(key)
             for _, key in self._stale_artifact_kinds(report)
@@ -659,12 +647,7 @@ class ReaderStateMaintenance:
             summary["profile_row_updates"] += 1
         self._write_tags(report, report.search_tags)
 
-    def reconcile_reader_state(
-        self,
-        *,
-        session: Session | None = None,
-        read_artifacts: bool = True,
-    ) -> Dict[str, int]:
+    def reconcile_reader_state(self, *, session: Session | None = None) -> Dict[str, int]:
         """Backfill reader state, classification, flat evidence rows, and artifact policy.
 
         With ``session``, this is the release backfill: it runs inside the release
@@ -691,18 +674,16 @@ class ReaderStateMaintenance:
         try:
             if session is None:
                 summary["locked_report_skips"] = 0
-                self._reconcile_online(summary, read_artifacts=read_artifacts)
+                self._reconcile_online(summary)
             else:
-                self._reconcile_drained(session, summary, read_artifacts=read_artifacts)
+                self._reconcile_drained(session, summary)
             logger.info("Reader-state reconciliation complete: %s", summary)
             return summary
         except Exception:
             logger.error("Reader-state reconciliation failed")
             raise
 
-    def _reconcile_drained(
-        self, session: Session, summary: Dict[str, int], *, read_artifacts: bool
-    ) -> None:
+    def _reconcile_drained(self, session: Session, summary: Dict[str, int]) -> None:
         # The release transaction owns backfill and version publication.
         # Load each batch's collections together: writers wait for every trip here.
         reports = (
@@ -716,23 +697,17 @@ class ReaderStateMaintenance:
             report = cast(Any, row)
             self._reconcile_report(report, summary)
             summary["artifact_policy_updates"] += self._reconcile_artifacts(
-                report, self._read_artifact_policy(report, read_artifacts=read_artifacts)
+                report, self._read_artifact_policy(report)
             )
             # Small flushes: one with many large rows takes the driver minutes to send.
             if row_number % 10 == 0:
                 session.flush()
         session.flush()
 
-    def _discover_reconcile_targets(
-        self, *, read_artifacts: bool
-    ) -> tuple[list[Any], dict[Any, list[str]]]:
+    def _discover_reconcile_targets(self) -> tuple[list[Any], dict[Any, list[str]]]:
         """Discover report IDs and stale artifact keys in one unlocked read session."""
 
         with open_read_session(self.db_manager) as session:
-            if not read_artifacts:
-                report_ids = list(session.scalars(select(Report.id).order_by(Report.id)).all())
-                return report_ids, {}
-
             rows = session.execute(
                 select(Report.id, Report.markdown_s3_key, Report.trace_s3_key).order_by(Report.id)
             ).all()
@@ -766,11 +741,9 @@ class ReaderStateMaintenance:
                     stale_keys_by_report[row.id] = [key for _, key in stale]
             return report_ids, stale_keys_by_report
 
-    def _reconcile_online(self, summary: Dict[str, int], *, read_artifacts: bool) -> None:
+    def _reconcile_online(self, summary: Dict[str, int]) -> None:
         # 1. Discover report IDs and stale artifact keys in one unlocked read session.
-        report_ids, stale_keys_by_report = self._discover_reconcile_targets(
-            read_artifacts=read_artifacts
-        )
+        report_ids, stale_keys_by_report = self._discover_reconcile_targets()
 
         for report_id in report_ids:
             # Read stale artifact objects with no database session open.

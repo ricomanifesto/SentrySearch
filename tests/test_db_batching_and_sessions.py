@@ -443,7 +443,7 @@ def test_read_routes_issue_only_select_statements(sqlite_manager, monkeypatch):
 
     service.get_download_url(report_id, "trace", owner_user_id=ANALYST.id)
     assert_only_selects("get_download_url")
-    service._discover_reconcile_targets(read_artifacts=True)
+    service._discover_reconcile_targets()
     assert_only_selects("_discover_reconcile_targets")
 
     # Deletion looks the report up in a read session, then deletes in a write session.
@@ -907,7 +907,7 @@ def test_reconcile_online_step1_discovers_stale_artifacts_in_one_read_session():
     service.db_manager = cast(Any, FakeDB())
     service.s3_manager = cast(Any, SimpleNamespace(download_content=download_content))
 
-    summary = service.reconcile_reader_state(read_artifacts=True)
+    summary = service.reconcile_reader_state()
 
     # Step 1 ran in 1 batched read session; Step 2 kept 3 isolated per-report write transactions.
     assert state["read_sessions"] == 1
@@ -1010,7 +1010,7 @@ def test_release_backfill_reads_reports_together_and_writes_them_in_small_groups
         event.listen(sqlite_manager.engine, "before_cursor_execute", record)
         try:
             with sqlite_manager.get_session() as session:
-                summary = service.reconcile_reader_state(session=session, read_artifacts=False)
+                summary = service.reconcile_reader_state(session=session)
         finally:
             event.remove(sqlite_manager.engine, "before_cursor_execute", record)
         return len(reads), max(saved_together), summary

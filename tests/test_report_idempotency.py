@@ -19,6 +19,7 @@ from src.domain.report_idempotency import (
     compute_create_request_fingerprint,
     derive_idempotent_report_id,
     normalize_idempotency_key,
+    preserve_internal_idempotency_metadata,
 )
 from src.storage.report_service import ReportStorageService
 from tests.offline_report_store import OfflineAdmissionDB, build_offline_report_service
@@ -164,7 +165,7 @@ def test_keyed_replay_rejects_payload_mismatch_and_survives_finalize_and_evaluat
     stored: Any = db.reports[first.report_id]
     assert stored.threat_data.get("_idempotency", {}).get("fingerprint") == fp
 
-    preserved = ReportStorageService._preserve_internal_threat_data(
+    preserved = preserve_internal_idempotency_metadata(
         stored.threat_data, dict(threat_profile_data)
     )
     assert preserved is not None
@@ -399,14 +400,8 @@ def test_disposition_idempotency_key_replays_identical_payload_and_rejects_misma
 ):
     from contextlib import contextmanager
     from datetime import datetime, timezone
-    import uuid
-    import httpx
-    from src.domain.report_idempotency import (
-        IdempotencyConflictError,
-        derive_idempotent_disposition_id,
-    )
+    from src.domain.report_idempotency import derive_idempotent_disposition_id
     from src.storage.models import Report, ReportDispositionEvent
-    from src.storage.report_service import ReportStorageService
 
     rid = str(uuid.uuid4())
     key = "disp-idem-key-0123456789"
@@ -569,8 +564,8 @@ def test_disposition_idempotency_key_replays_identical_payload_and_rejects_misma
     )
 
     async def exercise_http():
-        transport = httpx.ASGITransport(app=api_main.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        transport = ASGITransport(app=api_main.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
             r1 = await client.post(
                 f"/api/reports/{rid}/dispositions",
                 json={"disposition": "accepted", "note": "verified"},

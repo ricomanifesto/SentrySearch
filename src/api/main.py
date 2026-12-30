@@ -963,7 +963,6 @@ async def retry_report_evaluation(
                 report_service.prepare_evaluation_retry,
                 report_id,
                 access_scope=access_scope,
-                lease_id=None,
                 execution_mode=mode,
                 allow_completed=not unfinished_only,
             )
@@ -975,7 +974,6 @@ async def retry_report_evaluation(
                     report_service.prepare_evaluation_retry,
                     report_id,
                     access_scope=access_scope,
-                    lease_id=None,
                     execution_mode=mode,
                     allow_completed=not unfinished_only,
                     retained_markdown_verified=True,

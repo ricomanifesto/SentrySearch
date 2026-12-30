@@ -206,8 +206,6 @@ class EvaluationRetryResult:
 
     outcome: EvaluationRetryOutcome
     owner_id: str | None = None
-    evaluation_attempt: int | None = None
-    lease_id: str | None = None
     report: Dict[str, Any] | None = None
     public_content: Dict[str, Any] | None = None
     requires_legacy_mode: bool = False
@@ -216,16 +214,13 @@ class EvaluationRetryResult:
 
 def plan_evaluation_retry(
     *,
-    report_found: bool,
-    lifecycle: EvaluationLifecycleState | None,
+    lifecycle: EvaluationLifecycleState,
     has_runtime_dispatch: bool,
     now: datetime | None = None,
     allow_completed: bool = True,
 ) -> tuple[EvaluationRetryOutcome, EvaluationLifecycleState | None]:
     """Pure state-machine gate deciding whether an evaluation retry can be admitted."""
 
-    if not report_found or lifecycle is None:
-        return EvaluationRetryOutcome.NOT_FOUND, None
     if lifecycle.report_status is not ReportStatus.COMPLETED:
         return EvaluationRetryOutcome.NOT_COMPLETED, None
     if not allow_completed and lifecycle.evaluation_status is EvaluationStatus.COMPLETED:
@@ -404,15 +399,6 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         except Exception as e:
             logger.error(f"Error storing report {report_data.get('id')}: {error_text(e)}")
             raise
-
-    @staticmethod
-    def _preserve_internal_threat_data(
-        existing_threat_data: Mapping[str, Any] | None,
-        next_threat_data: Dict[str, Any] | None,
-    ) -> Dict[str, Any] | None:
-        """Preserve internal _idempotency metadata across storage rewrites."""
-
-        return preserve_internal_idempotency_metadata(existing_threat_data, next_threat_data)
 
     def _lock_report_creation_admission(self, session: Session, user_id: str | None) -> Any:
         """Acquire the per-user READ COMMITTED row lock for report creation."""
@@ -796,7 +782,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 report.trust_score = report_data.get("trust_score")
                 report.processing_time_ms = report_data.get("processing_time_ms")
                 report.api_calls_count = report_data.get("api_calls_count")
-                report.threat_data = self._preserve_internal_threat_data(
+                report.threat_data = preserve_internal_idempotency_metadata(
                     getattr(report, "threat_data", None),
                     report_data.get("threat_data"),
                 )
@@ -1176,7 +1162,6 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         report_id: str,
         *,
         access_scope: str | ReportAccessScope,
-        lease_id: str | None = None,
         execution_mode: str = "legacy",
         allow_completed: bool = True,
         retained_markdown_verified: bool = False,
@@ -1194,11 +1179,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
 
             snapshot = self._attach_disposition_state(session, [report])[0]
             public = public_report_content(snapshot)
-            resolved_owner = (
-                str(report.user_id)
-                if getattr(report, "user_id", None)
-                else (owner if owner is not None else None)
-            )
+            resolved_owner = str(report.user_id) if getattr(report, "user_id", None) else owner
             if snapshot.get("_markdown_s3_key") and snapshot.get("markdown_content") is None:
                 markdown_policy = snapshot.get("_markdown_artifact_policy")
                 policy_status = (
@@ -1231,10 +1212,9 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                 is not None
             )
             current_state = EvaluationLifecycleState.from_persisted(report)
-            needs_clock = current_state.needs_clock_for_begin() or lease_id is not None
+            needs_clock = current_state.needs_clock_for_begin()
             now = session.scalar(select(func.clock_timestamp())) if needs_clock else None
             outcome, next_state = plan_evaluation_retry(
-                report_found=True,
                 lifecycle=current_state,
                 has_runtime_dispatch=has_dispatch,
                 now=now,
@@ -1264,28 +1244,12 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
                     requires_legacy_mode=True,
                 )
 
-            applied_lease_id: str | None = None
-            if lease_id is not None:
-                claim_now = now or datetime.now(timezone.utc)
-                claimed = next_state.claim(now=claim_now, lease_token=lease_id)
-                if not claimed.mutated:
-                    return EvaluationRetryResult(
-                        outcome=EvaluationRetryOutcome.ALREADY_RUNNING,
-                        owner_id=resolved_owner,
-                        report=snapshot,
-                        public_content=public,
-                    )
-                next_state = claimed.state
-                applied_lease_id = claimed.lease_token
-
             self._apply_evaluation_state(report, next_state)
             self._refresh_review_status(report)
             session.commit()
             return EvaluationRetryResult(
                 outcome=outcome,
                 owner_id=resolved_owner,
-                evaluation_attempt=next_state.evaluation_attempts,
-                lease_id=applied_lease_id,
                 report=snapshot,
                 public_content=public,
             )
@@ -1407,7 +1371,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             report.quality_score = quality_assessment.get("overall_score")
             report.evaluation_route = evaluation_route
             self._apply_evaluation_state(report, next_state)
-            report.threat_data = self._preserve_internal_threat_data(
+            report.threat_data = preserve_internal_idempotency_metadata(
                 getattr(report, "threat_data", None),
                 threat_data,
             )

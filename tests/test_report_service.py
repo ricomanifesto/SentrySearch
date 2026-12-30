@@ -858,7 +858,7 @@ def test_reconciliation_resolves_an_unknown_trace_artifact():
     report = cast(Any, _report_with_unknown_trace())
     service.s3_manager = cast(Any, SimpleNamespace(download_content=lambda key: '{"steps": []}'))
 
-    policy = service._read_artifact_policy(report, read_artifacts=True)
+    policy = service._read_artifact_policy(report)
 
     assert policy == {"r1.json": "allowed"}
     assert service._reconcile_artifacts(report, policy) == 1

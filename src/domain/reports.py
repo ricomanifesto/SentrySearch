@@ -537,11 +537,6 @@ def derive_evaluation_verdict(
     )
     if coerced in (EvaluationStatus.PENDING, EvaluationStatus.FAILED):
         return EvaluationVerdict.UNRECORDED
-    if coerced is EvaluationStatus.UNRECORDED and not has_completed_evaluation_payload(
-        quality_score=quality_score,
-        quality_assessment=quality_assessment,
-    ):
-        return EvaluationVerdict.UNRECORDED
     if has_completed_v2_evaluation(quality_assessment):
         assert quality_assessment is not None
         return EvaluationVerdict(str(quality_assessment["verdict"]))

@@ -500,9 +500,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
 
     # Missing report -> NOT_FOUND, no commit.
     svc_missing, stats_missing = make_service(None, has_dispatch=False)
-    res_missing = svc_missing.prepare_evaluation_retry(
-        "missing-id", access_scope="owner", lease_id=None
-    )
+    res_missing = svc_missing.prepare_evaluation_retry("missing-id", access_scope="owner")
     assert res_missing.outcome is EvaluationRetryOutcome.NOT_FOUND
     assert stats_missing == {"sessions": 1, "commits": 0, "locks": 1}
 
@@ -515,9 +513,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
         generation_stage="researching",
     )
     svc_gen, stats_gen = make_service(generating_report, has_dispatch=False)
-    res_gen = svc_gen.prepare_evaluation_retry(
-        str(generating_report.id), access_scope="owner", lease_id=None
-    )
+    res_gen = svc_gen.prepare_evaluation_retry(str(generating_report.id), access_scope="owner")
     assert res_gen.outcome is EvaluationRetryOutcome.NOT_COMPLETED
     assert stats_gen == {"sessions": 1, "commits": 0, "locks": 1}
 
@@ -533,7 +529,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
     )
     svc_done, stats_done = make_service(done_report, has_dispatch=False)
     res_done = svc_done.prepare_evaluation_retry(
-        str(done_report.id), access_scope="owner", lease_id=None, allow_completed=False
+        str(done_report.id), access_scope="owner", allow_completed=False
     )
     assert res_done.outcome is EvaluationRetryOutcome.ALREADY_COMPLETED
     assert stats_done == {"sessions": 1, "commits": 0, "locks": 1}
@@ -550,9 +546,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
         evaluation_attempts=1,
     )
     svc_running, stats_running = make_service(running_report, has_dispatch=True)
-    res_running = svc_running.prepare_evaluation_retry(
-        str(running_report.id), access_scope="owner", lease_id=None
-    )
+    res_running = svc_running.prepare_evaluation_retry(str(running_report.id), access_scope="owner")
     assert res_running.outcome is EvaluationRetryOutcome.ALREADY_RUNNING
     assert stats_running == {"sessions": 1, "commits": 0, "locks": 1}
 
@@ -567,7 +561,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
     )
     svc_rt, stats_rt = make_service(runtime_report, has_dispatch=True)
     res_rt = svc_rt.prepare_evaluation_retry(
-        str(runtime_report.id), access_scope=ReportAccessScope.ALL, lease_id=None
+        str(runtime_report.id), access_scope=ReportAccessScope.ALL
     )
     assert res_rt.outcome is EvaluationRetryOutcome.ADMITTED_RUNTIME
     assert runtime_report.evaluation_status == EvaluationStatus.PENDING.value
@@ -584,7 +578,7 @@ def test_prepare_evaluation_retry_state_machine_and_single_transaction():
         evaluation_attempts=2,
     )
     svc_bg, stats_bg = make_service(bg_report, has_dispatch=False)
-    res_bg = svc_bg.prepare_evaluation_retry(str(bg_report.id), access_scope="owner", lease_id=None)
+    res_bg = svc_bg.prepare_evaluation_retry(str(bg_report.id), access_scope="owner")
     assert res_bg.outcome is EvaluationRetryOutcome.ADMITTED_BACKGROUND
     assert bg_report.evaluation_status == EvaluationStatus.PENDING.value
     assert bg_report.evaluation_attempts == 3
@@ -600,13 +594,11 @@ def test_retry_report_evaluation_uses_transactional_gate(monkeypatch):
     service = ReportStorageService.__new__(ReportStorageService)
     prepared_calls: list[tuple[str, Any]] = []
 
-    def fake_prepare(self, report_id: str, *, access_scope: Any, lease_id: Any = None, **_kw: Any):
+    def fake_prepare(self, report_id: str, *, access_scope: Any, **_kw: Any):
         prepared_calls.append((report_id, access_scope))
         return EvaluationRetryResult(
             outcome=EvaluationRetryOutcome.ADMITTED_BACKGROUND,
             owner_id="analyst-user",
-            evaluation_attempt=2,
-            lease_id=lease_id,
         )
 
     monkeypatch.setattr(
@@ -1072,10 +1064,7 @@ def test_bearer_token_cache_thread_safe_under_parallel_loops(monkeypatch):
     assert len(supabase_auth._verified_token_cache) <= supabase_auth.MAX_VERIFIED_TOKEN_CACHE_SIZE
 
 
-def test_prepare_evaluation_retry_legacy_mode_guard_and_explicit_lease_id():
-    from src.storage.report_service import EvaluationRetryOutcome
-
-    t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+def test_prepare_evaluation_retry_legacy_mode_guard():
     report = Report(
         id=uuid.uuid4(),
         tool_name="Havoc",
@@ -1109,10 +1098,7 @@ def test_prepare_evaluation_retry_legacy_mode_guard_and_explicit_lease_id():
         def query(self, model: Any):
             return FakeQuery(model)
 
-        def scalar(self, statement: Any):
-            compiled = str(statement.compile(dialect=postgresql.dialect()))
-            if "clock_timestamp()" in compiled:
-                return t0
+        def scalar(self, _statement: Any):
             return None
 
         def commit(self):
@@ -1134,17 +1120,3 @@ def test_prepare_evaluation_retry_legacy_mode_guard_and_explicit_lease_id():
     assert rejected.requires_legacy_mode is True
     assert commits == 0
     assert report.evaluation_status == EvaluationStatus.FAILED.value
-
-    # Explicit lease_id acquires the lease atomically in the same transaction.
-    explicit_lease = str(uuid.uuid4())
-    admitted = service.prepare_evaluation_retry(
-        str(report.id),
-        access_scope="owner",
-        lease_id=explicit_lease,
-        execution_mode="legacy",
-    )
-    assert admitted.outcome is EvaluationRetryOutcome.ADMITTED_BACKGROUND
-    assert admitted.lease_id == explicit_lease
-    assert str(report.evaluation_lease_id) == explicit_lease
-    assert report.evaluation_lease_expires_at is not None
-    assert commits == 1
