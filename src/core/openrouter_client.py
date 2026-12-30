@@ -148,16 +148,6 @@ class ModelAccessDeniedError(ModelRequestRejectedError):
         super().__init__("OpenRouter access denied")
 
 
-@dataclass(slots=True)
-class ModelAttemptState:
-    """Explicit per-candidate attempt budget and token-limit state."""
-
-    requested_model: str
-    selected_model: str
-    max_tokens: int
-    attempt: int = 0
-
-
 def resolve_model_name(model_name: str | None = None) -> str:
     """Return the configured OpenRouter model ID."""
     return (model_name or os.getenv(MODEL_ENV_VAR, "")).strip() or DEFAULT_MODEL
@@ -702,16 +692,6 @@ class ModelClient:
             request["provider"] = provider
         return request
 
-    def create_message(
-        self,
-        *,
-        access_denied: Event | None = None,
-        deadline: float | None = None,
-        **kwargs: Any,
-    ) -> SimpleNamespace:
-        """Generate a message through OpenRouter's Chat Completions API."""
-        return self._dispatch(kwargs, access_denied=access_denied, deadline=deadline)
-
     def recover_research(
         self,
         rejected: dict[int, ModelRetryableError],
@@ -812,12 +792,9 @@ class ModelClient:
                 selected_model=selected_model,
                 alternate=alternate,
             )
-            state = ModelAttemptState(
-                requested_model=primary_model,
-                selected_model=selected_model,
-                max_tokens=int(request["max_tokens"]),
-            )
-            while state.attempt < attempt_limit:
+            max_tokens = int(request["max_tokens"])
+            attempt = 0
+            while attempt < attempt_limit:
                 # Another section can be refused while a fallback or retry is pending.
                 # A suppressed request must not appear in the provider call log.
                 if paid:
@@ -827,8 +804,8 @@ class ModelClient:
                 if access_denied is not None and access_denied.is_set():
                     raise ModelAccessDeniedError()
                 attempt_request = dict(candidate_request)
-                attempt_request["max_tokens"] = state.max_tokens
-                if state.attempt > 0 and not attempt_request.get("session_id"):
+                attempt_request["max_tokens"] = max_tokens
+                if attempt > 0 and not attempt_request.get("session_id"):
                     attempt_request["session_id"] = f"sentrysearch-empty-retry-{uuid4().hex}"
                 started_at = self._clock()
                 body: dict[str, Any] = {}
@@ -844,7 +821,7 @@ class ModelClient:
                         reject_duplicates=bool(alternate),
                         exact_cost=selected_model == alternate,
                     )
-                    if paid and paid_backup.valid_receipt(body, state.max_tokens):
+                    if paid and paid_backup.valid_receipt(body, max_tokens):
                         cost_usd = float(body["usage"]["cost"])
                     self._raise_payload_error(body, response)
                     if alternate:
@@ -862,28 +839,28 @@ class ModelClient:
                         length_error = ModelOutputError(
                             f"OpenRouter response was incomplete: {finish_reason or 'unknown'}"
                         )
-                        next_max_tokens = min(state.max_tokens * 2, MAX_COMPLETION_TOKENS)
-                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (state.attempt + 1)
+                        next_max_tokens = min(max_tokens * 2, MAX_COMPLETION_TOKENS)
+                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (attempt + 1)
                         within_deadline = (
                             deadline is None or (deadline - self._clock()) > retry_delay
                         )
                         if (
-                            state.attempt + 1 < attempt_limit
-                            and next_max_tokens > state.max_tokens
+                            attempt + 1 < attempt_limit
+                            and next_max_tokens > max_tokens
                             and within_deadline
                         ):
                             self._record_failed_attempt(
                                 run,
                                 route_purpose,
-                                requested_model=state.requested_model,
-                                selected_model=state.selected_model,
+                                requested_model=primary_model,
+                                selected_model=selected_model,
                                 provider=attempt_request.get("provider"),
                                 error=length_error,
                                 started_at=started_at,
                                 ended_at=self._clock(),
                             )
-                            state.max_tokens = next_max_tokens
-                            state.attempt += 1
+                            max_tokens = next_max_tokens
+                            attempt += 1
                             self._sleep(retry_delay)
                             continue
                         raise length_error
@@ -893,22 +870,22 @@ class ModelClient:
                         empty_error = ModelOutputError(
                             "OpenRouter response did not include text output"
                         )
-                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (state.attempt + 1)
+                        retry_delay = EMPTY_RESPONSE_RETRY_DELAY * (attempt + 1)
                         within_deadline = (
                             deadline is None or (deadline - self._clock()) > retry_delay
                         )
-                        if state.attempt + 1 < attempt_limit and within_deadline:
+                        if attempt + 1 < attempt_limit and within_deadline:
                             self._record_failed_attempt(
                                 run,
                                 route_purpose,
-                                requested_model=state.requested_model,
-                                selected_model=state.selected_model,
+                                requested_model=primary_model,
+                                selected_model=selected_model,
                                 provider=attempt_request.get("provider"),
                                 error=empty_error,
                                 started_at=started_at,
                                 ended_at=self._clock(),
                             )
-                            state.attempt += 1
+                            attempt += 1
                             self._sleep(retry_delay)
                             continue
                         raise empty_error
@@ -929,8 +906,8 @@ class ModelClient:
                     self._record_failed_attempt(
                         run,
                         route_purpose,
-                        requested_model=state.requested_model,
-                        selected_model=state.selected_model,
+                        requested_model=primary_model,
+                        selected_model=selected_model,
                         provider=attempt_request.get("provider"),
                         error=error,
                         started_at=started_at,
@@ -956,12 +933,12 @@ class ModelClient:
                     body, choice
                 )
                 usage = self._usage(body, web_search_calls)
-                actual_model = str(body.get("model") or state.selected_model)
+                actual_model = str(body.get("model") or selected_model)
                 provider_name = str(body.get("provider") or "")
                 model_call = ModelCall(
                     purpose=route_purpose,
-                    requested_model=state.requested_model,
-                    selected_model=state.selected_model,
+                    requested_model=primary_model,
+                    selected_model=selected_model,
                     outcome=ModelRouteAttemptOutcome.SUCCEEDED,
                     started_at=started_at,
                     ended_at=self._clock(),
@@ -1418,5 +1395,12 @@ class _Messages:
     def __init__(self, client: ModelClient) -> None:
         self.client = client
 
-    def create(self, **kwargs: Any) -> SimpleNamespace:
-        return self.client.create_message(**kwargs)
+    def create(
+        self,
+        *,
+        access_denied: Event | None = None,
+        deadline: float | None = None,
+        **kwargs: Any,
+    ) -> SimpleNamespace:
+        """Generate a message through OpenRouter's Chat Completions API."""
+        return self.client._dispatch(kwargs, access_denied=access_denied, deadline=deadline)
