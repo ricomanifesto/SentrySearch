@@ -8,7 +8,6 @@ import { briefingFixture } from './briefing-fixture';
 const ORIGIN = 'http://localhost';
 const NAME = 'Archive audit';
 const ID = 'archive-audit';
-const STEP = 1000;
 
 let browser: Browser;
 let script: string;
@@ -95,7 +94,7 @@ type Stage = 'generating' | 'evaluating' | 'stalled' | 'finished' | 'deleted';
 const FIELDS = {
   generating: { status: 'generating', generation_stage: 'researching', evaluation_status: 'unrecorded', review_status: 'generating' },
   evaluating: { status: 'completed', generation_stage: 'completed', evaluation_status: 'pending', review_status: 'evaluation_pending' },
-  // Nobody works on this evaluation any more. It waits in the queue for a reader to retry it.
+  // Nobody works on this evaluation any more. Only the report page is told so; a list row stays as it was.
   stalled: { status: 'completed', generation_stage: 'completed', evaluation_status: 'pending', review_status: 'needs_evaluation' },
   finished: { status: 'completed', generation_stage: 'completed', evaluation_status: 'completed', review_status: 'needs_attention' },
 };
@@ -114,7 +113,7 @@ async function open(from: string) {
   await context.addCookies([cookieFor('reader')]);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
-  const server = { stage: 'generating' as Stage, online: true, reportReads: 0, listReads: 0, open: 0 };
+  const server = { stage: 'generating' as Stage, online: true, reportReads: 0, listReads: 0, open: 0, createdAt: new Date().toISOString() };
   page.on('request', () => { server.open++; });
   page.on('requestfinished', () => { server.open--; });
   page.on('requestfailed', () => { server.open--; });
@@ -125,7 +124,7 @@ async function open(from: string) {
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
     }
     if (origin !== ORIGIN) return route.abort();
-    const report = { ...briefingFixture(), id: ID, tool_name: NAME, ...(server.stage === 'deleted' ? {} : FIELDS[server.stage]) };
+    const report = { ...briefingFixture(), id: ID, tool_name: NAME, created_at: server.createdAt, ...(server.stage === 'deleted' ? {} : FIELDS[server.stage]) };
     if (pathname.startsWith('/backend/api/reports/idempotency/')) {
       return route.fulfill({ status: 202, json: { report_id: ID, status: 'generating', message: 'Started' } });
     }
@@ -140,8 +139,9 @@ async function open(from: string) {
     }
     if (list) {
       // The default queue holds only reports that need a decision.
-      const states: string[] = request.postDataJSON()?.review_statuses ?? [];
-      const listed = states.length > 0 ? states.includes(report.review_status) : ['stalled', 'finished'].includes(server.stage);
+      if (server.stage === 'stalled') Object.assign(report, FIELDS.evaluating);
+      const { requires_action, review_statuses: states } = request.postDataJSON() ?? {};
+      const listed = requires_action ? server.stage === 'finished' : (states?.includes(report.review_status) ?? true);
       return route.fulfill({ json: {
         reports: listed ? [report] : [],
         pagination: { page: 1, limit: 20, total: Number(listed), pages: Number(listed) },
@@ -157,10 +157,10 @@ async function open(from: string) {
   await page.addScriptTag({ content: script });
 
   /** Moves the clock and lets the requests of each step answer. */
-  const pass = async (seconds: number, until?: () => Promise<boolean>) => {
-    for (let passed = 0; passed < seconds; passed++) {
+  const pass = async (seconds: number, until?: () => Promise<boolean>, step = 1) => {
+    for (let passed = 0; passed < seconds; passed += step) {
       if (await until?.()) return passed;
-      await page.clock.runFor(STEP);
+      await page.clock.runFor(step * 1000);
       // The clock is controlled, but requests and their handlers still take real time.
       do await page.waitForTimeout(8); while (server.open > 0);
     }
@@ -264,16 +264,54 @@ test('a dropped connection and a hidden tab only delay the update', async () => 
   await context.close();
 });
 
-test('a stalled evaluation is shown once and then left alone', async () => {
-  const { context, server, pass, listed, visit, generate } = await open('/generate');
+test('a stalled evaluation is not read again once its report says so', async () => {
+  const { context, server, pass, visit, generate } = await open('/generate');
   await generate();
   await visit('/reports');
   server.stage = 'stalled';
-  assert.ok(await pass(400, listed) <= 12);
-  await pass(2);
+  await pass(12);
   const { reportReads, listReads } = server;
   await pass(120);
   assert.deepEqual([server.reportReads, server.listReads], [reportReads, listReads]);
+  await context.close();
+});
+
+for (const stage of ['generating', 'evaluating'] as const) {
+  for (const place of ['a watched report', 'a listed row']) {
+    test(`${place} that stays ${stage} is checked for an hour at most`, async () => {
+      // The server may not close a crashed run until its owner starts another report.
+      const watched = place === 'a watched report';
+      const { context, server, pass, listed, visit, generate } = await open(watched ? '/generate' : '/reports?review_state=all');
+      if (watched) await generate();
+      server.stage = stage;
+      if (watched) {
+        await pass(12);
+        await visit('/reports');
+      } else {
+        assert.ok(await pass(20, listed) < 20);
+      }
+      const reads = () => server.reportReads + server.listReads;
+      const early = reads();
+      await pass(3000, undefined, 10);
+      assert.ok(reads() - early > 200, 'a slow run is still checked after 50 minutes');
+      await pass(700, undefined, 10);
+      const late = reads();
+      await pass(1200, undefined, 10);
+      assert.equal(reads(), late);
+      await context.close();
+    });
+  }
+}
+
+test('a new evaluation of an old report is followed', async () => {
+  const { context, server, pass, visit } = await open(`/reports/${ID}`);
+  server.createdAt = '2026-01-01T00:00:00Z';
+  server.stage = 'evaluating';
+  await pass(6);
+  await visit('/reports');
+  const { reportReads } = server;
+  await pass(60);
+  assert.ok(server.reportReads - reportReads >= 5);
   await context.close();
 });
 

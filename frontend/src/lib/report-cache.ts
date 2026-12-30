@@ -10,7 +10,9 @@ import { api } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
 
 /** How often lists and unopened reports check on a run. The open report page checks more often. */
-export const RUN_CHECK_MS = 10_000;
+const RUN_CHECK_MS = 10_000;
+/** The server counts a run as abandoned after this time, but can leave it open until its owner starts another. */
+const RUN_LIMIT_MS = 60 * 60 * 1000;
 
 /** Shared by report links and the report page, so the page joins a read that a link started. */
 export function reportDetailQuery(reportId: string) {
@@ -25,11 +27,18 @@ export function isRunning(report: Pick<Report, 'review_status'>): boolean {
   return report.review_status === 'generating' || report.review_status === 'evaluation_pending';
 }
 
-/** Keeps a list current while it shows a run, including one from another tab or an earlier visit. */
+export function runCheckInterval(
+  report: Pick<Report, 'review_status' | 'created_at'>,
+  startedAt = Date.parse(report.created_at),
+): number | false {
+  return isRunning(report) && Date.now() - startedAt < RUN_LIMIT_MS ? RUN_CHECK_MS : false;
+}
+
+/** Keeps a list current while it shows a recent run, including one from another tab or an earlier visit. */
 export function listRefreshInterval(
   { state }: { state: { data?: PaginatedResponse<Report> } },
 ): number | false {
-  return state.data?.reports.some(isRunning) ? RUN_CHECK_MS : false;
+  return state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
 }
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
