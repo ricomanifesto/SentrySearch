@@ -55,7 +55,6 @@ export function GenerationProgress({ toolName, stage, elapsedSeconds }: Generati
             <li
               key={item.stage}
               className="border-t-2 border-[var(--border)] pt-3 data-[stage-complete=true]:border-blue-600 data-[current-stage=true]:border-zinc-950"
-              data-active={index <= stageIndex}
               data-stage-complete={isComplete}
               data-current-stage={isCurrent}
             >

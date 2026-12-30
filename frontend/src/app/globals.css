@@ -8,15 +8,12 @@
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --text-sm: 0.9375rem;
   --text-sm--line-height: 1.5rem;
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
 }
 
 :root {
   color-scheme: light;
 
   --background: #f7f6f2;
-  --foreground: #121821;
 
   --surface-0: #f7f6f2;
   --surface-1: #ffffff;
@@ -24,7 +21,6 @@
 
   --text-primary: #121821;
   --text-secondary: #4a5565;
-  --text-muted: #667080;
   /* The stock zinc-500 falls short of 4.5:1 on the canvas and on tinted rows. */
   --color-zinc-500: #6a6a74;
 
@@ -34,8 +30,6 @@
   --field-placeholder: #5a6577;
 
   --accent: #1d4ed8;
-  --accent-hover: #1e40af;
-  --on-accent: #ffffff;
   --bg-accent: #edf4fc;
   --text-accent: #1e40af;
 
@@ -60,12 +54,10 @@
   --radius: 0.375rem;
   --radius-lg: 0.5rem;
 
-  --dur-hitstop: 80ms;
   --dur-fast: 150ms;
   --dur-base: 200ms;
   --dur-slow: 320ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
 /*
@@ -77,20 +69,16 @@
 
   /* Semantic tokens */
   --background: #08101c;
-  --foreground: #f2f5fa;
   --surface-0: #08101c;
   --surface-1: #0e1828;
   --surface-2: #162338;
   --text-primary: #f2f5fa;
   --text-secondary: #a8b5c8;
-  --text-muted: #7b8ba1;
   --border: #1e2d42;
   --border-strong: #2d415c;
   --field-border: #5f728f;
   --field-placeholder: #8ea0b8;
   --accent: #60a5fa;
-  --accent-hover: #93c5fd;
-  --on-accent: #08101c;
   --bg-accent: #102542;
   --text-accent: #93c5fd;
 
@@ -111,7 +99,7 @@
   --text-danger: #fca5a5;
   --border-danger: #7f1d1d;
 
-  /* Neutral ramp (deep dusk) — shared by zinc, gray, and slate utilities */
+  /* Neutral ramp (deep dusk) */
   --color-white: #0e1828;
   --color-zinc-50: #08101c;
   --color-zinc-100: #162338;
@@ -124,18 +112,6 @@
   --color-zinc-800: #e3e8f0;
   --color-zinc-900: #eef2f8;
   --color-zinc-950: #f2f5fa;
-  --color-gray-50: #08101c;
-  --color-gray-100: #162338;
-  --color-gray-200: #1e2d42;
-  --color-gray-300: #2d415c;
-  --color-gray-400: #7b8ba1;
-  --color-gray-500: #9aa9be;
-  --color-gray-600: #b6c2d3;
-  --color-gray-700: #d1dae6;
-  --color-gray-800: #e3e8f0;
-  --color-gray-900: #eef2f8;
-  --color-slate-600: #b6c2d3;
-  --color-slate-950: #f2f5fa;
 
   /* Brand blue — tuned for contrast on deep dusk */
   --color-blue-50: #102542;
@@ -158,9 +134,7 @@
   --color-red-950: #fef2f2;
 
   /* Status — success */
-  --color-green-50: #14321f;
   --color-green-100: #14321f;
-  --color-green-700: #86efac;
   --color-green-800: #86efac;
   --color-emerald-50: #112e21;
   --color-emerald-100: #173f2e;
@@ -175,8 +149,6 @@
   --color-amber-700: #fbbf24;
   --color-amber-800: #fcd34d;
   --color-amber-900: #fde68a;
-  --color-yellow-100: #2a2406;
-  --color-yellow-800: #fde047;
 }
 
 ::selection {
@@ -328,20 +300,8 @@ body {
   animation: fade-up var(--dur-slow) var(--ease-out) both;
 }
 
-.fade-up-1 {
-  animation-delay: 70ms;
-}
-
 .fade-up-2 {
   animation-delay: 140ms;
-}
-
-.fade-up-3 {
-  animation-delay: 210ms;
-}
-
-.fade-up-4 {
-  animation-delay: 280ms;
 }
 
 @keyframes source-target-pulse {

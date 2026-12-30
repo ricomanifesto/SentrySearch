@@ -1443,8 +1443,7 @@ test('landing hero sample card, /sample gate badges, and motion CSS preserve res
   assert.doesNotMatch(landingSource, /text-xs|bg-gradient/);
   assert.doesNotMatch(sampleSource, /text-xs|bg-gradient/);
 
-  // Motion tokens and hitstop rules live behind prefers-reduced-motion: no-preference
-  assert.match(globalsCss, /--dur-hitstop:\s*80ms;/);
+  // Hitstop rules live behind prefers-reduced-motion: no-preference
   assert.match(
     globalsCss,
     /@media \(prefers-reduced-motion: no-preference\)\s*\{[\s\S]*\.tactile-press:active:not\(:disabled\)[\s\S]*\.hitstop-commit\[data-hitstop="freeze"\][\s\S]*\.hitstop-commit\[data-hitstop="release"\][\s\S]*\[data-hitstop-badge="freeze"\]/,
