@@ -499,10 +499,10 @@ def is_public_unicast_ip(value: str) -> bool:
     if "%" in value:
         return False
     try:
-        address = ip_address(value)
+        ip_address(value)
     except ValueError:
         return False
-    return _classify_ip(str(address))[0] is EvidenceDisposition.ADMITTED
+    return _classify_ip(value)[0] is EvidenceDisposition.ADMITTED
 
 
 def _domain_from_value(value: str) -> str:
@@ -534,7 +534,11 @@ def _classify_domain(value: str) -> tuple[EvidenceDisposition, str, str]:
 
 
 def _url_ip_host(parts: SplitResult) -> str | None:
-    """Return the normalized IP address a URL names as its host, if it names one."""
+    """Return the IP address a URL names as its host, if it names one.
+
+    The address keeps its spelling, because the rules also judge a dotted IPv4 part
+    of an IPv6 address.
+    """
 
     host = (parts.hostname or "").removesuffix(".")
     try:
@@ -547,7 +551,7 @@ def _url_ip_host(parts: SplitResult) -> str | None:
         authority = parts.netloc.rpartition("@")[2]
         if "%" in host or not re.fullmatch(r"\[[^\]]*\](?::[0-9]*)?", authority):
             return None
-    return str(address)
+    return host
 
 
 def _classify_url(value: str) -> tuple[EvidenceDisposition, str, str]:
@@ -955,12 +959,12 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
         if disposition is EvidenceDisposition.REJECTED:
             safety_findings.append(f"{claim_field}[{claim_index}] was rejected: {reason}")
         elif rule_id == "indicator.url-host-ip-private-context":
-            private_url_hosts.add(url_hostname(value))
+            private_url_hosts.update(_IPV4_TOKEN.findall(url_hostname(value)))
 
     observed_indicator_keys = {
         (observation["value"], observation["ruleId"]) for observation in indicator_observations
     }
-    # The scan below meets the same host inside the URL. Count it once.
+    # The scan below meets the same address inside the URL. Count it once.
     observed_indicator_keys |= {
         (host, "indicator.ip-private-context") for host in private_url_hosts
     }

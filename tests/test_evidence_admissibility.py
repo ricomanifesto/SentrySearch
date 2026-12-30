@@ -10,6 +10,7 @@ from src.core.evidence_admissibility import (
     _classify_indicator,
     assess_profile_evidence,
     classify_research_sources,
+    is_public_unicast_ip,
     quarantine_rejected_indicator_items,
     research_source_observations,
 )
@@ -288,6 +289,11 @@ def test_malformed_urls_are_quarantined_beside_valid_indicators(claim_field, val
         ("10.20.30.40", "private-context"),
         ("[fd00::1]", "private-context"),
         ("[::ffff:45.77.10.20]", "non-global"),
+        ("[2606:4700::45.77.10.20]", "public"),
+        ("[::127.0.0.1]", "special-use"),
+        ("[::192.0.2.1]", "documentation"),
+        ("[2001:4860::192.0.2.1]:8443", "documentation"),
+        ("[2606:4700::10.0.0.1]", "private-context"),
         ("[2606:4700::1111%25eth0]", "invalid"),
         ("[2606:4700::1111]evil.com", "invalid"),
         ("[v1.evil:com]", "invalid"),
@@ -326,6 +332,8 @@ def test_url_hosts_that_only_resemble_an_address_stay_rejected(host):
         ("http://45.77.10.20/1", "admittedIndicators"),
         ("http://45.77.10.20/99", "admittedIndicators"),
         ("http://192.168.10.20/99", "contextIndicators"),
+        ("http://192.168.10.20./99", "contextIndicators"),
+        ("http://[2606:4700::192.168.10.20]/99", "contextIndicators"),
     ],
 )
 def test_a_url_with_an_ip_host_is_assessed_once(threat_profile_data, url, counted):
@@ -344,11 +352,30 @@ def test_a_url_with_an_ip_host_is_assessed_once(threat_profile_data, url, counte
     assert assessment["summary"][counted] == 1 + before["summary"][counted]
 
 
-def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_data):
+@pytest.mark.parametrize(
+    ("address", "public"),
+    [
+        ("2606:4700::1111", True),
+        ("2606:4700::45.77.10.20", True),
+        ("::127.0.0.1", False),
+        ("2606:4700::10.0.0.1", False),
+        ("2001:4860::192.0.2.1", False),
+    ],
+)
+def test_an_embedded_address_decides_whether_a_destination_is_public(address, public):
+    assert is_public_unicast_ip(address) is public
+    assert public is (_classify_indicator("ips", address)[0] is EvidenceDisposition.ADMITTED)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://198.51.100.87/99",
+    ],
+)
+def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_data, url):
     profile = deepcopy(threat_profile_data)
-    profile["commandAndControl"][
-        "communicationMethods"
-    ] = "It polls http://198.51.100.87/99 hourly."
+    profile["commandAndControl"]["communicationMethods"] = f"It polls {url} hourly."
 
     with pytest.raises(EvidenceAdmissibilityError) as captured:
         assess_profile_evidence(profile, [OPERATIONAL_SOURCE])
@@ -357,7 +384,13 @@ def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_
     assert "rejected infrastructure 198.51.100.87: Documentation-only" in finding
 
 
-@pytest.mark.parametrize("network", ["45.77.10.20/1", "198.51.100.0/24"])
+@pytest.mark.parametrize(
+    "network",
+    [
+        "45.77.10.20/1",
+        "198.51.100.0/24",
+    ],
+)
 def test_a_network_in_prose_is_still_judged_by_its_whole_range(threat_profile_data, network):
     profile = deepcopy(threat_profile_data)
     profile["commandAndControl"]["communicationMethods"] = f"It scans {network} hourly."
