@@ -95,95 +95,11 @@ const researchTargets = new Map([
 const FIELD_CLASS =
   'mt-1 block h-10 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)]';
 
-function deterministicSandboxHex(seed: string): string {
-  const words: string[] = [];
-  for (let round = 0; round < 8; round += 1) {
-    let hash = (0x811c9dc5 ^ (round * 0x9e3779b1)) >>> 0;
-    for (let index = 0; index < seed.length; index += 1) {
-      hash ^= seed.charCodeAt(index);
-      hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    words.push(hash.toString(16).padStart(8, '0'));
-  }
-  return words.join('');
-}
-
-function hydrateSandboxReportForBriefing(report: ReportDetail): ReportDetail {
-  const shaBySourceId = new Map<string, string>();
-  const webSources = report.web_sources.map((source) => {
-    if (
-      !source.source_id ||
-      source.evidence_purpose !== 'operational' ||
-      source.evidence_disposition !== 'admitted' ||
-      source.evidence_snapshot_status !== 'captured'
-    ) {
-      return source;
-    }
-    const sha =
-      source.evidence_snapshot_sha256 && /^[a-f0-9]{64}$/i.test(source.evidence_snapshot_sha256)
-        ? source.evidence_snapshot_sha256
-        : deterministicSandboxHex(`${report.id}:${source.source_id}:${source.url}`);
-    shaBySourceId.set(source.source_id, sha);
-    return {
-      ...source,
-      evidence_snapshot_sha256: sha,
-      evidence_snapshot_captured_at:
-        source.evidence_snapshot_captured_at ??
-        (source.access_date ? `${source.access_date}T00:00:00Z` : null),
-    };
-  });
-
-  const existingObservations = report.evidence_admissibility?.source_observations ?? [];
-  const observedIds = new Set(existingObservations.map((obs) => obs.source_id).filter(Boolean));
-  const syntheticObservations = webSources
-    .filter((source) => source.source_id && shaBySourceId.has(source.source_id) && !observedIds.has(source.source_id))
-    .map((source) => ({
-      source_id: source.source_id!,
-      title: source.title,
-      url: source.url,
-      domain: source.domain,
-      purpose: 'operational' as const,
-      disposition: 'admitted' as const,
-      reason: 'Synthetic browser-local sandbox operational source.',
-      rule_id: 'sandbox.seed-operational',
-      snapshot_status: 'captured' as const,
-      snapshot_sha256: shaBySourceId.get(source.source_id!)!,
-      snapshot_captured_at: source.evidence_snapshot_captured_at ?? null,
-    }));
-
-  const claimAttributions = report.claim_attributions.map((entry) => {
-    if (entry.evidence_role !== 'direct_evidence' || entry.supporting_evidence?.length) {
-      return entry;
-    }
-    const supports = entry.source_ids.flatMap((sourceId) => {
-      const sha = shaBySourceId.get(sourceId);
-      return sha ? [{ source_id: sourceId, excerpt: entry.claim, snapshot_sha256: sha }] : [];
-    });
-    return supports.length === entry.source_ids.length
-      ? { ...entry, supporting_evidence: supports }
-      : entry;
-  });
-
-  return {
-    ...report,
-    web_sources: webSources,
-    claim_attributions: claimAttributions,
-    evidence_admissibility: report.evidence_admissibility
-      ? {
-          ...report.evidence_admissibility,
-          source_observations: [...existingObservations, ...syntheticObservations],
-        }
-      : null,
-  };
-}
-
 function buildSandboxBriefing(report: ReportDetail): LibraryBriefing | null {
   if (!canBrief(report, 'comparison')) {
     return null;
   }
-  const direct = buildReportBriefing(report);
-  const briefing =
-    direct.findings.length > 0 ? direct : buildReportBriefing(hydrateSandboxReportForBriefing(report));
+  const briefing = buildReportBriefing(report);
   if (briefing.findings.length === 0) {
     return null;
   }
@@ -522,6 +438,10 @@ export default function LocalSandboxPage() {
           </h1>
           <p className="mt-2.5 text-base leading-7 text-zinc-600">
             Filter synthetic threat profiles at 0ms local latency, test fail-closed evidence and conflict rules, and package accepted records directly in your browser.
+          </p>
+          <p className="mt-2 text-sm leading-6 text-zinc-700">
+            <span className="font-semibold text-zinc-950">Example data.</span>{' '}
+            All sources, passages, hashes and review notes here are made-up examples. They show the workflow and are not evidence about any real tool.
           </p>
         </header>
 

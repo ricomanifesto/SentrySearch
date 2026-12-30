@@ -215,11 +215,18 @@ and are linted, executed, and regraded by [`evals/task_harness.py`](evals/task_h
   repair task enforcing monotonic check dominance (`is_monotonic_improvement`)
   and `derive_profile_gate_verdict` with exact source-excerpt binding.
 
-Each task package uses digest-pinned Dockerfiles, a non-root `agent` user, a
-separate `no-network` verifier sandbox, `tarfile.data_filter` artifact
-sanitization, 3-axis assembly fingerprints (`context_sha256`, `tools_sha256`,
-`model_route`), offline `regrade` over saved `artifacts/manifest.json`, and
-`tests/.evalignore` negative-control verifier self-tests.
+Each task package declares digest-pinned Dockerfiles, a non-root `agent` user
+and a separate `no-network` verifier for a container runtime. `lint` checks
+those declarations, but the harness never builds or starts a container. `oracle`
+and `regrade` run the package's own scripts directly on your machine, as your
+user and with its network access. The agent and the verifier get separate
+temporary directories, and only artifacts that pass `tarfile.data_filter` move
+between them. Run only packages you trust.
+
+The harness also records 3-axis assembly fingerprints (`context_sha256`,
+`tools_sha256`, `model_route`), regrades saved `artifacts/manifest.json` without
+rerunning the agent, and supports `tests/.evalignore` negative-control verifier
+self-tests.
 
 ```bash
 uv run --locked python evals/task_harness.py lint evals/tasks/detection-rule-fp-traps

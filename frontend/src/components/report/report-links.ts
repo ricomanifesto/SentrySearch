@@ -10,3 +10,10 @@ export function getSafeExternalUrl(value: string | undefined): string | null {
     return null;
   }
 }
+
+// The .invalid domain is reserved and never resolves. Example sources use it, so their
+// address is shown without a link.
+export function isExampleSourceUrl(value: string | undefined): boolean {
+  const url = getSafeExternalUrl(value);
+  return url !== null && new URL(url).hostname.endsWith('.invalid');
+}

@@ -14,6 +14,7 @@ import {
 } from './indexeddb-store';
 import type {
   AnalystDispositionEvent,
+  ClaimAttributionEntry,
   EvaluationVerdict,
   ExportConfig,
   ExportFormat,
@@ -246,49 +247,209 @@ function makePassedAdmissibility(
   };
 }
 
-const OKTOS_SOURCE_SNAPSHOTS = {
-  S1: {
+// Every sandbox source is made up. The .invalid domain is reserved, so no example can
+// be mistaken for, or link to, a real publisher. Each hash is the SHA-256 of `text`, and
+// every passage quoted from a source is part of its text.
+const EXAMPLE_SOURCES = {
+  SLIVER_KNOWLEDGE_BASE: {
     source_id: 'S1',
-    title: 'MITRE ATLAS: LLM Prompt Injection and Autonomous Agent Abuse (AML.T0051)',
-    url: 'https://atlas.mitre.org/techniques/AML.T0051',
-    domain: 'atlas.mitre.org',
+    title: 'Example threat knowledge base: Sliver',
+    url: 'https://example-threat-kb.invalid/sliver',
+    domain: 'example-threat-kb.invalid',
     access_date: '2026-09-14',
-    relevance_score: '0.98',
-    content_type: 'Threat knowledge base',
+    relevance_score: '0.99',
+    content_type: 'Example knowledge base',
     key_findings:
-      'Documents indirect prompt injection and unauthorized tool invocation across LLM-backed operator workflows.',
-    snapshot_sha256: '3a7f9c2e8b4d1065f1e2a3c4b5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8',
-    snapshot_captured_at: '2026-09-14T15:48:00Z',
+      'Catalogs Sliver implant transports, execution capabilities, and mapped techniques.',
+    text:
+      'Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories.',
+    snapshot_sha256: '95ed1c5596b48ec34e43d067319cd677c4b8ceb08b37b324f02fe7bbc154fe6b',
+    snapshot_captured_at: '2026-09-14T00:00:00Z',
   },
-  S2: {
+  SLIVER_ADVISORY: {
     source_id: 'S2',
-    title: 'CISA Joint Guidance: Deploying AI Systems Securely and Monitoring API Egress',
-    url: 'https://www.cisa.gov/resources-tools/resources/joint-guidance-deploying-ai-systems-securely',
-    domain: 'cisa.gov',
-    access_date: '2026-09-14',
-    relevance_score: '0.96',
-    content_type: 'Government guidance',
-    key_findings:
-      'Details telemetry requirements for outbound model-provider HTTPS relays, process lineage auditing, and egress allowlisting.',
-    snapshot_sha256: '7c4e19b2d8a35061e4f5c6d7a8b90123456789abcdef0123456789abcdef1024',
-    snapshot_captured_at: '2026-09-14T15:48:30Z',
-  },
-  S3: {
-    source_id: 'S3',
-    title: 'OWASP GenAI Security Project: Prompt Injection and Agent Tool-Chain Controls',
-    url: 'https://genai.owasp.org/llmrisk/llm01-prompt-injection/',
-    domain: 'genai.owasp.org',
+    title: 'Example government advisory: Sliver operations',
+    url: 'https://example-gov-advisory.invalid/sliver',
+    domain: 'example-gov-advisory.invalid',
     access_date: '2026-09-14',
     relevance_score: '0.95',
-    content_type: 'Security standard',
+    content_type: 'Example government advisory',
+    key_findings:
+      'Documents operational threat-actor use of Sliver for command-and-control and lateral movement.',
+    text: [
+      'Threat actors have adopted Sliver as a cross-platform command-and-control alternative for persistence and lateral movement.',
+      'Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories.',
+    ].join('\n'),
+    snapshot_sha256: '96477deb63f2c61ddb2ed7db9879edff430d3f97439144d15c9d51c81dc04048',
+    snapshot_captured_at: '2026-09-14T00:00:00Z',
+  },
+  OKTOS_KNOWLEDGE_BASE: {
+    source_id: 'S1',
+    title: 'Example threat knowledge base: Agent abuse',
+    url: 'https://example-threat-kb.invalid/agent-abuse',
+    domain: 'example-threat-kb.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.98',
+    content_type: 'Example knowledge base',
+    key_findings:
+      'Documents indirect prompt injection and unauthorized tool invocation across LLM-backed operator workflows.',
+    text:
+      'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
+    snapshot_sha256: '602550b1b6195a3ba1836077fa6a6dda7cc36287e268d310a19085fa83e5b685',
+    snapshot_captured_at: '2026-09-14T15:48:00Z',
+  },
+  OKTOS_GUIDANCE: {
+    source_id: 'S2',
+    title: 'Example government guidance: AI egress monitoring',
+    url: 'https://example-gov-advisory.invalid/ai-egress-monitoring',
+    domain: 'example-gov-advisory.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.96',
+    content_type: 'Example government guidance',
+    key_findings:
+      'Details telemetry requirements for outbound model-provider HTTPS relays, process lineage auditing, and egress allowlisting.',
+    text: [
+      'Adversaries abused encrypted HTTPS calls to commercial model-provider APIs as covert command-and-control relay beacons for autonomous post-exploitation tasking.',
+      'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
+      'Enforce egress allowlists for model-provider API gateways and restrict non-interactive host access to inference tokens.',
+    ].join('\n'),
+    snapshot_sha256: '0fc2eb49522771be77257fc93a026a808eabf1b007b967545b92cccd44a09234',
+    snapshot_captured_at: '2026-09-14T15:48:30Z',
+  },
+  OKTOS_STANDARD: {
+    source_id: 'S3',
+    title: 'Example security standard: Agent tool-chain controls',
+    url: 'https://example-security-standard.invalid/agent-tool-chains',
+    domain: 'example-security-standard.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.95',
+    content_type: 'Example security standard',
     key_findings:
       'Catalogs prompt-injected tool chaining failure modes, runtime transcript artifacts, and least-privilege tool sandboxing.',
-    snapshot_sha256: '9e2d5a8c1f4b7036a2c4e6f81032547698badcfe13579bdf2468ace019283746',
+    text: [
+      'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
+      'Isolate agent tool execution in least-privilege sandboxes with explicit human approval gates for shell or network actions.',
+    ].join('\n'),
+    snapshot_sha256: 'e3726120e1aba3d8c2bee0f23b454f08d30e3a818ba8c7ca2a6a726d96655887',
     snapshot_captured_at: '2026-09-14T15:49:00Z',
+  },
+  BRUTE_RATEL_KNOWLEDGE_BASE: {
+    source_id: 'S1',
+    title: 'Example threat knowledge base: Brute Ratel C4',
+    url: 'https://example-threat-kb.invalid/brute-ratel-c4',
+    domain: 'example-threat-kb.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.98',
+    content_type: 'Example knowledge base',
+    key_findings:
+      'Details Badger payload techniques including DLL sideloading and defense evasion.',
+    text:
+      'Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths.',
+    snapshot_sha256: 'dba3bc7fc624e1a4d8e836518152d390f6dab302a8fbc6d754991657f3ab6083',
+    snapshot_captured_at: '2026-09-14T00:00:00Z',
+  },
+  BRUTE_RATEL_RESEARCH: {
+    source_id: 'S2',
+    title: 'Example vendor research: Brute Ratel C4 abuse',
+    url: 'https://example-vendor-research.invalid/brute-ratel-c4',
+    domain: 'example-vendor-research.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.94',
+    content_type: 'Example threat research',
+    key_findings:
+      'Documents operational intrusion chains delivering Badger payloads via ISO containers.',
+    text:
+      'Monitor in-memory payload execution coupled with anomalous outbound HTTPS beacon intervals.',
+    snapshot_sha256: 'a5cdc3bfae8775be69cf6b180a885459f15cd9fe44d08df7e5d6e02066478abf',
+    snapshot_captured_at: '2026-09-14T00:00:00Z',
+  },
+  LOCKBIT_ADVISORY: {
+    source_id: 'S1',
+    title: 'Example government advisory: LockBit',
+    url: 'https://example-gov-advisory.invalid/lockbit',
+    domain: 'example-gov-advisory.invalid',
+    access_date: '2026-09-14',
+    relevance_score: '0.97',
+    content_type: 'Example government advisory',
+    key_findings:
+      'Documents affiliate initial access, credential dumping, and Group Policy encryption patterns.',
+    text:
+      'Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification.',
+    snapshot_sha256: 'b843e07fd42f377073c5c21e112985a5a15a27881b5d83c0d9f307fea33cc14c',
+    snapshot_captured_at: '2026-09-14T00:00:00Z',
   },
 } as const;
 
-const OKTOS_SOURCE_LIST = Object.values(OKTOS_SOURCE_SNAPSHOTS);
+type ExampleSource = (typeof EXAMPLE_SOURCES)[keyof typeof EXAMPLE_SOURCES];
+type ReportEvidence = Pick<
+  ReportDetail,
+  'web_sources' | 'claim_attributions' | 'evidence_admissibility'
+>;
+
+export const SANDBOX_EXAMPLE_SOURCE_TEXTS: readonly string[] = Object.values(EXAMPLE_SOURCES).map(
+  (source) => source.text,
+);
+
+// A claim quotes the same words from each source unless it names other excerpts.
+function makeExampleEvidence(
+  sources: readonly ExampleSource[],
+  claims: readonly {
+    claim_class: ClaimAttributionEntry['claim_class'];
+    claim: string;
+    source_ids: readonly string[];
+    excerpts?: readonly string[];
+  }[],
+): ReportEvidence {
+  const hashes = new Map<string, string>(
+    sources.map((source) => [source.source_id, source.snapshot_sha256]),
+  );
+  return {
+    web_sources: sources.map((source) => ({
+      source_id: source.source_id,
+      title: source.title,
+      url: source.url,
+      domain: source.domain,
+      access_date: source.access_date,
+      relevance_score: source.relevance_score,
+      content_type: source.content_type,
+      key_findings: source.key_findings,
+      evidence_purpose: 'operational',
+      evidence_disposition: 'admitted',
+      evidence_snapshot_status: 'captured',
+      evidence_snapshot_sha256: source.snapshot_sha256,
+      evidence_snapshot_captured_at: source.snapshot_captured_at,
+      evidence_snapshot_final_url: source.url,
+    })),
+    claim_attributions: claims.map((entry) => ({
+      claim_class: entry.claim_class,
+      claim: entry.claim,
+      evidence_role: 'direct_evidence',
+      source_ids: [...entry.source_ids],
+      supporting_evidence: entry.source_ids.map((sourceId, index) => ({
+        source_id: sourceId,
+        excerpt: entry.excerpts?.[index] ?? entry.claim,
+        snapshot_sha256: hashes.get(sourceId)!,
+      })),
+    })),
+    evidence_admissibility: {
+      ...makePassedAdmissibility(sources.length, claims.length),
+      source_observations: sources.map((source) => ({
+        source_id: source.source_id,
+        title: source.title,
+        url: source.url,
+        domain: source.domain,
+        purpose: 'operational',
+        disposition: 'admitted',
+        reason: 'Made-up example source, treated as operational evidence in this sandbox.',
+        rule_id: 'source.operational-admitted',
+        snapshot_status: 'captured',
+        snapshot_sha256: source.snapshot_sha256,
+        snapshot_captured_at: source.snapshot_captured_at,
+        snapshot_final_url: source.url,
+      })),
+    },
+  };
+}
 
 const OKTOS_CLAIMS = [
   {
@@ -298,19 +459,9 @@ const OKTOS_CLAIMS = [
     claim:
       'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
     source_ids: ['S1', 'S2'],
-    supporting_evidence: [
-      {
-        source_id: 'S1',
-        excerpt:
-          'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S1.snapshot_sha256,
-      },
-      {
-        source_id: 'S2',
-        excerpt:
-          'Adversaries abused encrypted HTTPS calls to commercial model-provider APIs as covert command-and-control relay beacons for autonomous post-exploitation tasking.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
-      },
+    excerpts: [
+      'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
+      'Adversaries abused encrypted HTTPS calls to commercial model-provider APIs as covert command-and-control relay beacons for autonomous post-exploitation tasking.',
     ],
   },
   {
@@ -320,13 +471,8 @@ const OKTOS_CLAIMS = [
     claim:
       'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
     source_ids: ['S3'],
-    supporting_evidence: [
-      {
-        source_id: 'S3',
-        excerpt:
-          'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S3.snapshot_sha256,
-      },
+    excerpts: [
+      'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
     ],
   },
   {
@@ -336,13 +482,8 @@ const OKTOS_CLAIMS = [
     claim:
       'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
     source_ids: ['S2'],
-    supporting_evidence: [
-      {
-        source_id: 'S2',
-        excerpt:
-          'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
-      },
+    excerpts: [
+      'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
     ],
   },
   {
@@ -352,22 +493,19 @@ const OKTOS_CLAIMS = [
     claim:
       'Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes.',
     source_ids: ['S2', 'S3'],
-    supporting_evidence: [
-      {
-        source_id: 'S2',
-        excerpt:
-          'Enforce egress allowlists for model-provider API gateways and restrict non-interactive host access to inference tokens.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S2.snapshot_sha256,
-      },
-      {
-        source_id: 'S3',
-        excerpt:
-          'Isolate agent tool execution in least-privilege sandboxes with explicit human approval gates for shell or network actions.',
-        snapshot_sha256: OKTOS_SOURCE_SNAPSHOTS.S3.snapshot_sha256,
-      },
+    excerpts: [
+      'Enforce egress allowlists for model-provider API gateways and restrict non-interactive host access to inference tokens.',
+      'Isolate agent tool execution in least-privilege sandboxes with explicit human approval gates for shell or network actions.',
     ],
   },
 ] as const;
+
+const OKTOS_SOURCES = [
+  EXAMPLE_SOURCES.OKTOS_KNOWLEDGE_BASE,
+  EXAMPLE_SOURCES.OKTOS_GUIDANCE,
+  EXAMPLE_SOURCES.OKTOS_STANDARD,
+] as const;
+const OKTOS_EVIDENCE = makeExampleEvidence(OKTOS_SOURCES, OKTOS_CLAIMS);
 
 const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
   {
@@ -383,7 +521,7 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
     current_disposition: {
       id: 'sandbox-seed-disp-sliver-1',
       disposition: 'accepted',
-      note: 'Sources verified against ATT&CK S0633 and CISA advisory AA23-144A. Ready for SOC handoff.',
+      note: 'Findings checked against both example sources. Ready for SOC handoff.',
       evaluation_attempt: 1,
       created_at: '2026-09-14T16:30:00.000Z',
       is_current: true,
@@ -392,7 +530,7 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       {
         id: 'sandbox-seed-disp-sliver-1',
         disposition: 'accepted',
-        note: 'Sources verified against ATT&CK S0633 and CISA advisory AA23-144A. Ready for SOC handoff.',
+        note: 'Findings checked against both example sources. Ready for SOC handoff.',
         evaluation_attempt: 1,
         created_at: '2026-09-14T16:30:00.000Z',
         is_current: true,
@@ -416,49 +554,21 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       '- Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories. [S1](#source-S1) [S2](#source-S2)',
       '- Alert on unexpected `named pipe` pivoting and remote service creation immediately following anomalous outbound TLS sessions. [S2](#source-S2)',
     ].join('\n'),
-    web_sources: [
-      {
-        source_id: 'S1',
-        title: 'MITRE ATT&CK: Sliver (S0633)',
-        url: 'https://attack.mitre.org/software/S0633/',
-        domain: 'attack.mitre.org',
-        access_date: '2026-09-14',
-        relevance_score: '0.99',
-        content_type: 'Threat knowledge base',
-        key_findings: 'Catalogs Sliver implant transports, execution capabilities, and mapped techniques.',
-        evidence_purpose: 'operational',
-        evidence_disposition: 'admitted',
-        evidence_snapshot_status: 'captured',
-      },
-      {
-        source_id: 'S2',
-        title: 'CISA Advisory AA23-144A: BianLian and Sliver Operations',
-        url: 'https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-144a',
-        domain: 'cisa.gov',
-        access_date: '2026-09-14',
-        relevance_score: '0.95',
-        content_type: 'Government advisory',
-        key_findings: 'Documents operational threat-actor use of Sliver for command-and-control and lateral movement.',
-        evidence_purpose: 'operational',
-        evidence_disposition: 'admitted',
-        evidence_snapshot_status: 'captured',
-      },
-    ],
-    claim_attributions: [
-      {
-        claim_class: 'threat_activity',
-        claim: 'Threat actors have adopted Sliver as a cross-platform command-and-control alternative for persistence and lateral movement.',
-        evidence_role: 'direct_evidence',
-        source_ids: ['S2'],
-      },
-      {
-        claim_class: 'detection_indicator',
-        claim: 'Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories.',
-        evidence_role: 'direct_evidence',
-        source_ids: ['S1', 'S2'],
-      },
-    ],
-    evidence_admissibility: makePassedAdmissibility(2, 2),
+    ...makeExampleEvidence(
+      [EXAMPLE_SOURCES.SLIVER_KNOWLEDGE_BASE, EXAMPLE_SOURCES.SLIVER_ADVISORY],
+      [
+        {
+          claim_class: 'threat_activity',
+          claim: 'Threat actors have adopted Sliver as a cross-platform command-and-control alternative for persistence and lateral movement.',
+          source_ids: ['S2'],
+        },
+        {
+          claim_class: 'detection_indicator',
+          claim: 'Hunt for unsigned Go binaries initiating long-lived mTLS or DNS beaconing from user-writable directories.',
+          source_ids: ['S1', 'S2'],
+        },
+      ],
+    ),
     search_tags: ['sliver', 'c2', 'post-exploitation', 'sandbox'],
     research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
     synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
@@ -521,46 +631,7 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       '',
       '- Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes. [S2](#source-S2) [S3](#source-S3)',
     ].join('\n'),
-    web_sources: OKTOS_SOURCE_LIST.map((src) => ({
-      source_id: src.source_id,
-      title: src.title,
-      url: src.url,
-      domain: src.domain,
-      access_date: src.access_date,
-      relevance_score: src.relevance_score,
-      content_type: src.content_type,
-      key_findings: src.key_findings,
-      evidence_purpose: 'operational' as const,
-      evidence_disposition: 'admitted' as const,
-      evidence_snapshot_status: 'captured' as const,
-      evidence_snapshot_sha256: src.snapshot_sha256,
-      evidence_snapshot_captured_at: src.snapshot_captured_at,
-      evidence_snapshot_final_url: src.url,
-    })),
-    claim_attributions: OKTOS_CLAIMS.map((entry) => ({
-      claim_class: entry.claim_class,
-      claim: entry.claim,
-      evidence_role: 'direct_evidence' as const,
-      source_ids: [...entry.source_ids],
-      supporting_evidence: entry.supporting_evidence.map((item) => ({ ...item })),
-    })),
-    evidence_admissibility: {
-      ...makePassedAdmissibility(OKTOS_SOURCE_LIST.length, OKTOS_CLAIMS.length),
-      source_observations: OKTOS_SOURCE_LIST.map((src) => ({
-        source_id: src.source_id,
-        title: src.title,
-        url: src.url,
-        domain: src.domain,
-        purpose: 'operational' as const,
-        disposition: 'admitted' as const,
-        reason: 'Attested public-unicast HTTPS security reference captured in snapshot ledger.',
-        rule_id: 'source.operational-admitted',
-        snapshot_status: 'captured' as const,
-        snapshot_sha256: src.snapshot_sha256,
-        snapshot_captured_at: src.snapshot_captured_at,
-        snapshot_final_url: src.url,
-      })),
-    },
+    ...OKTOS_EVIDENCE,
     threat_data: {
       coreMetadata: {
         name: 'Oktos Agentic C2 Framework',
@@ -587,7 +658,7 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
         preventiveMeasures: [OKTOS_CLAIMS[3].claim],
       },
       webSearchSources: {
-        primarySources: OKTOS_SOURCE_LIST.map((src) => ({
+        primarySources: OKTOS_SOURCES.map((src) => ({
           sourceId: src.source_id,
           title: src.title,
           url: src.url,
@@ -606,18 +677,20 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       },
       claimAttribution: {
         schemaVersion: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
-        claims: OKTOS_CLAIMS.map((entry) => ({
+        claims: OKTOS_CLAIMS.map((entry, index) => ({
           claimClass: entry.claim_class,
           claimField: entry.claim_field,
           claimIndex: entry.claim_index,
           evidenceRole: 'direct_evidence',
           claim: entry.claim,
           sourceIds: [...entry.source_ids],
-          supportingEvidence: entry.supporting_evidence.map((item) => ({
-            sourceId: item.source_id,
-            excerpt: item.excerpt,
-            snapshotSha256: item.snapshot_sha256,
-          })),
+          supportingEvidence: OKTOS_EVIDENCE.claim_attributions[index].supporting_evidence!.map(
+            (item) => ({
+              sourceId: item.source_id,
+              excerpt: item.excerpt,
+              snapshotSha256: item.snapshot_sha256,
+            }),
+          ),
         })),
       },
       evidenceAdmissibility: {
@@ -656,43 +729,16 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       '- Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths. [S1](#source-S1)',
       '- Monitor in-memory payload execution coupled with anomalous outbound HTTPS beacon intervals. [S2](#source-S2)',
     ].join('\n'),
-    web_sources: [
-      {
-        source_id: 'S1',
-        title: 'MITRE ATT&CK: Brute Ratel C4 (S1063)',
-        url: 'https://attack.mitre.org/software/S1063/',
-        domain: 'attack.mitre.org',
-        access_date: '2026-09-14',
-        relevance_score: '0.98',
-        content_type: 'Threat knowledge base',
-        key_findings: 'Details Badger payload techniques including DLL sideloading and defense evasion.',
-        evidence_purpose: 'operational',
-        evidence_disposition: 'admitted',
-        evidence_snapshot_status: 'captured',
-      },
-      {
-        source_id: 'S2',
-        title: 'Unit 42: Brute Ratel C4 Abuse Analysis',
-        url: 'https://unit42.paloaltonetworks.com/brute-ratel-c4-tool/',
-        domain: 'unit42.paloaltonetworks.com',
-        access_date: '2026-09-14',
-        relevance_score: '0.94',
-        content_type: 'Threat research',
-        key_findings: 'Documents operational intrusion chains delivering Badger payloads via ISO containers.',
-        evidence_purpose: 'operational',
-        evidence_disposition: 'admitted',
-        evidence_snapshot_status: 'captured',
-      },
-    ],
-    claim_attributions: [
-      {
-        claim_class: 'detection_indicator',
-        claim: 'Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths.',
-        evidence_role: 'direct_evidence',
-        source_ids: ['S1'],
-      },
-    ],
-    evidence_admissibility: makePassedAdmissibility(2, 1),
+    ...makeExampleEvidence(
+      [EXAMPLE_SOURCES.BRUTE_RATEL_KNOWLEDGE_BASE, EXAMPLE_SOURCES.BRUTE_RATEL_RESEARCH],
+      [
+        {
+          claim_class: 'detection_indicator',
+          claim: 'Inspect signed binaries loading unsigned DLLs from temporary or mounted removable media paths.',
+          source_ids: ['S1'],
+        },
+      ],
+    ),
     search_tags: ['brute-ratel', 'badger', 'c2', 'sandbox'],
     research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 4),
     synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),
@@ -742,30 +788,16 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       '',
       '- Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification. [S1](#source-S1)',
     ].join('\n'),
-    web_sources: [
-      {
-        source_id: 'S1',
-        title: 'CISA Joint Advisory AA23-165A: Understanding Ransomware Threat Actors: LockBit',
-        url: 'https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-165a',
-        domain: 'cisa.gov',
-        access_date: '2026-09-14',
-        relevance_score: '0.97',
-        content_type: 'Government advisory',
-        key_findings: 'Documents affiliate initial access, credential dumping, and Group Policy encryption patterns.',
-        evidence_purpose: 'operational',
-        evidence_disposition: 'admitted',
-        evidence_snapshot_status: 'captured',
-      },
-    ],
-    claim_attributions: [
-      {
-        claim_class: 'mitigation_action',
-        claim: 'Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification.',
-        evidence_role: 'direct_evidence',
-        source_ids: ['S1'],
-      },
-    ],
-    evidence_admissibility: makePassedAdmissibility(1, 1),
+    ...makeExampleEvidence(
+      [EXAMPLE_SOURCES.LOCKBIT_ADVISORY],
+      [
+        {
+          claim_class: 'mitigation_action',
+          claim: 'Restrict unauthorized Group Policy edits and enforce offline, immutable backup verification.',
+          source_ids: ['S1'],
+        },
+      ],
+    ),
     quality_assessment: {
       evaluation_schema_version: EVALUATION_SCHEMA_VERSION,
       verdict: 'needs_enhancement',
@@ -899,9 +931,9 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       source_observations: [
         {
           source_id: 'S1',
-          title: 'Noodle RAT Incident-Response Tabletop Card',
-          url: 'https://malwareandmonsters.com/im-handbook/resources/scenario-cards/noodle-rat',
-          domain: 'malwareandmonsters.com',
+          title: 'Example training card: Noodle RAT tabletop exercise',
+          url: 'https://example-training.invalid/noodle-rat-tabletop',
+          domain: 'example-training.invalid',
           purpose: 'excluded_non_operational',
           disposition: 'excluded',
           reason: 'Training, tabletop, or fictional scenario material is not operational evidence.',
@@ -1031,12 +1063,12 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
     web_sources: [
       {
         source_id: 'S1',
-        title: 'CISA Advisory: Lumma Stealer Distribution Patterns',
-        url: 'https://www.cisa.gov/news-events/alerts/2025/05/21/lumma-stealer',
-        domain: 'cisa.gov',
+        title: 'Example government alert: Lumma Stealer distribution',
+        url: 'https://example-gov-advisory.invalid/lumma-stealer',
+        domain: 'example-gov-advisory.invalid',
         access_date: '2026-09-14',
         relevance_score: '0.96',
-        content_type: 'Government alert',
+        content_type: 'Example government alert',
         key_findings: 'Summarizes credential theft mechanics and fake CAPTCHA delivery chains.',
       },
     ],

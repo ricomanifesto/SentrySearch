@@ -12,7 +12,7 @@ import {
 } from '@/lib/library-briefing';
 import { getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 import { getEvaluationVerdictLabel } from '@/lib/report-query';
-import { getSafeExternalUrl } from './report-links';
+import { getSafeExternalUrl, isExampleSourceUrl } from './report-links';
 
 function formatComparisonTimestamp(stamp: string): string {
   const parsed = Date.parse(stamp);
@@ -64,12 +64,20 @@ export type ComparisonProps = {
   onSelectReport?: (reportId: string, sourceId?: string) => void;
 };
 
-function parseSafeSourceLink(rawUrl: string): { safeUrl: string | null; hostname: string } {
-  const safeUrl = getSafeExternalUrl(rawUrl);
-  if (!safeUrl) {
-    return { safeUrl: null, hostname: 'Invalid source URL' };
+function parseSafeSourceLink(rawUrl: string) {
+  const url = getSafeExternalUrl(rawUrl);
+  if (!url) {
+    return {
+      safeUrl: null,
+      hostname: 'Invalid source URL',
+      unlinkedReason: 'External link omitted (unsupported URL)',
+    };
   }
-  return { safeUrl, hostname: new URL(safeUrl).hostname };
+  return {
+    safeUrl: isExampleSourceUrl(url) ? null : url,
+    hostname: new URL(url).hostname,
+    unlinkedReason: 'Example source, no page to open',
+  };
 }
 
 const SLOT_LABELS = [
@@ -270,7 +278,7 @@ function SideBySideComparison({
                         <p>{item.action}</p>
                         {item.evidence.map((source, index) => {
                           const status = supportStatus(source, match, labels[i], timeline);
-                          const { safeUrl, hostname } = parseSafeSourceLink(source.url);
+                          const { safeUrl, hostname, unlinkedReason } = parseSafeSourceLink(source.url);
                           return (
                             <details
                               key={JSON.stringify([source.sourceId, source.excerpt])}
@@ -295,9 +303,7 @@ function SideBySideComparison({
                                   {safeUrl}
                                 </a>
                               ) : (
-                                <p className="text-zinc-600">
-                                  External link omitted (unsupported URL)
-                                </p>
+                                <p className="text-zinc-600">{unlinkedReason}</p>
                               )}
                               <p className="pb-2 font-mono">SHA-256 {source.snapshotSha256}</p>
                             </details>
@@ -336,7 +342,7 @@ function MatrixCell({
           <p className="text-zinc-600">{item.confidence} confidence</p>
           <div className="space-y-1.5">
             {item.evidence.map((source) => {
-              const { safeUrl, hostname } = parseSafeSourceLink(source.url);
+              const { safeUrl, hostname, unlinkedReason } = parseSafeSourceLink(source.url);
               return (
                 <details
                   key={JSON.stringify([source.sourceId, source.excerpt])}
@@ -383,9 +389,7 @@ function MatrixCell({
                           {safeUrl}
                         </a>
                       ) : (
-                        <span className="text-zinc-600">
-                          External link omitted (unsupported URL)
-                        </span>
+                        <span className="text-zinc-600">{unlinkedReason}</span>
                       )}
                     </p>
                     <p className="font-mono text-zinc-700">SHA-256 {source.snapshotSha256}</p>

@@ -57,7 +57,7 @@ export function buildLlmsTxt(): string {
     `- [Home](${SITE_ORIGIN}/): Product overview, workflow summary, and entry point to the public sample report.`,
     `- [Public Sample Report (HTML)](${SITE_ORIGIN}/sample): Abridged public sample fixture for Cobalt Strike rendered with the production report view (no account required).`,
     `- [Public Sample Report (Markdown)](${SITE_ORIGIN}/sample.md): Standalone portable Markdown twin of the public Cobalt Strike sample fixture with external source links and explicit status disclosures.`,
-    `- [Interactive Review & Handoff Sandbox](${SITE_ORIGIN}/sandbox): Browser-local threat profile review queue, multi-report tabular evidence comparison, vintage-bound analyst dispositions, and fail-closed export checks (IndexedDB, no account or network requests required).`,
+    `- [Interactive Review & Handoff Sandbox](${SITE_ORIGIN}/sandbox): Browser-local threat profile review queue with made-up example evidence, multi-report tabular evidence comparison, vintage-bound analyst dispositions, and fail-closed export checks (IndexedDB, no account or network requests required).`,
     `- [Sitemap](${SITE_ORIGIN}/sitemap.xml): Canonical list of public indexable pages.`,
     '',
     '## Evidence Admissibility and Claim-Attribution Boundaries',

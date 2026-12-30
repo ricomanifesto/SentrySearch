@@ -4,7 +4,7 @@ import type {
   ReportSource,
 } from '@/lib/api-contracts';
 
-import { getSafeExternalUrl } from './report-links';
+import { getSafeExternalUrl, isExampleSourceUrl } from './report-links';
 import { SourceJumpFocus } from './source-jump-focus';
 
 type SourceEvidenceProps = {
@@ -129,7 +129,7 @@ export function SourceEvidence({
       {sources.length > 0 ? (
         <ol className="mt-4 divide-y divide-[var(--border)] border-t border-[var(--border)]">
           {sources.map((source, index) => {
-            const safeUrl = getSafeExternalUrl(source.url);
+            const safeUrl = isExampleSourceUrl(source.url) ? null : getSafeExternalUrl(source.url);
             return (
               <li
                 id={source.source_id ? `source-${source.source_id}` : undefined}
@@ -191,7 +191,7 @@ export function SourceEvidence({
           </p>
           <ol className="mt-3 space-y-3">
             {nonOperationalSources.map((source) => {
-              const safeUrl = getSafeExternalUrl(source.url);
+              const safeUrl = isExampleSourceUrl(source.url) ? null : getSafeExternalUrl(source.url);
               return (
                 <li
                   id={source.source_id ? `source-${source.source_id}` : undefined}

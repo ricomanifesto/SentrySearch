@@ -711,7 +711,7 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   );
   assert.match(
     await page.evaluate(() => document.getElementById('source-S2')?.textContent ?? ''),
-    /CISA Advisory AA23-144A/,
+    /Example government advisory: Sliver operations/,
   );
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 
@@ -735,7 +735,7 @@ test('phone browser exercises 2-to-3 report matrix toggle, offline sandbox compa
   );
   assert.match(
     await page.evaluate(() => document.getElementById('source-S1')?.textContent ?? ''),
-    /Brute Ratel C4 \(S1063\)/,
+    /Example threat knowledge base: Brute Ratel C4/,
   );
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
 
