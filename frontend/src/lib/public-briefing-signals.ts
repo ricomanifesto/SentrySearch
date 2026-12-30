@@ -572,10 +572,7 @@ export type ActiveBriefingTriageResult =
   | {
       status: 'unavailable';
       failureReason: PublicJsonFetchFailureReason | 'invalid_schema';
-      items: [];
-      totalActiveCount: null;
       issueDate: null;
-      insightStatus: 'unavailable';
     }
   | {
       status: 'empty';
@@ -715,10 +712,7 @@ export function buildActiveBriefingTriage(
     return {
       status: 'unavailable',
       failureReason: feeds.failureReason,
-      items: [],
-      totalActiveCount: null,
       issueDate: null,
-      insightStatus: 'unavailable',
     };
   }
 

@@ -266,10 +266,7 @@ export function ActiveBriefingTriage({
       return {
         status: 'unavailable',
         failureReason: 'network',
-        items: [],
-        totalActiveCount: null,
         issueDate: null,
-        insightStatus: 'unavailable',
       };
     }
     return buildActiveBriefingTriage(feeds, workspaceReports);

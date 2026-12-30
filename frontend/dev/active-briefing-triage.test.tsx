@@ -515,7 +515,6 @@ test('timeout, HTTP 503, and malformed schemas render truthful unavailable state
     const triage = buildActiveBriefingTriage(await loadPublicBriefingFeeds({ gateway: scenario.gateway }));
     assert.equal(triage.status, 'unavailable', scenario.label);
     assert.equal(triage.failureReason, scenario.expectedReason, scenario.label);
-    assert.equal(triage.totalActiveCount, null, scenario.label);
 
     const html = renderToStaticMarkup(
       <ActiveBriefingTriageView triage={triage} isLoading={false} onRetry={() => {}} />,
@@ -741,10 +740,7 @@ test('deduplicates duplicate CVE signals by highest priority, supports 8+ digit 
       triage={{
         status: 'unavailable',
         failureReason: 'timeout',
-        items: [],
-        totalActiveCount: null,
         issueDate: null,
-        insightStatus: 'unavailable',
       }}
       isLoading={false}
       isFetching={true}
