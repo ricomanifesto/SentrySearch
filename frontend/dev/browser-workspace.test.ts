@@ -331,7 +331,7 @@ test('a source jump keeps focus where the reader moved it, and Back returns to t
   await page.close();
 });
 
-test('readers reach findings in the first screen before supporting sections on phone and desktop', async (t) => {
+test('readers reach findings in the first screen before supporting sections on phone and desktop', async () => {
   for (const path of ['/reports/blocked', '/sample']) {
     const sample = path === '/sample';
     const page = await open(path, sample);
@@ -362,7 +362,6 @@ test('readers reach findings in the first screen before supporting sections on p
       }
       const sourceHeading = await page.locator('#source-evidence-heading').boundingBox();
       assert.ok(sourceHeading);
-      t.diagnostic(`${path} at ${width}×${height}: nav height=${nav.height}, heading y=${overview.y}, description y=${content.y}, sources y=${sourceHeading.y}`);
       for (const selector of support) {
         assert.ok(await narrative.evaluate((el, { target, desktop }) => {
           const next = document.querySelector(target)!;

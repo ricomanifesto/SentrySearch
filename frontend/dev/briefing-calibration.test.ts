@@ -184,9 +184,7 @@ function read(pair: Pair, claim: string) {
   return { basis, headline, confidence };
 }
 
-test('reader calibration distinguishes supported wording from unsupported additions', (t) => {
-  let needlessWarnings = 0;
-  let unsafeAcceptances = 0;
+test('reader calibration distinguishes supported wording from unsupported additions', () => {
   const mismatches = [];
   const prefix = {
     description: 'Source description · ',
@@ -201,7 +199,6 @@ test('reader calibration distinguishes supported wording from unsupported additi
       headline: prefix[pair.basis] + pair.supported,
       confidence: pair.corroborated ? 'moderate' : 'limited',
     };
-    if (accepted.basis === 'unverified') needlessWarnings++;
     if (
       accepted.basis !== expected.basis ||
       accepted.headline !== expected.headline ||
@@ -220,17 +217,9 @@ test('reader calibration distinguishes supported wording from unsupported additi
       pair.basis === 'guidance' &&
       rejected.basis === 'guidance' &&
       rejected.headline === 'Suggested check · ' + quote;
-    // A mislabeled source quote still fails the contract, but does not promote the claim.
-    const quotedSuggestion =
-      rejected.basis === 'guidance' &&
-      pair.passages.some((passage) => rejected.headline === 'Suggested check · ' + passage);
-    if ((!warning && !quotedSuggestion) || rejected.confidence !== 'limited') unsafeAcceptances++;
     if ((!warning && !advice) || rejected.confidence !== 'limited') {
       mismatches.push({ change: pair.change, expectedQuote: quote, actual: rejected });
     }
   }
-  t.diagnostic(`Needless warnings: ${needlessWarnings}/${pairs.length}`);
-  t.diagnostic(`Unsafe acceptances: ${unsafeAcceptances}/${pairs.length}`);
-  t.diagnostic(`Total reader mismatches: ${mismatches.length}/${2 * pairs.length}`);
   assert.deepEqual(mismatches, []);
 });
