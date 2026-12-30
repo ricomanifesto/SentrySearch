@@ -6,6 +6,7 @@
 
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RunWatch } from '@/components/run-watch';
 import { AuthProvider } from '@/contexts/auth-context';
 
 const NON_RETRYABLE_QUERY_STATUSES = new Set([401, 403, 404]);
@@ -65,6 +66,7 @@ export function Providers({ children }: ProvidersProps) {
   return (
     <AuthProvider onSessionPurge={handleSessionPurge}>
       <QueryClientProvider client={queryClient}>
+        <RunWatch />
         {children}
       </QueryClientProvider>
     </AuthProvider>

@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { build } from 'esbuild';
+import { chromium, type Browser } from 'playwright-core';
+import { briefingFixture } from './briefing-fixture';
+
+// A report request needs an address that the browser treats as secure.
+const ORIGIN = 'http://localhost';
+const NAME = 'Archive audit';
+const ID = 'archive-audit';
+const STEP = 1000;
+
+let browser: Browser;
+let script: string;
+
+declare global {
+  interface Window {
+    visit: (url: string) => void;
+    setHidden: (hidden: boolean) => void;
+  }
+}
+
+before(async () => {
+  // Real pages, session and query code. Only the router and the network are replaced.
+  const bundle = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+        import { PathParamsContext, PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+        import { Providers } from './src/lib/providers';
+        import GeneratePage from './src/app/generate/page';
+        import ReportsPage from './src/app/reports/page';
+        import Dashboard from './src/app/dashboard/page';
+        import ReportDetailPage from './src/app/reports/[id]/page';
+
+        let hidden = false;
+        Object.defineProperty(document, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible') });
+        window.setHidden = (value) => { hidden = value; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); };
+
+        function App() {
+          const [url, setUrl] = useState(new URL(location.href));
+          const [router] = useState(() => {
+            const visit = (next) => setUrl(new URL(next, location.origin));
+            window.visit = visit;
+            return { back() {}, forward() {}, refresh() {}, prefetch() {}, push: visit, replace: visit };
+          });
+          const path = url.pathname;
+          return (
+            <AppRouterContext.Provider value={router}>
+              <PathnameContext.Provider value={path}>
+                <SearchParamsContext.Provider value={url.searchParams}>
+                  <Providers>
+                    {path === '/generate' && <GeneratePage />}
+                    {path === '/reports' && <ReportsPage />}
+                    {path === '/dashboard' && <Dashboard />}
+                    {path.startsWith('/reports/') && (
+                      <PathParamsContext.Provider value={{ id: path.split('/')[2] }}><ReportDetailPage /></PathParamsContext.Provider>
+                    )}
+                  </Providers>
+                </SearchParamsContext.Provider>
+              </PathnameContext.Provider>
+            </AppRouterContext.Provider>
+          );
+        }
+        createRoot(document.getElementById('root')).render(<App />);
+      `,
+    },
+    bundle: true,
+    jsx: 'automatic',
+    write: false,
+    define: {
+      'process.env': '{}',
+      'process.env.NODE_ENV': '"production"',
+      'process.env.NEXT_PUBLIC_API_URL': '"/backend"',
+      'process.env.NEXT_PUBLIC_SUPABASE_URL': '"http://session.test"',
+      'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY': '"test"',
+    },
+  });
+  script = bundle.outputFiles[0].text;
+  browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+});
+
+after(async () => browser?.close());
+
+const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+type Stage = 'generating' | 'evaluating' | 'stalled' | 'finished' | 'deleted';
+const FIELDS = {
+  generating: { status: 'generating', generation_stage: 'researching', evaluation_status: 'unrecorded', review_status: 'generating' },
+  evaluating: { status: 'completed', generation_stage: 'completed', evaluation_status: 'pending', review_status: 'evaluation_pending' },
+  // Nobody works on this evaluation any more. It waits in the queue for a reader to retry it.
+  stalled: { status: 'completed', generation_stage: 'completed', evaluation_status: 'pending', review_status: 'needs_evaluation' },
+  finished: { status: 'completed', generation_stage: 'completed', evaluation_status: 'completed', review_status: 'needs_attention' },
+};
+
+const cookieName = 'sb-session-auth-token';
+function sessionFor(id: string) {
+  const expires_at = Math.floor(Date.now() / 1000) + 36000;
+  const access_token = `${base64url({ alg: 'HS256', typ: 'JWT' })}.${base64url({ sub: id, exp: expires_at })}.test`;
+  return { access_token, token_type: 'bearer', expires_in: 36000, expires_at, refresh_token: 'test', user: { id, email: `${id}@example.test` } };
+}
+const cookieFor = (id: string) => ({ name: cookieName, value: `base64-${base64url(sessionFor(id))}`, url: ORIGIN });
+
+/** Opens the app on a controlled clock with a server that holds one report. */
+async function open(from: string) {
+  const context = await browser.newContext();
+  await context.addCookies([cookieFor('reader')]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const server = { stage: 'generating' as Stage, online: true, reportReads: 0, listReads: 0, open: 0 };
+  page.on('request', () => { server.open++; });
+  page.on('requestfinished', () => { server.open--; });
+  page.on('requestfailed', () => { server.open--; });
+  await context.route('**/*', async (route) => {
+    const request = route.request();
+    const { pathname, origin } = new URL(request.url());
+    if (request.isNavigationRequest()) {
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
+    }
+    if (origin !== ORIGIN) return route.abort();
+    const report = { ...briefingFixture(), id: ID, tool_name: NAME, ...(server.stage === 'deleted' ? {} : FIELDS[server.stage]) };
+    if (pathname.startsWith('/backend/api/reports/idempotency/')) {
+      return route.fulfill({ status: 202, json: { report_id: ID, status: 'generating', message: 'Started' } });
+    }
+    if (pathname === `/backend/api/reports/${ID}`) server.reportReads++;
+    const list = pathname === '/backend/api/search' || pathname === '/backend/api/reports';
+    if (list) server.listReads++;
+    if (!server.online) return route.abort('internetdisconnected');
+    if (pathname === `/backend/api/reports/${ID}`) {
+      return server.stage === 'deleted'
+        ? route.fulfill({ status: 404, json: { detail: 'Report not found' } })
+        : route.fulfill({ json: report });
+    }
+    if (list) {
+      // The default queue holds only reports that need a decision.
+      const states: string[] = request.postDataJSON()?.review_statuses ?? [];
+      const listed = states.length > 0 ? states.includes(report.review_status) : ['stalled', 'finished'].includes(server.stage);
+      return route.fulfill({ json: {
+        reports: listed ? [report] : [],
+        pagination: { page: 1, limit: 20, total: Number(listed), pages: Number(listed) },
+      } });
+    }
+    if (pathname === '/backend/api/search/filters') return route.fulfill({ json: { threat_types: [], categories: [], tags: [] } });
+    return route.fulfill({ json: {
+      summary: { total_reports: 1 }, threat_distribution: {}, quality_distribution: [], recent_activity: [],
+    } });
+  });
+  await page.clock.install();
+  await page.goto(ORIGIN + from);
+  await page.addScriptTag({ content: script });
+
+  /** Moves the clock and lets the requests of each step answer. */
+  const pass = async (seconds: number, until?: () => Promise<boolean>) => {
+    for (let passed = 0; passed < seconds; passed++) {
+      if (await until?.()) return passed;
+      await page.clock.runFor(STEP);
+      // The clock is controlled, but requests and their handlers still take real time.
+      do await page.waitForTimeout(8); while (server.open > 0);
+    }
+    return seconds;
+  };
+  const listed = () => page.locator(`a[href="/reports/${ID}"]`).first().isVisible();
+  const visit = async (url: string) => { await page.evaluate((next) => window.visit(next), url); await pass(1); };
+  const generate = async () => {
+    await page.locator('#tool_name').fill(NAME);
+    await page.locator('button[type=submit]').click();
+    const { reportReads } = server;
+    const opened = await pass(30, async () => server.reportReads > reportReads);
+    assert.ok(opened < 30, 'the page of the new report reads it');
+  };
+  return { context, page, server, pass, listed, visit, generate };
+}
+
+test('a library left open shows a new report soon after it finishes', async () => {
+  const { context, server, pass, listed, visit, generate } = await open('/generate');
+  await generate();
+  await visit('/reports');
+  await pass(120);
+  assert.equal(await listed(), false);
+  server.stage = 'evaluating';
+  await pass(30);
+  server.stage = 'finished';
+  const late = await pass(400, listed);
+  assert.ok(late <= 12, `the report appeared ${late} s after it finished`);
+
+  const { reportReads, listReads } = server;
+  await pass(120);
+  assert.deepEqual([server.reportReads, server.listReads], [reportReads, listReads], 'a finished report needs no more reads');
+  await context.close();
+});
+
+for (const elsewhere of ['/dashboard', `/reports/${ID}`]) {
+  test(`a library opened during the run is current again after a stay on ${elsewhere}`, async () => {
+    const { context, server, pass, listed, visit, generate } = await open('/generate');
+    await generate();
+    await visit('/reports');
+    await visit(elsewhere);
+    server.stage = 'evaluating';
+    await pass(30);
+    server.stage = 'finished';
+    await pass(12);
+    await visit('/reports');
+    const late = await pass(400, listed);
+    assert.ok(late <= 2, `the report appeared ${late} s after the return`);
+    await context.close();
+  });
+}
+
+test('the open report page stays the only reader of its report', async () => {
+  const { context, server, pass, generate } = await open('/generate');
+  await generate();
+  const before = server.reportReads;
+  await pass(60);
+  assert.equal(server.reportReads - before, 15);
+  await context.close();
+});
+
+test('a listed run that this tab did not start updates its own row', async () => {
+  const { context, page, server, pass, listed } = await open('/reports?review_state=generating');
+  assert.ok(await pass(10, listed) < 10, 'the run is listed');
+  const before = server.listReads;
+  server.stage = 'finished';
+  const late = await pass(400, async () => !(await listed()));
+  assert.ok(late <= 12, `the row changed ${late} s after the run finished`);
+  const { listReads } = server;
+  assert.ok(listReads - before <= 2);
+  await pass(120);
+  assert.equal(server.listReads, listReads, 'a list without a run needs no more reads');
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await context.close();
+});
+
+test('a dropped connection and a hidden tab only delay the update', async () => {
+  const { context, page, server, pass, listed, visit, generate } = await open('/generate');
+  await generate();
+  await visit('/reports');
+  server.online = false;
+  await pass(60);
+  server.stage = 'finished';
+  server.online = true;
+  const late = await pass(400, listed);
+  assert.ok(late <= 20, `the report appeared ${late} s after the connection came back`);
+
+  server.stage = 'generating';
+  await visit('/generate');
+  await generate();
+  await visit('/reports');
+  await page.evaluate(() => window.setHidden(true));
+  await pass(12);
+  const { reportReads, listReads } = server;
+  await pass(120);
+  assert.deepEqual([server.reportReads, server.listReads], [reportReads, listReads], 'a hidden tab reads nothing');
+  server.stage = 'finished';
+  await page.evaluate(() => window.setHidden(false));
+  const back = await pass(400, listed);
+  assert.ok(back <= 12, `the report appeared ${back} s after the tab was shown`);
+  await context.close();
+});
+
+test('a stalled evaluation is shown once and then left alone', async () => {
+  const { context, server, pass, listed, visit, generate } = await open('/generate');
+  await generate();
+  await visit('/reports');
+  server.stage = 'stalled';
+  assert.ok(await pass(400, listed) <= 12);
+  await pass(2);
+  const { reportReads, listReads } = server;
+  await pass(120);
+  assert.deepEqual([server.reportReads, server.listReads], [reportReads, listReads]);
+  await context.close();
+});
+
+test('a deleted report is not asked for again', async () => {
+  const { context, server, pass, visit, generate } = await open('/generate');
+  await generate();
+  await visit('/reports');
+  server.stage = 'deleted';
+  await pass(30);
+  const { reportReads } = server;
+  await pass(120);
+  assert.equal(server.reportReads, reportReads);
+  await context.close();
+});
+
+for (const next of [null, 'second-reader']) {
+  test(`${next ? 'another account' : 'sign-out'} ends the watch on the first account's report`, async () => {
+    const { context, server, pass, visit, generate } = await open('/generate');
+    await generate();
+    await visit('/reports');
+    // Another tab announces the change the way the session library does.
+    await context.clearCookies();
+    if (next) await context.addCookies([cookieFor(next)]);
+    const other = await context.newPage();
+    await other.goto(`${ORIGIN}/other`);
+    await other.evaluate(
+      ([name, session]) => new BroadcastChannel(name as string).postMessage({ event: session ? 'SIGNED_IN' : 'SIGNED_OUT', session }),
+      [cookieName, next && sessionFor(next)],
+    );
+    await pass(2);
+    const { reportReads } = server;
+    await pass(120);
+    assert.equal(server.reportReads, reportReads);
+    await context.close();
+  });
+}

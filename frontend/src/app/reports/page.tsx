@@ -13,7 +13,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 import { api, type Report } from '@/lib/api';
-import { reportDetailQuery } from '@/lib/report-cache';
+import { listRefreshInterval, reportDetailQuery } from '@/lib/report-cache';
 import {
   countActiveReportFilters,
   dateRangeFilterOptions,
@@ -225,6 +225,7 @@ function ReportsWorkspace() {
       { signal },
     ),
     placeholderData: keepPreviousData,
+    refetchInterval: listRefreshInterval,
   });
 
   const { data: filterOptions } = useQuery({

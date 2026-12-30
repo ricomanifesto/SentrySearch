@@ -9,12 +9,27 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { api } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
 
+/** How often lists and unopened reports check on a run. The open report page checks more often. */
+export const RUN_CHECK_MS = 10_000;
+
 /** Shared by report links and the report page, so the page joins a read that a link started. */
 export function reportDetailQuery(reportId: string) {
   return queryOptions({
     queryKey: ['report', reportId],
     queryFn: ({ signal }) => api.getReport(reportId, true, { signal }),
   });
+}
+
+/** The server is still working on the report. A stalled evaluation is not running: it waits for a reader. */
+export function isRunning(report: Pick<Report, 'review_status'>): boolean {
+  return report.review_status === 'generating' || report.review_status === 'evaluation_pending';
+}
+
+/** Keeps a list current while it shows a run, including one from another tab or an earlier visit. */
+export function listRefreshInterval(
+  { state }: { state: { data?: PaginatedResponse<Report> } },
+): number | false {
+  return state.data?.reports.some(isRunning) ? RUN_CHECK_MS : false;
 }
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
