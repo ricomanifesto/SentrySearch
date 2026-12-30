@@ -31,6 +31,9 @@ _REGEX_SYNTAX_RE = re.compile(
     r"|\\(?P<literal>.)"
 )
 _REGEX_LITERAL_SEGMENT_RE = re.compile(r"[A-Za-z0-9._:/-]{2,}")
+# Benign command lines that name a rule's token on its own, not inside a longer word.
+_CLI_OPTION_PAYLOAD = "service-agent.exe --config-{}-adapter --mode=verify"
+_ADMIN_ARGUMENT_PAYLOAD = "ops-maintenance.exe --audit-arg {} --noop"
 _SLUG_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -543,18 +546,25 @@ class _PositiveLeafToken:
     op: str
     leaf: DetectionPredicate
 
-    def matches_inside_words(self) -> bool:
-        """Return whether the leaf still matches its token as part of a longer word.
+    def collides_with(self, payload: str) -> bool:
+        """Return whether a match on a payload that names the token alone is a collision.
 
-        A bounded regex such as ``\\btoken\\b`` does not. Punctuation at the edge of
-        a token already ends a word, so only word characters are extended.
+        A bounded regex such as ``\\btoken\\b`` is meant to match there. It collides
+        only when it still matches the same text with the token part of a longer word.
+        An option prefix or a colon or slash at the end already bounds the token.
         """
 
-        first, last = self.token[0], self.token[-1]
-        probes = [f"x{self.token}"] if first.isalnum() or first == "_" else []
-        if last.isalnum() or last == "_":
-            probes.append(f"{self.token}x")
-        return any(self.leaf.matches({self.field: probe}) for probe in probes)
+        if self.op != "regex" or not self._matches(payload, self.token):
+            return True
+        longer = []
+        if not self.token.startswith(("-", "/")):
+            longer.append(f"x{self.token}")
+        if not self.token.endswith((":", "/")):
+            longer.append(f"{self.token}x")
+        return any(self._matches(payload, word) for word in longer)
+
+    def _matches(self, payload: str, word: str) -> bool:
+        return self.leaf.matches({self.field: payload.format(word)})
 
 
 def _regex_literal_segments(pattern: str) -> list[str]:
@@ -700,9 +710,6 @@ def generate_fp_traps(
 
     for leaf in tokens:
         candidates.clear()
-        # The generic traps set the token between hyphens or on its own. A bounded
-        # regex is meant to match it there, so they would not show a real collision.
-        bounded = leaf.op == "regex" and not leaf.matches_inside_words()
         lower = leaf.token.casefold()
         slug = _slugify(leaf.token)
         matched_known = False
@@ -785,7 +792,7 @@ def generate_fp_traps(
                 "substring_collision:whoami_vs_flag",
             )
 
-        if lower == "cmd" or "cmd" in lower:
+        if "cmd" in lower.replace("sqlcmd", ""):
             matched_known = True
             _add_trap(
                 f"trap-{rule.rule_id}-cmd-sqlcmd",
@@ -875,23 +882,24 @@ def generate_fp_traps(
             )
 
         # General morphological affix & case-collision traps for positive contains / unanchored regex
-        if leaf.op in {"contains", "regex"} and not matched_known and not bounded:
+        if leaf.op in {"contains", "regex"} and not matched_known:
             token_title = (
                 f"{leaf.token[0].upper()}{leaf.token[1:]}"
                 if len(leaf.token) > 1
                 else leaf.token.upper()
             )
-            _add_trap(
-                f"trap-{rule.rule_id}-morph-cli-{slug}",
-                f"Benign CLI option embedding '{leaf.token}' inside an option identifier",
-                _build_event_for_field(
-                    target_field=leaf.field,
-                    payload=f"service-agent.exe --config-{leaf.token}-adapter --mode=verify",
-                    parent_image=default_parent,
-                    image=r"C:\Program Files\CorpAgent\service-agent.exe",
-                ),
-                f"morphological_affix:cli_option:{slug}",
-            )
+            if leaf.collides_with(_CLI_OPTION_PAYLOAD):
+                _add_trap(
+                    f"trap-{rule.rule_id}-morph-cli-{slug}",
+                    f"Benign CLI option embedding '{leaf.token}' inside an option identifier",
+                    _build_event_for_field(
+                        target_field=leaf.field,
+                        payload=_CLI_OPTION_PAYLOAD.format(leaf.token),
+                        parent_image=default_parent,
+                        image=r"C:\Program Files\CorpAgent\service-agent.exe",
+                    ),
+                    f"morphological_affix:cli_option:{slug}",
+                )
             _add_trap(
                 f"trap-{rule.rule_id}-morph-ident-{slug}",
                 f"Benign service worker identifier embedding '{leaf.token}'",
@@ -918,13 +926,13 @@ def generate_fp_traps(
                 )
 
         # Parent-process isolation trap whenever the rule omits required_parent_images
-        if not rule.required_parent_images and not bounded:
+        if not rule.required_parent_images and leaf.collides_with(_ADMIN_ARGUMENT_PAYLOAD):
             _add_trap(
                 f"trap-{rule.rule_id}-parent-isolation-{slug}",
                 f"Benign administrative process under {non_target_parent} referencing '{leaf.token}'",
                 _build_event_for_field(
                     target_field=leaf.field,
-                    payload=f"ops-maintenance.exe --audit-arg {leaf.token} --noop",
+                    payload=_ADMIN_ARGUMENT_PAYLOAD.format(leaf.token),
                     parent_image=non_target_parent,
                     image=r"C:\Program Files\CorpOps\ops-maintenance.exe",
                 ),

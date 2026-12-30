@@ -443,6 +443,74 @@ def test_a_bounded_regex_has_no_false_alarms(pattern, case_sensitive):
     assert _regex_hits(pattern, case_sensitive=case_sensitive) == set()
 
 
+def _unscoped_regex_hits(pattern: str) -> set[str]:
+    predicate = DetectionPredicate(op="regex", field="command_line", value=pattern)
+    rule = DetectionRule(rule_id="unscoped", title="Unscoped", predicate=predicate)
+    hits = evaluate_rule_suite([rule]).results[0].false_positive_hits
+    return {str(hit.trap_reason).removesuffix(":certutil") for hit in hits}
+
+
+CLI = "morphological_affix:cli_option"
+IDENTIFIER = "morphological_affix:identifier"
+CASE = "morphological_case_collision"
+PARENT = "parent_isolation:missing_required_parent"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reasons"),
+    [
+        (r"certutil", {CLI, IDENTIFIER, CASE, PARENT}),
+        (r".+certutil.+", {CLI, IDENTIFIER, CASE, PARENT}),
+        (r".{8,}certutil.{5,}", {CLI, CASE, PARENT}),
+        (r"\S+certutil\S+", {CLI, IDENTIFIER, CASE}),
+        (r"[a-z-]+certutil[a-z-]+", {CLI, IDENTIFIER, CASE}),
+        (r"\w+certutil\w+", {IDENTIFIER, CASE}),
+        (r"\w{3,}certutil", {IDENTIFIER, CASE}),
+        (r"certutil[ -]", {CLI, PARENT}),
+        (r"certutil\W", {CLI, PARENT}),
+        (r"\Wcertutil", {CLI, PARENT}),
+        (r"\bcertutil.+", {CLI, PARENT}),
+        (r"certutil\s", {PARENT}),
+        (r"certutil .*", {PARENT}),
+        (r"certutil\s+-", {PARENT}),
+        (r"\scertutil", {PARENT}),
+    ],
+)
+def test_text_required_beside_a_token_does_not_hide_its_collisions(pattern, reasons):
+    assert _unscoped_regex_hits(pattern) == reasons
+
+
+@pytest.mark.parametrize("pattern", [".certutil.", "-certutil-", r"\bcertutil-"])
+def test_punctuation_around_a_token_does_not_hide_its_collisions(pattern):
+    assert any(reason.startswith(PARENT) for reason in _unscoped_regex_hits(pattern))
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\bcertutil\b",
+        r"^.*\bcertutil\b.*$",
+        r"\bcertutil\s",
+        r"\bcertutil:",
+        r"^certutil\s",
+        r"(?<!\S)certutil(?!\S)",
+        r"(?<![\w-])certutil(?![\w-])",
+        r"(?:^|\s)certutil\.exe\s",
+        r"(?:^|\s)-certutil(?:\s|$)",
+        r"(?:^|\s)-certutil-(?:\s|$)",
+        r"(?:^|\s)/certutil:",
+        r"\bcertutil\b|\bbitsadmin\b",
+        # The option prefix already bounds the token.
+        r"-certutil\b",
+        r"--dump-creds\b",
+        r"/certutil\s",
+        r"^sqlcmd\.exe\b",
+    ],
+)
+def test_a_bounded_regex_without_a_parent_scope_has_no_false_alarms(pattern):
+    assert _unscoped_regex_hits(pattern) == set()
+
+
 def test_a_bounded_regex_needs_no_parent_scope_but_a_broad_one_does():
     def reasons(pattern: str) -> list[str]:
         predicate = DetectionPredicate(op="regex", field="command_line", value=pattern)
