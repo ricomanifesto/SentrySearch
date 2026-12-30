@@ -128,7 +128,7 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
   }
 
   return (
-    <section data-contract="Dashboard.ActivityTrail.v1" className="min-w-0 border-t border-zinc-200 pt-6">
+    <section data-contract="Dashboard.ActivityTrail.v1" className="min-w-0 border-t border-[var(--border)] pt-6">
       {showHeader && (
         <div>
           <h2 className="text-base font-semibold text-zinc-950">Activity trail</h2>
@@ -142,22 +142,22 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
         {isLoading ? (
           <div className="space-y-3" role="status" aria-label="Loading activity trail">
             {[...Array(5)].map((_, i) => (
-              <div key={i} className="h-12 animate-pulse rounded-lg bg-zinc-100" />
+              <div key={i} className="h-12 animate-pulse rounded-md bg-[var(--surface-2)]" />
             ))}
           </div>
         ) : activityTrailRows.length === 0 && !feed?.scanLimited ? (
-          <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center">
+          <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-8 text-center">
             <p className="text-sm text-zinc-500">
               Activity appears after a report is generated.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-zinc-200">
+          <div className="divide-y divide-[var(--border)]">
             {activityTrailRows.slice(0, limit).map((activity) => {
               const Icon = activity.Icon;
               return (
                 <div key={activity.id} className="flex min-w-0 items-start gap-3 py-3 first:pt-0">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-zinc-100 text-zinc-600">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--surface-2)] text-zinc-600">
                     <Icon aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1">

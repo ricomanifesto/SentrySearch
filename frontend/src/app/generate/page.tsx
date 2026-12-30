@@ -39,7 +39,7 @@ const SIGNAL_TIER_STYLES: Record<ExploitationSignalTier, string> = {
   going_wild: 'border-red-300 bg-red-100 text-red-900 font-semibold',
   confirmed_exploited: 'border-amber-300 bg-amber-100 text-amber-950 font-semibold',
   weaponization_watch: 'border-amber-200 bg-amber-50 text-amber-900 font-medium',
-  observed_in_reporting: 'border-zinc-300 bg-zinc-100 text-zinc-800 font-medium',
+  observed_in_reporting: 'border-[var(--border-strong)] bg-[var(--surface-2)] text-zinc-800 font-medium',
 };
 
 type TargetSeedGroup = {
@@ -173,21 +173,21 @@ function GenerateWorkspace() {
 
   return (
     <div data-surface="generate-console" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
+        <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <header className="max-w-2xl">
-            <p className="text-sm font-medium text-[var(--accent-warm)]">Generate</p>
-            <h1 className="mt-2 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+            <p className="text-sm font-medium text-[var(--accent-warm)]">New investigation</p>
+            <h1 className="mt-1.5 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
               Generate a threat intelligence report
             </h1>
-            <p className="mt-3 text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
+            <p className="mt-2 text-base leading-7 text-zinc-600">
               Name a malware family, threat actor, tool or exposed technology. SentrySearch
               researches it and assembles a source-backed report with detection and
               mitigation guidance.
             </p>
           </header>
 
-          <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
-            <form onSubmit={handleSubmit} className="border-t border-zinc-200 pt-6">
+          <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
+            <form onSubmit={handleSubmit} className="border-t border-[var(--border)] pt-6">
               <label htmlFor="tool_name" className="block text-sm font-medium text-zinc-800">
                 Target
               </label>
@@ -239,13 +239,13 @@ function GenerateWorkspace() {
                   <p id="depth-scope" className="mt-2 text-sm leading-5 text-zinc-600">{depth.scope}</p>
                 </div>
               </div>
-              <p id="research-cost" aria-live="polite" className="mt-5 border-l-2 border-zinc-300 pl-3 text-sm leading-6 text-zinc-700">
+              <p id="research-cost" aria-live="polite" className="mt-5 border-l-2 border-[var(--border-strong)] pl-3 text-sm leading-6 text-zinc-700">
                 Three research requests and up to {depth.limit} source capture attempts, including follow-ups.
                 More evidence can increase processing time and model cost. Search usage and retries vary.
               </p>
 
               {submission.seedContext && (
-                <div className="mt-6 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
+                <div className="mt-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4">
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-zinc-900">
@@ -261,20 +261,17 @@ function GenerateWorkspace() {
                       </p>
                       {signalPresentation ? (
                         <div className="mt-3" data-signal-tier={signalPresentation.tier}>
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                             <span
                               className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-sm ${SIGNAL_TIER_STYLES[signalPresentation.tier]}`}
                             >
                               {signalPresentation.tierLabel}
                             </span>
-                            {signalPresentation.cues.map((cue) => (
-                              <span
-                                key={cue}
-                                className="inline-flex items-center rounded-md border border-zinc-300 bg-white px-2.5 py-0.5 text-sm font-medium text-zinc-800"
-                              >
-                                {cue}
+                            {signalPresentation.cues.length > 0 ? (
+                              <span className="text-sm tabular-nums text-zinc-700">
+                                {signalPresentation.cues.join(' · ')}
                               </span>
-                            ))}
+                            ) : null}
                           </div>
                           <p className="mt-2 text-sm text-zinc-600">
                             Orientation signal only: claims still require captured operational sources.
@@ -290,7 +287,7 @@ function GenerateWorkspace() {
                       type="button"
                       onClick={() => dispatch({ type: 'CLEAR_SEED_CONTEXT' })}
                       disabled={presentation.isLocked}
-                      className="shrink-0 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Remove seed
                     </button>
@@ -336,8 +333,8 @@ function GenerateWorkspace() {
               </button>
             </form>
 
-            <aside className="space-y-8">
-              <section data-contract="Generate.TargetSeedLibrary.v1" className="border-t border-zinc-200 pt-6">
+            <aside className="space-y-6">
+              <section data-contract="Generate.TargetSeedLibrary.v1" className="border-t border-[var(--border)] pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">Try a target</h2>
                 <div className="mt-4 space-y-4">
                   {targetGroups.map((group) => (
@@ -351,7 +348,7 @@ function GenerateWorkspace() {
                             type="button"
                             onClick={() => dispatch({ type: 'APPLY_SEED', target: example })}
                             disabled={presentation.isLocked}
-                            className="rounded-md bg-zinc-100 px-2.5 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-2.5 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {example}
                           </button>
@@ -362,7 +359,7 @@ function GenerateWorkspace() {
                 </div>
               </section>
 
-              <section data-contract="Generate.ReportIncludes.v1" className="border-t border-zinc-200 pt-6">
+              <section data-contract="Generate.ReportIncludes.v1" className="border-t border-[var(--border)] pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">What each report includes</h2>
                 <ul className="mt-4 space-y-3">
                   {reportIncludes.map((item) => (

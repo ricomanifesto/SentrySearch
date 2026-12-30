@@ -208,6 +208,7 @@ test('a genuinely empty workspace states zero reports and no evaluated reports h
   assert.match(html, /Evaluation gate/);
   assert.match(html, /No evaluated reports yet/);
   assert.doesNotMatch(html, /Loading workspace briefing/);
+  assert.doesNotMatch(html, /Dashboard\.SignalMicroStrip\.v1/);
 });
 
 test('a legacy-only workspace discloses retained 0-5 reports without grading them as 0% or empty', () => {
@@ -253,6 +254,7 @@ test('a binary-evaluated workspace leads with rubric pass rate and pass counts',
 
   assert.match(html, /75% passed/);
   assert.match(html, /3 of 4 binary-evaluated/);
+  assert.match(html, /data-contract="Dashboard\.SignalMicroStrip\.v1"/);
 });
 
 test('an unscored saved report offers evaluator-only recovery without hiding its narrative', () => {
@@ -1059,7 +1061,30 @@ test('analytics renders the Judge-Analyst Calibration 2x2 matrix and binary rout
   assert.match(html, /False flag/);
   assert.match(html, /Evaluation gate: Failed · 2 blocking/);
   assert.match(html, /71% ± 38% rubric pass rate/);
+  assert.match(html, />71%<\/span><span[^>]*>rubric pass rate<\/span>/);
+  assert.match(html, />7 reports<\/span>/);
+  assert.match(html, />Needs analyst review<\/span>/);
   assert.doesNotMatch(html, /Content quality:/);
+});
+
+test('analytics route comparison renders honest Unmeasured state when no evaluations are recorded', () => {
+  const html = renderAnalyticsWorkspace({
+    ...baseAnalyticsData,
+    route_performance: [
+      routePerformance({
+        route: 'fallback',
+        report_count: 3,
+        evaluated_v2_count: 0,
+        gate_passed_count: 0,
+      }),
+    ],
+  });
+
+  const routeSection =
+    html.split('data-contract="Analytics.GenerationRouteComparison.v1"')[1]?.split('</section>')[0] ?? '';
+  assert.match(routeSection, />Unmeasured<\/span>/);
+  assert.match(routeSection, />3 reports<\/span>/);
+  assert.match(routeSection, /Evaluation gate not recorded/);
 });
 
 test('analytics renders an honest empty calibration state before dispositions arrive', () => {

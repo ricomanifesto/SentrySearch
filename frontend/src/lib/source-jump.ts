@@ -9,6 +9,13 @@ export type SourceTargetElement = {
   removeAttribute: (name: string) => void;
 };
 
+export type SourceScrollContainer = {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  getBoundingClientRect: () => { top: number; bottom: number };
+};
+
 export type ActiveFocusLike = {
   id?: string;
 } | null;
@@ -16,6 +23,7 @@ export type ActiveFocusLike = {
 export type SourceFocusEnvironment = {
   getElementById: (id: string) => SourceTargetElement | null;
   getActiveSources: () => Array<{ removeAttribute: (name: string) => void }>;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   activeElement: ActiveFocusLike;
   body: ActiveFocusLike;
   documentElement: ActiveFocusLike;
@@ -31,6 +39,7 @@ export type SourceFocusOutcome = 'focused' | 'highlighted-only' | 'cleared' | 'm
 export type SourceRecheckEnvironment = {
   currentHash: string;
   getElementById: (id: string) => SourceTargetElement | null;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   activeElement: ActiveFocusLike;
   viewportHeight: number;
   margin?: number;
@@ -47,6 +56,7 @@ type ListenerRegistrar = (
 export type SourceRecheckSchedulerHost<TTimer = ReturnType<typeof setTimeout> | number> = {
   getHash: () => string;
   getElementById: (id: string) => SourceTargetElement | null;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   getActiveElement: () => ActiveFocusLike;
   getViewportHeight: () => number;
   readyState: string;
@@ -81,13 +91,71 @@ export function canSafelyFocusOnInitialArrival(
   return typeof activeElement.id === 'string' && activeElement.id.startsWith('source-S');
 }
 
+export function findScrollableAncestor(element: unknown): SourceScrollContainer | null {
+  if (typeof window === 'undefined' || !(element instanceof HTMLElement)) {
+    return null;
+  }
+  let current = element.parentElement;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const overflowY = window.getComputedStyle(current).overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+export function isScrollContainerInViewport(
+  scrollContainer: SourceScrollContainer | null | undefined,
+  viewportHeight: number,
+  margin = 16,
+): boolean {
+  if (!scrollContainer || scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+    return false;
+  }
+  const containerRect = scrollContainer.getBoundingClientRect();
+  return containerRect.bottom > margin && containerRect.top < viewportHeight - margin;
+}
+
 export function scrollSourceIntoViewIfClipped(
   target: Pick<SourceTargetElement, 'getBoundingClientRect' | 'scrollIntoView'>,
   viewportHeight: number,
   margin = 16,
+  scrollContainer?: SourceScrollContainer | null,
+  alignToTop = false,
 ): boolean {
   const rect = target.getBoundingClientRect();
-  if (rect.top < margin) {
+
+  if (scrollContainer && isScrollContainerInViewport(scrollContainer, viewportHeight, margin)) {
+    const containerRect = scrollContainer.getBoundingClientRect();
+    const visibleTop = Math.max(margin, containerRect.top + margin);
+    const visibleBottom = Math.min(viewportHeight - margin, containerRect.bottom - margin);
+    if (alignToTop) {
+      if (Math.abs(rect.top - visibleTop) <= 1) {
+        return false;
+      }
+      scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (rect.top - visibleTop));
+      return true;
+    }
+    if (rect.top < visibleTop) {
+      scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (rect.top - visibleTop));
+      return true;
+    }
+    if (rect.bottom > visibleBottom) {
+      scrollContainer.scrollTop = Math.max(
+        0,
+        scrollContainer.scrollTop + (rect.bottom - visibleBottom),
+      );
+      return true;
+    }
+    return false;
+  }
+
+  if (alignToTop || rect.top < margin) {
     target.scrollIntoView({ block: 'start', behavior: 'auto' });
     return true;
   }
@@ -126,7 +194,8 @@ export function focusSourceTarget(
     return 'highlighted-only';
   }
 
-  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin);
+  const scrollContainer = env.getScrollContainer?.(target) ?? null;
+  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer);
   target.focus({ preventScroll: true });
   return 'focused';
 }
@@ -145,7 +214,8 @@ export function recheckInitialSourceVisibility(
     return 'skipped';
   }
 
-  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin)
+  const scrollContainer = env.getScrollContainer?.(target) ?? null;
+  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer)
     ? 'scrolled'
     : 'visible';
 }
@@ -207,6 +277,7 @@ export function scheduleInitialSourceRecheck<TTimer = ReturnType<typeof setTimeo
       const outcome = recheckInitialSourceVisibility(initialHash, {
         currentHash: host.getHash(),
         getElementById: host.getElementById,
+        getScrollContainer: host.getScrollContainer,
         activeElement: host.getActiveElement(),
         viewportHeight: host.getViewportHeight(),
         margin: host.margin,

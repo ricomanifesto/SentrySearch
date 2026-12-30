@@ -364,11 +364,17 @@ test('readers reach findings in the first screen before supporting sections on p
       assert.ok(sourceHeading);
       t.diagnostic(`${path} at ${width}×${height}: nav height=${nav.height}, heading y=${overview.y}, description y=${content.y}, sources y=${sourceHeading.y}`);
       for (const selector of support) {
-        assert.ok(await narrative.evaluate((el, target) => {
+        assert.ok(await narrative.evaluate((el, { target, desktop }) => {
           const next = document.querySelector(target)!;
-          return (el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-            el.getBoundingClientRect().bottom <= next.getBoundingClientRect().top;
-        }, selector), selector);
+          const followsInDom = Boolean(el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
+          if (!followsInDom) return false;
+          const narrativeBox = el.getBoundingClientRect();
+          const targetBox = next.getBoundingClientRect();
+          if (desktop && target === '#source-evidence-heading') {
+            return narrativeBox.right <= targetBox.left;
+          }
+          return narrativeBox.bottom <= targetBox.top;
+        }, { target: selector, desktop: width >= 1280 }), `${path} ${width}px ${selector}`);
       }
     }
     assert.deepEqual(offscreen, [], path + ' must show the start of the description on the first screen');
@@ -383,6 +389,19 @@ test('readers reach findings in the first screen before supporting sections on p
       assert.ok(await last.isHidden());
       await details.locator('summary').press('Enter');
       assert.ok(await last.isVisible());
+
+      // Desktop (1280px) exposes the sticky parent-child outline tree beside the narrative.
+      const desktopOutline = page.locator('[data-contract="Report.OutlineTree.v1"]');
+      assert.ok(await desktopOutline.isVisible());
+      assert.ok(await desktopOutline.getByRole('link', { name: 'Review and export' }).isVisible());
+      assert.ok(await desktopOutline.getByRole('link', { name: 'Inspect evaluation' }).isVisible());
+      await desktopOutline.getByRole('link', { name: 'Findings', exact: true }).press('Enter');
+      await page.waitForURL('**#report-section-findings');
+      await desktopOutline.getByRole('link', { name: 'Review sources' }).press('Enter');
+      await page.waitForURL('**#source-evidence-heading');
+
+      // Narrow viewports (<1280px) expose the collapsible outline above the narrative.
+      await page.setViewportSize({ width: 390, height: 844 });
       const outline = page.locator('summary').filter({ hasText: 'Report outline' });
       assert.match(await outline.innerText(), /review, export and sources/);
       await outline.press('Enter');
@@ -398,6 +417,11 @@ test('readers reach findings in the first screen before supporting sections on p
       await page.keyboard.press('Shift+Tab');
       assert.ok(await page.getByRole('navigation', { name: 'Narrative outline' })
         .evaluate(el => el.contains(document.activeElement)));
+      await page.setViewportSize({ width: 1280, height: 740 });
+    } else {
+      const sampleOutline = page.locator('[data-contract="Report.OutlineTree.v1"]');
+      assert.ok(await sampleOutline.isVisible());
+      assert.ok(await sampleOutline.getByRole('link', { name: 'Executive Summary', exact: true }).isVisible());
     }
     await narrative.locator('a[href="#source-S1"]').first().press('Enter');
     // The hashchange handler focuses the source again, so wait for its mark before moving on.
@@ -407,6 +431,100 @@ test('readers reach findings in the first screen before supporting sections on p
     );
     await page.getByRole('link', { name: 'Back to narrative' }).press('Enter');
     await page.waitForFunction(() => document.activeElement?.id === 'intelligence-narrative');
+    await page.close();
+  }
+});
+
+test('sticky desktop inspection rail stays pinned on scroll, recovers rail-clipped source jumps, and reveals sources from the outline without losing scroll position', async () => {
+  for (const path of ['/reports/long', '/sample']) {
+    const isSample = path === '/sample';
+    const page = await open(path, isSample);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-contract="Report.OutlineTree.v1"]').waitFor();
+
+    // Scroll deep into the report and verify the sticky rail stays pinned at top-20 (80px).
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    await page.waitForFunction(() => window.scrollY >= 800);
+    const scrollBefore = await page.evaluate(() => window.scrollY);
+    const railTop = await page.locator('aside#source-evidence').evaluate(
+      (el) => Math.round(el.getBoundingClientRect().top),
+    );
+    assert.equal(railTop, 80, `${path}: expected sticky rail pinned at 80px (top-20), got ${railTop}`);
+
+    // Clicking "Review sources" / "Sources" in the desktop outline reveals #source-evidence-heading
+    // and #source-S1 inside the sticky rail without yanking window.scrollY back to the top.
+    const outline = page.locator('[data-contract="Report.OutlineTree.v1"]');
+    await outline.getByRole('link', { name: isSample ? 'Sources' : 'Review sources', exact: true }).click();
+    await page.waitForFunction(() => {
+      const aside = document.getElementById('source-evidence')!;
+      const heading = document.getElementById('source-evidence-heading')!;
+      const s1 = document.getElementById('source-S1')!;
+      const asideRect = aside.getBoundingClientRect();
+      const headingRect = heading.getBoundingClientRect();
+      const s1Rect = s1.getBoundingClientRect();
+      return (
+        headingRect.top >= asideRect.top - 1 &&
+        headingRect.bottom <= asideRect.bottom + 1 &&
+        s1Rect.top >= asideRect.top - 1 &&
+        s1Rect.bottom <= asideRect.bottom + 1
+      );
+    });
+    const scrollAfterOutline = await page.evaluate(() => window.scrollY);
+    assert.ok(
+      Math.abs(scrollAfterOutline - scrollBefore) <= 24,
+      `${path}: outline Sources jump yanked window.scrollY from ${scrollBefore} to ${scrollAfterOutline}`,
+    );
+
+    if (!isSample) {
+      // Jump to S12 deep in the rail while scrolled down, then jump to S1, clip S1 behind the
+      // sticky rail's top edge (30px < 80px rail top), and re-click [S1] to prove same-hash
+      // container-aware recovery scrolls S1 cleanly inside the rail without yanking window.scrollY.
+      const s12Link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S12"]').first();
+      await s12Link.scrollIntoViewIfNeeded();
+      const scrollBeforeS12 = await page.evaluate(() => window.scrollY);
+      assert.ok(scrollBeforeS12 >= 800, `Expected scrolled narrative before [S12] click, got ${scrollBeforeS12}`);
+      await s12Link.click();
+      await page.waitForFunction(() =>
+        document.activeElement?.id === 'source-S12' &&
+        document.activeElement.getAttribute('data-active-source') === 'true',
+      );
+      const scrollAfterS12 = await page.evaluate(() => window.scrollY);
+      assert.ok(
+        Math.abs(scrollAfterS12 - scrollBeforeS12) <= 24,
+        `[S12] jump yanked window.scrollY from ${scrollBeforeS12} to ${scrollAfterS12}`,
+      );
+
+      const s1Link = page.locator('[data-contract="Report.RenderedNarrative.v1"] a[href="#source-S1"]').nth(5);
+      await s1Link.scrollIntoViewIfNeeded();
+      await s1Link.click();
+      await page.waitForFunction(() => document.activeElement?.id === 'source-S1');
+
+      // Scroll the rail downward so #source-S1 sits clipped above the rail's 80px top edge (around y=30).
+      await page.evaluate(() => {
+        const aside = document.getElementById('source-evidence')!;
+        const s1 = document.getElementById('source-S1')!;
+        const currentTop = s1.getBoundingClientRect().top;
+        aside.scrollTop += currentTop - 30;
+      });
+      const clippedTop = await page.locator('#source-S1').evaluate((el) => el.getBoundingClientRect().top);
+      assert.ok(clippedTop < 80 && clippedTop > 16, `Expected S1 clipped in [16, 80), got ${clippedTop}`);
+
+      const scrollBeforeSameHash = await page.evaluate(() => window.scrollY);
+      await s1Link.click();
+      await page.waitForFunction(() => {
+        const aside = document.getElementById('source-evidence')!;
+        const s1 = document.getElementById('source-S1')!;
+        const asideRect = aside.getBoundingClientRect();
+        const s1Rect = s1.getBoundingClientRect();
+        return s1Rect.top >= asideRect.top + 8 && s1Rect.bottom <= asideRect.bottom;
+      });
+      const scrollAfterSameHash = await page.evaluate(() => window.scrollY);
+      assert.ok(
+        Math.abs(scrollAfterSameHash - scrollBeforeSameHash) <= 24,
+        `Same-hash [S1] recovery yanked window.scrollY from ${scrollBeforeSameHash} to ${scrollAfterSameHash}`,
+      );
+    }
+
     await page.close();
   }
 });

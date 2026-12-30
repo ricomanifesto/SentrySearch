@@ -135,7 +135,7 @@ export const NARRATIVE_MARKDOWN_COMPONENTS: Components = {
       {children}
     </code>
   ),
-  hr: () => <hr className="my-8 border-zinc-200" />,
+  hr: () => <hr className="my-8 border-[var(--border)]" />,
   strong: ({ children }) => <strong className="font-semibold text-zinc-950">{children}</strong>,
 };
 

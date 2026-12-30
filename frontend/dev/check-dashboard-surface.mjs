@@ -246,6 +246,17 @@ const expectations = [
     absentPattern: /Object\.entries\(activity\.metadata[\s\S]*<Badge key=\{key\}[\s\S]*\{key\}: \{String\(value\)\}/,
   },
   {
+    name: 'aligns navigation shell to the shared workspace container and keeps primary tabs icon-free with active page semantics',
+    source: navigation,
+    pattern: /max-w-6xl[\s\S]*aria-current=\{isActive \? 'page' : undefined\}/,
+    absentPattern: /ChartBarIcon|border-b-2/,
+  },
+  {
+    name: 'renders proportional micro-strips on measured briefing signals',
+    source: briefingSignals,
+    pattern: /data-contract="Dashboard\.SignalMicroStrip\.v1"/,
+  },
+  {
     name: 'does not show IP-address demo activity on the briefing surface',
     source: activityFeed,
     absentPattern: /IP 203\.0\.113\.42|192\.168\.1\.100|ip_address/,

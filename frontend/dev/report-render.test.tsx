@@ -6,12 +6,23 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { ReportNarrative } from '../src/components/report/report-narrative';
+import {
+  ReportInspectionMain,
+  ReportInspectionRail,
+  ReportInspectionSplit,
+} from '../src/components/report/report-inspection-layout';
 import { ReviewStatusBanner } from '../src/components/report/review-status-banner';
 import { SourceEvidence } from '../src/components/report/source-evidence';
 import { GenerationProgress } from '../src/components/report/generation-progress';
 import { RouteProvenance } from '../src/components/report/route-provenance';
+import { ExecutiveBriefing } from '../src/components/report/executive-briefing';
+import { ReportComparison } from '../src/components/report/report-comparison';
+import { AuthContext } from '../src/contexts/auth-context';
+import { buildReportBriefing } from '../src/lib/report-briefing';
 import { getReviewAttentionSummary } from '../src/lib/review-attention';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { briefingClaim, briefingFixture } from './briefing-fixture';
 
 type ProseNode = { type: string; tagName?: string; value?: string; children?: ProseNode[] };
 
@@ -436,4 +447,107 @@ test('ReviewStatusBanner renders deterministic gate remediation guidance for fai
   assert.match(html, /Gate remediation guidance/);
   assert.match(html, /Discard training, tabletop, or fictional scenario sources/);
   assert.match(html, /Strip documentation-only, private, or malformed indicators/);
+});
+
+test('SourceEvidence and ExecutiveBriefing render human provenance labels and compact snapshot hashes', () => {
+  const report = briefingFixture();
+  report.claim_attributions = [briefingClaim('Beacon callbacks observed over HTTPS.', ['S1'])];
+  const briefingHtml = renderToStaticMarkup(
+    <ExecutiveBriefing briefing={buildReportBriefing(report)} />,
+  );
+
+  assert.match(briefingHtml, /Snapshot sha256:111111111111/);
+  assert.match(briefingHtml, new RegExp(`title="SHA-256 ${'1'.repeat(64)}"`));
+  assert.doesNotMatch(briefingHtml, new RegExp(`>SHA-256 ${'1'.repeat(64)}<`));
+
+  const sourceHtml = renderToStaticMarkup(
+    <SourceEvidence
+      sources={report.web_sources}
+      attributionStatus="attributed"
+      attributionVersion="5"
+      evidenceAdmissibility={report.evidence_admissibility}
+    />,
+  );
+  assert.match(sourceHtml, /Claims link directly to captured source passages/);
+  assert.match(sourceHtml, /Operational source and indicator checks passed/);
+  assert.match(sourceHtml, /data-attribution-schema="5"/);
+  assert.match(sourceHtml, /data-admissibility-schema="1"/);
+  assert.doesNotMatch(sourceHtml, /Attribution schema 5 links|admissibility schema 1/);
+});
+
+test('ReportComparison disambiguates select options by human timestamp and verdict without raw id prefixes when distinct', () => {
+  const base = briefingFixture();
+  const distinctA = {
+    ...base,
+    id: 'aaaa1111-0000-0000-0000-000000000001',
+    tool_name: 'Cobalt Strike',
+    created_at: '2026-08-12T10:30:00.000Z',
+    evaluation_verdict: 'pass' as const,
+    analyst_disposition: 'accepted' as const,
+    eligible_for_acceptance: true,
+    eligible_for_handoff: true,
+  };
+  const distinctB = {
+    ...distinctA,
+    id: 'bbbb2222-0000-0000-0000-000000000002',
+    created_at: '2026-08-14T15:45:00.000Z',
+  };
+  const duplicateB = {
+    ...distinctB,
+    id: 'cccc3333-0000-0000-0000-000000000003',
+  };
+
+  const qc = new QueryClient();
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <AuthContext.Provider
+        value={{
+          user: { id: 'u1' } as never,
+          loading: false,
+          signUp: async () => ({ error: null }),
+          signIn: async () => ({ error: null }),
+          requestPasswordReset: async () => ({ error: null }),
+          updatePassword: async () => ({ error: null }),
+          signOut: async () => ({ error: null }),
+        }}
+      >
+        <ReportComparison reports={[distinctA, distinctB, duplicateB]} />
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  assert.match(html, /Cobalt Strike · 2026-08-12 10:30 UTC · Passed all checks · Accepted for reuse<\/option>/);
+  assert.doesNotMatch(html, />[^<]*aaaa1111[^<]*<\/option>/);
+  assert.match(html, /2026-08-14 15:45 UTC · Passed all checks · Accepted for reuse · #bbbb22/);
+  assert.match(html, /2026-08-14 15:45 UTC · Passed all checks · Accepted for reuse · #cccc33/);
+});
+
+test('ReportInspectionSplit renders narrative before sticky rail outline tree without CSS order overrides', () => {
+  const html = renderToStaticMarkup(
+    <ReportInspectionSplit>
+      <ReportInspectionMain>
+        <section id="intelligence-narrative">Narrative body</section>
+      </ReportInspectionMain>
+      <ReportInspectionRail
+        id="source-evidence"
+        outlineGroups={[
+          {
+            id: 'intelligence-narrative',
+            label: 'Read narrative',
+            children: [{ id: 'report-section-findings', label: 'Findings' }],
+          },
+          { id: 'source-evidence', label: 'Sources' },
+        ]}
+      >
+        <div>Source ledger</div>
+      </ReportInspectionRail>
+    </ReportInspectionSplit>,
+  );
+
+  assert.match(html, /data-contract="Report\.InspectionSplit\.v1"/);
+  assert.match(html, /data-contract="Report\.OutlineTree\.v1"/);
+  assert.match(html, /xl:grid-cols-\[minmax\(0,1fr\)_21rem\]/);
+  assert.match(html, /xl:sticky xl:top-20/);
+  assert.doesNotMatch(html, /\border-(?:first|last)\b/);
+  assert.ok(html.indexOf('Narrative body') < html.indexOf('Source ledger'));
 });

@@ -67,6 +67,34 @@ api.getReport = async (id) => {
       report.evaluation_verdict = 'legacy_likert';
     }
   }
+  if (id === 'long') {
+    report.id = id;
+    report.tool_name = 'Long Inspection Target';
+    const sections = Array.from({ length: 10 }, (_, idx) => {
+      const n = idx + 1;
+      const cite = n === 6 ? ' [S12](#source-S12) [S1](#source-S1)' : ' [S1](#source-S1)';
+      return `## Section ${n} Analysis\n\nDetailed operational finding for section ${n}.${cite}\n\n${'Operational telemetry observation across monitored hosts and control boundaries. '.repeat(10)}`;
+    });
+    report.markdown_content = `# Long Inspection Target\n\n${sections.join('\n\n')}`;
+    report.web_sources = Array.from({ length: 12 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        source_id: `S${n}`,
+        title: `Operational Source ${n}`,
+        url: `https://source-${n}.example/report`,
+        domain: `source-${n}.example`,
+        access_date: '2026-08-14',
+        relevance_score: '0.95',
+        content_type: 'Advisory',
+        key_findings: `Captured operational finding from source ${n} supporting section evidence.`,
+        evidence_purpose: 'operational',
+        evidence_disposition: 'admitted',
+        evidence_snapshot_status: 'captured',
+        evidence_snapshot_sha256: String(n % 10).repeat(64),
+        evidence_snapshot_captured_at: '2026-08-14T12:00:00Z',
+      };
+    });
+  }
   if (id === 'approved') {
     report.id = id;
     report.review_status = 'reviewable';

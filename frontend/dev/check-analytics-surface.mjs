@@ -193,6 +193,19 @@ const expectations = [
     absentPattern: /bg-gradient/,
   },
   {
+    name: 'uses shared display typography and warm eyebrow hierarchy on the analytics header',
+    pattern: /text-\[var\(--accent-warm\)\][^<]*Operations metrics[\s\S]{0,200}<h1[^>]*font-display[^>]*>[\s\S]{0,80}Intelligence operations review/,
+  },
+  {
+    name: 'uses explicit human review status labels instead of CSS capitalize on raw status keys',
+    pattern: /getReviewStatusLabel\(activity\.review_status\)/,
+    absentPattern: /capitalize[\s\S]*review_status\.replace/,
+  },
+  {
+    name: 'renders honest Unmeasured text when a route has no evaluated pass rate',
+    pattern: />Unmeasured<\/span>/,
+  },
+  {
     name: 'registers the analytics surface check script',
     source: packageJson,
     pattern: /"check:analytics-surface": "node dev\/check-analytics-surface\.mjs"/,
@@ -201,7 +214,7 @@ const expectations = [
 
 const failures = expectations
   .filter(({ pattern, absentPattern, source = analyticsPage }) => (
-    pattern ? !pattern.test(source) : absentPattern.test(source)
+    Boolean((pattern && !pattern.test(source)) || (absentPattern && absentPattern.test(source)))
   ))
   .map(({ name }) => `- ${name}`);
 
