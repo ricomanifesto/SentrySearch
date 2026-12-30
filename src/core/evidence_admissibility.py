@@ -427,15 +427,6 @@ def _network_candidates(value: str) -> list[IPv4Network | IPv6Network]:
     return networks
 
 
-def _prose_ipv4_tokens(text: str) -> Iterable[str]:
-    """Yield each IPv4 address or network, reading ``/24`` inside a URL as a path."""
-
-    for match in _IPV4_TOKEN.finditer(text):
-        value = match[0]
-        in_url = _URL_BEFORE_ADDRESS.search(text, 0, match.start())
-        yield value.partition("/")[0] if in_url else value
-
-
 def _embedded_ipv4(candidate: IPv4Network | IPv6Network) -> IPv4Network | IPv6Network:
     """Classify NAT64 values and the IPv4 alias forms by their IPv4 part."""
 
@@ -502,6 +493,16 @@ def _classify_ip(value: str) -> tuple[EvidenceDisposition, str, str]:
         "Publicly routable address passed deterministic special-use checks.",
         "indicator.ip-public",
     )
+
+
+def _judge_ipv4_tokens(text: str) -> Iterable[tuple[str, EvidenceDisposition, str, str]]:
+    """Judge each IPv4 address or network, reading ``/24`` inside a URL as a path."""
+
+    for match in _IPV4_TOKEN.finditer(text):
+        value = match[0]
+        if _URL_BEFORE_ADDRESS.search(text, 0, match.start()):
+            value = value.partition("/")[0]
+        yield value, *_classify_ip(value)
 
 
 def is_public_unicast_ip(value: str) -> bool:
@@ -614,12 +615,18 @@ def _classify_indicator(
     claim_field: str,
     value: str,
 ) -> tuple[EvidenceDisposition, str, str]:
-    if claim_field == "ips":
-        return _classify_ip(value)
-    if claim_field == "domains":
-        return _classify_domain(value)
-    if claim_field == "urls":
-        return _classify_url(value)
+    classify = {"ips": _classify_ip, "domains": _classify_domain, "urls": _classify_url}.get(
+        claim_field
+    )
+    if classify:
+        verdict = classify(value)
+        if verdict[0] is not EvidenceDisposition.REJECTED:
+            # The prose scan also reads this text. An address it rejects here would
+            # block the whole report instead of this one indicator.
+            for address, disposition, reason, rule_id in _judge_ipv4_tokens(value):
+                if disposition is EvidenceDisposition.REJECTED:
+                    return disposition, f"Indicator contains {address}. {reason}", rule_id
+        return verdict
     if claim_field == "hashes":
         return _classify_hash(value)
     return (
@@ -981,8 +988,7 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
     }
     versions = {} if coverage_findings else _version_prose(tables)
     for row in prose(tables):
-        for value in _prose_ipv4_tokens(row.text):
-            disposition, reason, rule_id = _classify_ip(value)
+        for value, disposition, reason, rule_id in _judge_ipv4_tokens(row.text):
             observation_key = (value, rule_id)
             if (
                 disposition is EvidenceDisposition.ADMITTED

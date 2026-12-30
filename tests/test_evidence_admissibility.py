@@ -1,5 +1,6 @@
 from copy import deepcopy
 from hashlib import sha256
+from itertools import product
 import json
 
 import pytest
@@ -362,6 +363,66 @@ def test_a_url_with_an_ip_host_is_assessed_once(threat_profile_data, url, counte
     ]
     assert address_observations == [url]
     assert assessment["summary"][counted] == 1 + before["summary"][counted]
+
+
+@pytest.mark.parametrize(
+    ("claim_field", "value", "rule_id"),
+    [
+        ("urls", "http://45.77.10.20/flash/32.0.0.465/setup.exe", "indicator.ip-invalid"),
+        ("urls", "http://evil.net/flash/32.0.0.465/setup.exe", "indicator.ip-invalid"),
+        ("urls", "http://45.77.10.20/x?u=http://127.0.0.1/", "indicator.ip-special-use"),
+        ("urls", "http://evil.net/x?u=127.0.0.1", "indicator.ip-special-use"),
+        ("urls", "http://192.0.2.7:pw@evil.net/", "indicator.ip-documentation"),
+        ("urls", "http://[2606:4700::1111]/192.0.2.7", "indicator.ip-documentation"),
+        ("urls", "http://45.77.10.20:8080/a?b=1.2.3.4/33", "indicator.ip-invalid"),
+        ("domains", "http://evil.net/x?u=127.0.0.1", "indicator.ip-special-use"),
+        ("ips", "45.77.10.20 and 32.0.0.465", "indicator.ip-invalid"),
+    ],
+)
+def test_an_indicator_that_contains_a_rejected_address_is_quarantined_alone(
+    threat_profile_data, claim_field, value, rule_id
+):
+    valid = {"urls": "http://evil.net/a", "domains": "evil.net", "ips": "45.77.10.20"}[claim_field]
+    profile = deepcopy(threat_profile_data)
+    profile["detectionAndMitigation"]["iocs"][claim_field] = [value, valid]
+    _append_claim(profile, claim_field=claim_field, claim_index=1, claim=valid)
+
+    [observation] = quarantine_rejected_indicator_items(profile)
+
+    assert (observation["value"], observation["ruleId"]) == (value, rule_id)
+    assert profile["detectionAndMitigation"]["iocs"][claim_field] == [valid]
+    profile["claimAttribution"]["claims"][-1]["claimIndex"] = 0
+    assert assess_profile_evidence(profile, [OPERATIONAL_SOURCE])["status"] == "passed"
+
+
+def test_no_url_left_after_quarantine_can_block_the_assessment(threat_profile_data):
+    hosts = ["evil.net", "45.77.10.20", "192.168.1.5", "[2606:4700::1111]", "[2606:4700::10.0.0.1]"]
+    addresses = ["8.8.8.8", "10.0.0.9", "127.0.0.1", "192.0.2.7", "32.0.0.465", "1.2.3.4.5"]
+    shapes = [
+        "http://{a}@{h}/",
+        "http://u:{a}@{h}/",
+        "http://{h}:8080/{a}",
+        "http://{h}/v{a}/setup.exe",
+        "http://{h}/x/{a}/24",
+        "http://{h}/x-{a}/33#top",
+        "http://{h}/?u={a}/8",
+        "http://{h}/?u=http://{a}/99",
+        "http://{h}/a#{a}",
+    ]
+    urls = [shape.format(h=h, a=a) for shape, h, a in product(shapes, hosts, addresses)]
+    profile = deepcopy(threat_profile_data)
+    profile["detectionAndMitigation"]["iocs"]["urls"] = list(urls)
+
+    removed = quarantine_rejected_indicator_items(profile)
+    kept = profile["detectionAndMitigation"]["iocs"]["urls"]
+
+    assert len(removed) + len(kept) == len(urls)
+    # The scan reads the number after the address as a network in these forms.
+    harmless = {url for url in urls if "8.8.8.8" in url and not url.endswith(("/8", "/33#top"))}
+    assert harmless <= set(kept)
+    for index, url in enumerate(kept):
+        _append_claim(profile, claim_field="urls", claim_index=index, claim=url)
+    assert assess_profile_evidence(profile, [OPERATIONAL_SOURCE])["status"] == "passed"
 
 
 @pytest.mark.parametrize(
