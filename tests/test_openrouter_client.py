@@ -1969,13 +1969,14 @@ class PaddedBody(httpx.SyncByteStream):
         for _ in range(int(self.answer_after // 3)):
             self.clock[0] += 3
             yield b"\n         \n"
-        yield self.payload
+        for start in range(0, len(self.payload), 64):
+            yield self.payload[start : start + 64]
 
     def close(self) -> None:
         self.closed = True
 
 
-def padded_client(answer_after, *, status=200, headers=None, payload=None, sleep=None):
+def padded_client(answer_after, *, status=200, headers=None, payload=None, timeout=180.0):
     clock = [1_000.0]
     bodies: list[PaddedBody] = []
     waits = list(answer_after)
@@ -1989,7 +1990,8 @@ def padded_client(answer_after, *, status=200, headers=None, payload=None, sleep
         api_key="test-key",
         transport=httpx.MockTransport(respond),
         clock=lambda: clock[0],
-        sleep=sleep or (lambda _seconds: None),
+        sleep=lambda _seconds: None,
+        timeout=timeout,
     )
     return client, clock, bodies
 
@@ -2015,6 +2017,7 @@ EVALUATOR = "google/gemma-4-31b-it:free"
         (GEMINI, 65_536, 716),
         (HELIUM, 65_536, 716),
         (BACKUP, 65_536, 2_245),
+        ("vendor/custom", 4_096, 470),
     ],
 )
 def test_a_reply_kept_open_with_whitespace_ends_at_its_limit(model, max_tokens, limit):
@@ -2053,6 +2056,41 @@ def test_the_largest_reply_at_the_slowest_published_speed_is_kept(
         assert ask(client, model=model, max_tokens=max_tokens).content[0].text == "ready"
 
 
+def test_a_search_gets_room_for_every_step_it_can_take():
+    from src.core.openrouter_client import ModelTimeoutError
+
+    client, clock, _ = padded_client([700, 30_000])
+    search = {"model": GEMINI, "max_tokens": 16_384, "tools": [{"type": "web_search"}]}
+    with client:
+        assert ask(client, **search).content[0].text == "ready"
+        started = clock[0]
+        with pytest.raises(ModelTimeoutError):
+            ask(client, **search)
+    assert 713 <= clock[0] - started <= 719
+
+
+def test_the_total_limit_is_never_shorter_than_the_silence_limit():
+    client, _, _ = padded_client([390], timeout=400.0)
+    with client:
+        assert ask(client, model=EVALUATOR, max_tokens=1_000).content[0].text == "ready"
+
+
+def test_a_distant_caller_deadline_does_not_extend_the_total_limit():
+    from src.core.openrouter_client import ModelTimeoutError
+
+    client, clock, _ = padded_client([30_000])
+    with client, pytest.raises(ModelTimeoutError):
+        ask(client, model=EVALUATOR, max_tokens=1_000, deadline=20_000.0)
+    assert clock[0] <= 1_183
+
+
+@pytest.mark.parametrize("region", ["Zürich".encode(), "Zürich".encode("latin-1")])
+def test_a_header_outside_ascii_does_not_lose_the_reply(region):
+    client, _, _ = padded_client([3], headers=[(b"x-region", region)])
+    with client:
+        assert ask(client).content[0].text == "ready"
+
+
 def test_a_caller_deadline_also_stops_a_reply_kept_open_with_whitespace():
     from src.core.openrouter_client import ModelTimeoutError
 
@@ -2072,7 +2110,7 @@ def test_a_stalled_call_is_asked_again_by_the_retry_policy():
         )
     assert result.content[0].text == "ready"
     assert len(bodies) == 2
-    assert clock[0] < 1_700
+    assert clock[0] - 1_000 < 2_000
 
 
 def test_a_stalled_model_moves_to_the_next_model():

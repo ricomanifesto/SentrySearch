@@ -38,14 +38,6 @@ from src.domain.reports import GenerationErrorCode
 
 EMPTY_RESPONSE_RETRIES = 3
 EMPTY_RESPONSE_RETRY_DELAY = 1.5
-# The HTTP timeout only limits silence. A stalled reply that is kept open with
-# whitespace never goes silent, so each call needs a limit on its whole length too.
-# It allows a minute to start plus the largest permitted output at a speed below the
-# slowest published one: 217 tokens a second for the pinned Gemini models and 35 for
-# the other default routes.
-CALL_START_SECONDS = 60.0
-PINNED_TOKENS_PER_SECOND = 100
-OTHER_TOKENS_PER_SECOND = 30
 SPENDING_CHECK_SECONDS = 10.0
 MAX_COMPLETION_TOKENS = 65_536
 HIGH_REASONING_COMPLETION_TOKENS = 16_384
@@ -62,6 +54,19 @@ DEFAULT_EVALUATION_MODEL = "google/gemma-4-31b-it:free"
 DEFAULT_EVALUATION_FALLBACK_MODEL = "google/gemma-4-31b-it"
 DEFAULT_EVALUATION_PROVIDER = "google-ai-studio"
 EVALUATION_MODEL_ENV_VAR = "SENTRYSEARCH_EVALUATION_MODEL"
+# The HTTP timeout only limits silence. A stalled reply that is kept open with
+# whitespace never goes silent, so each reply needs a limit on its whole length too:
+# a minute to start, plus the largest permitted output at these speeds. They are below
+# the slowest published ones (217 tokens a second for the pinned Gemini models, 35 for
+# the backup and evaluation models). Other models have no known speed, so they get more.
+CALL_START_SECONDS = 60.0
+TOKENS_PER_SECOND = {
+    **dict.fromkeys(PINNED_SYNTHESIS_MODELS, 100),
+    paid_backup.MODEL: 30,
+    DEFAULT_EVALUATION_MODEL: 30,
+    DEFAULT_EVALUATION_FALLBACK_MODEL: 30,
+}
+UNKNOWN_TOKENS_PER_SECOND = 10
 OPENROUTER_API_KEY_ENV_VAR = "OPENROUTER_API_KEY"
 OPENROUTER_BASE_URL_ENV_VAR = "OPENROUTER_BASE_URL"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -1109,12 +1114,10 @@ class ModelClient:
 
     def _call_seconds(self, request: dict[str, Any]) -> float:
         """Longest time a healthy reply of the permitted size can take."""
-        speed = (
-            PINNED_TOKENS_PER_SECOND
-            if request["model"] in PINNED_SYNTHESIS_MODELS
-            else OTHER_TOKENS_PER_SECOND
-        )
-        return max(self.timeout, CALL_START_SECONDS + request["max_tokens"] / speed)
+        speed = TOKENS_PER_SECOND.get(request["model"], UNKNOWN_TOKENS_PER_SECOND)
+        # The output limit may apply to each step of a search, not to the whole reply.
+        steps = MAX_ALTERNATE_SEARCHES + 1 if request.get("tools") else 1
+        return max(self.timeout, CALL_START_SECONDS + steps * request["max_tokens"] / speed)
 
     def _send(self, method: str, path: str, *, ends_at: float, **kwargs: Any) -> httpx.Response:
         """Read a whole reply, giving up at ends_at even while bytes keep arriving."""
@@ -1127,8 +1130,8 @@ class ModelClient:
             # The chunks are already decoded, so drop the headers that describe the wire.
             headers = [
                 (key, value)
-                for key, value in streamed.headers.multi_items()
-                if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+                for key, value in streamed.headers.raw
+                if key.lower() not in {b"content-encoding", b"content-length", b"transfer-encoding"}
             ]
             return httpx.Response(
                 streamed.status_code,
