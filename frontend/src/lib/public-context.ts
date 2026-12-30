@@ -1,4 +1,3 @@
-import type { ReportDetail } from './api-contracts';
 import { portableCitations } from './portable-markdown';
 import { SAMPLE_REPORT } from './sample-report';
 import { CANONICAL_AUTHOR, REPOSITORY_URL } from './structured-data';
@@ -87,41 +86,13 @@ export function buildLlmsTxt(): string {
   ].join('\n');
 }
 
-export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT): string {
-  const portableNarrative = portableCitations(
-    report.markdown_content ?? '',
-    report.web_sources,
-  ).trim();
+export function buildSampleReportMarkdown(): string {
+  const report = SAMPLE_REPORT;
   const titleHeading = `# ${report.tool_name}`;
-  const narrativeBody = portableNarrative.startsWith(`${titleHeading}\n`)
-    ? portableNarrative.slice(titleHeading.length).trimStart()
-    : portableNarrative === titleHeading
-      ? ''
-      : portableNarrative;
-
-  const evaluationLines: string[] = [];
-  if (report.evaluation_verdict) {
-    evaluationLines.push(`- evaluation_verdict: ${report.evaluation_verdict}`);
-  }
-  if (
-    typeof report.evaluation_schema_version === 'number' &&
-    Number.isFinite(report.evaluation_schema_version)
-  ) {
-    evaluationLines.push(`- evaluation_schema_version: ${report.evaluation_schema_version}`);
-  }
-  if (
-    typeof report.checks_passed === 'number' &&
-    Number.isFinite(report.checks_passed) &&
-    typeof report.checks_total === 'number' &&
-    Number.isFinite(report.checks_total)
-  ) {
-    evaluationLines.push(`- evaluation_checks: ${report.checks_passed} / ${report.checks_total}`);
-  }
-
-  const qualityLine =
-    typeof report.quality_score === 'number' && Number.isFinite(report.quality_score)
-      ? `- quality_score: ${report.quality_score.toFixed(2)} / 5.00`
-      : '- quality_score: not recorded';
+  const narrativeBody = portableCitations(report.markdown_content ?? '', report.web_sources)
+    .trim()
+    .replace(`${titleHeading}\n`, '')
+    .trimStart();
 
   const opening = [
     titleHeading,
@@ -147,8 +118,10 @@ export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT):
     `- review_status: ${report.review_status}`,
     `- analyst_disposition: ${report.analyst_disposition}`,
     `- eligible_for_handoff: ${String(report.eligible_for_handoff)}`,
-    ...evaluationLines,
-    qualityLine,
+    `- evaluation_verdict: ${report.evaluation_verdict}`,
+    `- evaluation_schema_version: ${report.evaluation_schema_version}`,
+    `- evaluation_checks: ${report.checks_passed} / ${report.checks_total}`,
+    `- quality_score: ${report.quality_score ?? 'not recorded'}`,
   ];
 
   const sourceLines = [
@@ -169,26 +142,25 @@ export function buildSampleReportMarkdown(report: ReportDetail = SAMPLE_REPORT):
     }),
   ];
 
-  const attributionLines =
-    report.claim_attributions.length > 0
-      ? [
-          '## Claim Attribution Summary',
-          '',
-          ...report.claim_attributions.map((entry) => {
-            const refs = entry.source_ids.length > 0 ? entry.source_ids.join(', ') : 'none';
-            const role = entry.evidence_role ?? 'unspecified';
-            return `- ${entry.claim_class} (${role}; sources: ${refs}): ${entry.claim}`;
-          }),
-        ]
-      : [];
+  const attributionLines = [
+    '## Claim Attribution Summary',
+    '',
+    ...report.claim_attributions.map((entry) => {
+      const refs = entry.source_ids.length > 0 ? entry.source_ids.join(', ') : 'none';
+      const role = entry.evidence_role ?? 'unspecified';
+      return `- ${entry.claim_class} (${role}; sources: ${refs}): ${entry.claim}`;
+    }),
+  ];
 
   return [
     ...opening,
-    ...(narrativeBody ? [narrativeBody, ''] : []),
+    narrativeBody,
+    '',
     ...metadataLines,
     '',
     ...sourceLines,
-    ...(attributionLines.length > 0 ? ['', ...attributionLines] : []),
+    '',
+    ...attributionLines,
     '',
   ].join('\n');
 }
