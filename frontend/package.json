@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack",
-    "build": "next build --webpack",
+    "build": "next build --turbopack",
     "check:analytics-surface": "node dev/check-analytics-surface.mjs",
     "check:auth-surface": "node dev/check-auth-surface.mjs",
     "check:dashboard-surface": "node dev/check-dashboard-surface.mjs",
