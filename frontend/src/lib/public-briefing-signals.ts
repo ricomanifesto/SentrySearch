@@ -98,21 +98,6 @@ export function parseSafeGeneratePrefill(
   };
 }
 
-export type ActiveSignalSeedHandoff = {
-  cveId: string;
-  tier: ActiveExploitationTier;
-  seedUrl?: string | null;
-  seedTitle?: string | null;
-  reportingFragment?: string | null;
-  publishedAt?: string | null;
-  cisaKevListed?: boolean;
-  enisaEuvdExploited?: boolean;
-  preAuthNetwork?: boolean;
-  epssPercentile?: number | null;
-  frontlineMdrCount?: number;
-  wafOrEmergencyMitigationCue?: boolean;
-};
-
 function formatSeedDecimal(value: number): string {
   return value
     .toFixed(6)
@@ -121,63 +106,59 @@ function formatSeedDecimal(value: number): string {
 }
 
 export function buildCveGenerateHref(
-  signalOrCveId: string | ActiveSignalSeedHandoff,
+  seed: ParsedDigestSignal & { tier: ActiveExploitationTier },
   methodology: ResearchMethodology = 'technology_risk',
 ): string {
-  const seed = typeof signalOrCveId === 'string' ? null : signalOrCveId;
-  const rawCveId = typeof signalOrCveId === 'string' ? signalOrCveId : signalOrCveId.cveId;
-  const target = parseSafeGenerateTarget(rawCveId) || rawCveId.toUpperCase();
+  const target = parseSafeGenerateTarget(seed.cveId) || seed.cveId.toUpperCase();
   const resolvedMethodology = parseSafeGenerateMethodology(methodology) ?? 'technology_risk';
   const params = new URLSearchParams({
     target,
     methodology: resolvedMethodology,
   });
 
-  if (seed) {
-    params.set('seed_source', 'sentrydigest');
-    const safeSeedUrl = parseSafeHttpsUrl(seed.seedUrl);
-    if (safeSeedUrl) {
-      params.set('seed_url', safeSeedUrl);
-      if (seed.seedTitle) {
-        params.set('seed_title', seed.seedTitle);
-      }
-      if (seed.reportingFragment) {
-        params.set('seed_reporting_fragment', seed.reportingFragment);
-      }
-      if (seed.publishedAt) {
-        params.set('seed_published_at', seed.publishedAt);
-      }
+  params.set('seed_source', 'sentrydigest');
+  const safeSeedUrl = parseSafeHttpsUrl(seed.seedUrl);
+  if (safeSeedUrl) {
+    params.set('seed_url', safeSeedUrl);
+    if (seed.seedTitle) {
+      params.set('seed_title', seed.seedTitle);
     }
-    params.set('seed_cve', target);
-    params.set('seed_signal_tier', seed.tier);
-    if (seed.cisaKevListed) {
-      params.set('seed_kev', '1');
+    if (seed.seedReportingFragment) {
+      params.set('seed_reporting_fragment', seed.seedReportingFragment);
     }
-    if (seed.enisaEuvdExploited) {
-      params.set('seed_euvd', '1');
+    if (seed.seedPublishedAt) {
+      params.set('seed_published_at', seed.seedPublishedAt);
     }
-    if (seed.preAuthNetwork) {
-      params.set('seed_pre_auth', '1');
-    }
-    if (
-      typeof seed.epssPercentile === 'number' &&
-      Number.isFinite(seed.epssPercentile) &&
-      seed.epssPercentile >= 0 &&
-      seed.epssPercentile <= 1
-    ) {
-      params.set('seed_epss', formatSeedDecimal(seed.epssPercentile));
-    }
-    if (
-      typeof seed.frontlineMdrCount === 'number' &&
-      Number.isInteger(seed.frontlineMdrCount) &&
-      seed.frontlineMdrCount > 0 &&
-      seed.frontlineMdrCount <= MAX_SEED_MDR_COUNT
-    ) {
-      params.set('seed_mdr_count', String(seed.frontlineMdrCount));
-    }
-    if (seed.wafOrEmergencyMitigationCue) {
-      params.set('seed_mitigation', '1');
-    }
+  }
+  params.set('seed_cve', target);
+  params.set('seed_signal_tier', seed.tier);
+  if (seed.cisaKevListed) {
+    params.set('seed_kev', '1');
+  }
+  if (seed.enisaEuvdExploited) {
+    params.set('seed_euvd', '1');
+  }
+  if (seed.preAuthNetwork) {
+    params.set('seed_pre_auth', '1');
+  }
+  if (
+    typeof seed.epssPercentile === 'number' &&
+    Number.isFinite(seed.epssPercentile) &&
+    seed.epssPercentile >= 0 &&
+    seed.epssPercentile <= 1
+  ) {
+    params.set('seed_epss', formatSeedDecimal(seed.epssPercentile));
+  }
+  if (
+    typeof seed.frontlineMdrCount === 'number' &&
+    Number.isInteger(seed.frontlineMdrCount) &&
+    seed.frontlineMdrCount > 0 &&
+    seed.frontlineMdrCount <= MAX_SEED_MDR_COUNT
+  ) {
+    params.set('seed_mdr_count', String(seed.frontlineMdrCount));
+  }
+  if (seed.wafOrEmergencyMitigationCue) {
+    params.set('seed_mitigation', '1');
   }
 
   return `/generate?${params.toString()}`;
@@ -744,35 +725,19 @@ export function buildActiveBriefingTriage(
   const workspaceIndex = indexWorkspaceReportsByCve(workspaceReports);
   const boundedSignals = activeSignals.slice(0, ACTIVE_BRIEFING_SIGNAL_LIMIT);
 
-  const items: ActiveBriefingSignalItem[] = boundedSignals.map((entry) => {
-    const seedHandoff: ActiveSignalSeedHandoff = {
-      cveId: entry.cveId,
-      tier: entry.tier,
-      seedUrl: entry.seedUrl,
-      seedTitle: entry.seedTitle,
-      reportingFragment: entry.seedReportingFragment,
-      publishedAt: entry.seedPublishedAt,
-      cisaKevListed: entry.cisaKevListed,
-      enisaEuvdExploited: entry.enisaEuvdExploited,
-      preAuthNetwork: entry.preAuthNetwork,
-      epssPercentile: entry.epssPercentile,
-      frontlineMdrCount: entry.frontlineMdrCount,
-      wafOrEmergencyMitigationCue: entry.wafOrEmergencyMitigationCue,
-    };
-    return {
-      cveId: entry.cveId,
-      tier: entry.tier,
-      tierLabel: ACTIVE_TIER_LABELS[entry.tier],
-      headline: entry.headline,
-      digestItemUrl: entry.digestItemUrl ?? SENTRYDIGEST_HOME_URL,
-      inSentryInsight: feeds.insight ? feeds.insight.cveIds.has(entry.cveId) : null,
-      insightReportUrl: feeds.insight ? feeds.insight.reportUrl : null,
-      telemetryCues: buildTelemetryCues(entry),
-      workspaceMatch: workspaceIndex.get(entry.cveId) ?? null,
-      primaryGenerateHref: buildCveGenerateHref(seedHandoff, 'technology_risk'),
-      detectionGenerateHref: buildCveGenerateHref(seedHandoff, 'detection_coverage'),
-    };
-  });
+  const items: ActiveBriefingSignalItem[] = boundedSignals.map((entry) => ({
+    cveId: entry.cveId,
+    tier: entry.tier,
+    tierLabel: ACTIVE_TIER_LABELS[entry.tier],
+    headline: entry.headline,
+    digestItemUrl: entry.digestItemUrl ?? SENTRYDIGEST_HOME_URL,
+    inSentryInsight: feeds.insight ? feeds.insight.cveIds.has(entry.cveId) : null,
+    insightReportUrl: feeds.insight ? feeds.insight.reportUrl : null,
+    telemetryCues: buildTelemetryCues(entry),
+    workspaceMatch: workspaceIndex.get(entry.cveId) ?? null,
+    primaryGenerateHref: buildCveGenerateHref(entry, 'technology_risk'),
+    detectionGenerateHref: buildCveGenerateHref(entry, 'detection_coverage'),
+  }));
 
   return {
     status: 'ok',

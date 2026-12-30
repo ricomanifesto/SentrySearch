@@ -28,7 +28,6 @@ import { createAppQueryClient, shouldRetryAppQuery } from '../src/lib/providers'
 import {
   ALLOWED_PUBLIC_BRIEFING_URLS,
   buildActiveBriefingTriage,
-  buildCveGenerateHref,
   CANONICAL_CVE_ID_RE,
   defaultFetchPublicJsonGateway,
   loadPublicBriefingFeeds,
@@ -637,11 +636,6 @@ test('/generate safe prefill preserves signed-in non-CVE retry targets, normaliz
       `Should reject ${rejectedMethodology}`,
     );
   }
-
-  assert.equal(
-    buildCveGenerateHref('cve-2026-12345', 'detection_coverage'),
-    '/generate?target=CVE-2026-12345&methodology=detection_coverage',
-  );
 
   // 5. Rendered /generate page honors valid CVE + methodology prefill
   const validCveHtml = renderGenerateWithParams(

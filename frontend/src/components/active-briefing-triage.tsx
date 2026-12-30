@@ -11,7 +11,6 @@ import {
   SENTRYDIGEST_HOME_URL,
   type ActiveBriefingTriageResult,
   type ActiveExploitationTier,
-  type FetchPublicJsonGateway,
   type PublicBriefingFeedsResult,
   type WorkspaceReportMatchCandidate,
 } from '@/lib/public-briefing-signals';
@@ -241,36 +240,25 @@ export function ActiveBriefingTriageView({
 
 export type ActiveBriefingTriageProps = {
   workspaceReports?: readonly WorkspaceReportMatchCandidate[];
-  gateway?: FetchPublicJsonGateway;
 };
 
 export function ActiveBriefingTriage({
   workspaceReports = [],
-  gateway,
 }: ActiveBriefingTriageProps) {
   const { data: feeds, isLoading, isFetching, isError, refetch } =
     useQuery<PublicBriefingFeedsResult>({
       queryKey: [...ACTIVE_BRIEFING_SIGNALS_QUERY_KEY],
-      queryFn: ({ signal }) => loadPublicBriefingFeeds({ gateway, signal }),
+      queryFn: ({ signal }) => loadPublicBriefingFeeds({ signal }),
       staleTime: (query) =>
         query.state.data?.status === 'unavailable' ? 0 : PUBLIC_BRIEFING_STALE_TIME_MS,
       retry: false,
       refetchOnWindowFocus: false,
     });
 
-  const triage = React.useMemo<ActiveBriefingTriageResult | undefined>(() => {
-    if (isLoading) {
-      return undefined;
-    }
-    if (isError || !feeds) {
-      return {
-        status: 'unavailable',
-        failureReason: 'network',
-        issueDate: null,
-      };
-    }
-    return buildActiveBriefingTriage(feeds, workspaceReports);
-  }, [feeds, isError, isLoading, workspaceReports]);
+  const triage = React.useMemo(
+    () => (feeds && !isError ? buildActiveBriefingTriage(feeds, workspaceReports) : undefined),
+    [feeds, isError, workspaceReports],
+  );
 
   return (
     <ActiveBriefingTriageView
