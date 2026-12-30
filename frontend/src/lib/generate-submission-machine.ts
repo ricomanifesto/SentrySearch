@@ -25,8 +25,6 @@ import {
 } from './api';
 import { UncertainSubmissionError, UnverifiedLegacySubmissionError } from './generation-errors';
 
-export type GenerateAnalysisType = 'comprehensive' | 'quick' | 'custom';
-
 export type SearchParamsLike = {
   get(name: string): string | null;
 };
@@ -286,35 +284,30 @@ export type GenerateSubmissionState = {
   | {
       phase: 'empty';
       target: string;
-      analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
     }
   | {
       phase: 'ready';
       target: string;
-      analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
     }
   | {
       phase: 'submitting';
       target: string;
-      analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
     }
   | {
       phase: 'redirecting';
       target: string;
-      analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
     }
   | {
       phase: 'failed';
       target: string;
-      analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: unknown;
     }
@@ -340,14 +333,12 @@ export type GenerateSubmissionPresentation = {
 
 export function createGenerateSubmissionState(
   initialTarget: string = '',
-  analysisType: GenerateAnalysisType = 'comprehensive',
   initialSeedContext: SiblingSeedItem | null = null,
 ): GenerateSubmissionState {
   const normalizedTarget = initialTarget.trim().slice(0, 255);
   return {
     phase: normalizedTarget ? 'ready' : 'empty',
     target: normalizedTarget,
-    analysisType,
     methodology: 'threat_profile',
     depth: 'standard',
     seedContext: initialSeedContext,
@@ -368,7 +359,7 @@ export function buildGenerateCreateRequest(
 ): ReportCreateRequest {
   const payload: ReportCreateRequest = {
     tool_name: state.target,
-    analysis_type: state.analysisType,
+    analysis_type: 'comprehensive',
     ...researchChoices(state),
   };
   if (state.seedContext !== null) {
@@ -388,10 +379,6 @@ export function canSubmitGenerateForm(state: GenerateSubmissionState): boolean {
   return state.target.trim().length > 0;
 }
 
-export function getGenerateSubmitLabel(state: GenerateSubmissionState): string {
-  return isGenerateFormLocked(state) ? 'Preparing research…' : 'Generate report';
-}
-
 export function getGenerateSubmissionPresentation(
   state: GenerateSubmissionState,
 ): GenerateSubmissionPresentation {
@@ -399,7 +386,7 @@ export function getGenerateSubmissionPresentation(
   return {
     canSubmit: canSubmitGenerateForm(state),
     isLocked,
-    submitLabel: getGenerateSubmitLabel(state),
+    submitLabel: isLocked ? 'Preparing research…' : 'Generate report',
     statusHeading: state.phase === 'redirecting'
       ? 'Opening the report'
       : 'Generating the report',

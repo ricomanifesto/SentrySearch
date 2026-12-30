@@ -114,7 +114,7 @@ function GenerateWorkspace() {
     generateSubmissionReducer,
     { prefill: initialPrefill, seedContext: initialSeedContext },
     ({ prefill, seedContext }) => {
-      const base = createGenerateSubmissionState(prefill.target, 'comprehensive', seedContext);
+      const base = createGenerateSubmissionState(prefill.target, seedContext);
       return prefill.methodology
         ? generateSubmissionReducer(base, {
             type: 'SET_METHODOLOGY',
@@ -129,11 +129,7 @@ function GenerateWorkspace() {
       submitGenerateReport({
         userId: api.getActiveUserId(),
         request: data,
-        apiClient: {
-          getActiveUserId: () => api.getActiveUserId(),
-          createReport: (request, options) => api.createReport(request, options),
-          lookupReportSubmission: (key) => api.lookupReportSubmission(key),
-        },
+        apiClient: api,
       }),
     onSuccess: (result, variables) => {
       if (result.status === 'generating') {

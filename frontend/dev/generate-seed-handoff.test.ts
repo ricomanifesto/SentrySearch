@@ -54,7 +54,7 @@ test('generate submission machine supports dismissing seed context and includes 
   );
   assert.ok(seed !== null);
 
-  let state = createGenerateSubmissionState('CVE-2026-1111', 'comprehensive', seed);
+  let state = createGenerateSubmissionState('CVE-2026-1111', seed);
   assert.equal(state.phase, 'ready');
   assert.deepEqual(state.seedContext, seed);
 
@@ -76,7 +76,7 @@ test('generate submission machine supports dismissing seed context and includes 
   });
 
   // Submitting locks seed context so CLEAR_SEED_CONTEXT is ignored while submitting/redirecting.
-  let locked = createGenerateSubmissionState('CVE-2026-1111', 'comprehensive', seed);
+  let locked = createGenerateSubmissionState('CVE-2026-1111', seed);
   locked = generateSubmissionReducer(locked, { type: 'SUBMIT_START' });
   assert.strictEqual(
     generateSubmissionReducer(locked, { type: 'CLEAR_SEED_CONTEXT' }),
@@ -152,7 +152,7 @@ test('parseSeedQueryParams extracts validated exploitation_signal metadata from 
     cisa_kev_listed: true,
   });
 
-  const state = createGenerateSubmissionState('CVE-2026-142748', 'comprehensive', seed);
+  const state = createGenerateSubmissionState('CVE-2026-142748', seed);
   const request = buildGenerateCreateRequest(state);
   assert.deepEqual(request.seed_context?.[0]?.exploitation_signal, seed.exploitation_signal);
 });

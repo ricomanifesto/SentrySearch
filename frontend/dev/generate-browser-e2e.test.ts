@@ -132,11 +132,7 @@ before(async () => {
           const result = await submitGenerateReport({
             userId: currentUserId,
             request,
-            apiClient: {
-              getActiveUserId: () => apiClient.getActiveUserId(),
-              createReport: (req, opts) => apiClient.createReport(req, opts),
-              lookupReportSubmission: (key) => apiClient.lookupReportSubmission(key),
-            },
+            apiClient,
           });
           return { ok: true, result };
         } catch (error) {

@@ -19,7 +19,7 @@ const expectations = [
   },
   {
     name: 'keeps the report creation API boundary intact',
-    pattern: /api\.createReport/,
+    pattern: /submitGenerateReport\(\{[\s\S]*?apiClient: api,/,
   },
   {
     name: 'keeps generation behind the authentication boundary',
