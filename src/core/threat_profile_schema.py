@@ -819,9 +819,18 @@ def attest_sources(tables: ProfileTables) -> ProfileTables:
         for source in tables.sources
         if (normalized := attestation_match_key(source.url))
     }
+    # The catalog can hold two spellings of one page, each with its own ID that
+    # claims already cite, so the shared key alone cannot choose between them.
+    evidence_pages = {
+        (source.source_id, attestation_match_key(source.url)) for source in tables.sources
+    }
     for source in claimed_sources:
-        canonical_source_id = evidence_ids_by_url.get(
-            attestation_match_key(str(source.get("url", "")))
+        normalized = attestation_match_key(str(source.get("url", "")))
+        claimed_id = str(source.get("sourceId") or "").strip()
+        canonical_source_id = (
+            claimed_id
+            if (claimed_id, normalized) in evidence_pages
+            else evidence_ids_by_url.get(normalized)
         )
         if not canonical_source_id:
             raise ValueError("Threat profile source ID does not match its attested URL")

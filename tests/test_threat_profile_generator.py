@@ -504,6 +504,67 @@ def test_source_attestation_ignores_scheme_and_query_variants(threat_profile_dat
         )
 
 
+PAGE_SPELLINGS = pytest.mark.parametrize(
+    "variant",
+    [
+        "https://example.com/report/",
+        "http://example.com/report",
+        "https://example.com/report?utm_source=search",
+    ],
+    ids=["trailing-slash", "scheme", "tracking-parameter"],
+)
+
+
+def _primary_ids(profile):
+    return [source["sourceId"] for source in profile["webSearchSources"]["primarySources"]]
+
+
+@PAGE_SPELLINGS
+@pytest.mark.parametrize("cited_first", [True, False])
+def test_source_attestation_keeps_the_cited_id_of_a_page_listed_twice(
+    threat_profile_data, variant, cited_first
+):
+    cited = {"sourceId": "S1", "url": "https://example.com/report"}
+    other = {"sourceId": "S2", "url": variant}
+
+    attest_profile_sources(threat_profile_data, [cited, other] if cited_first else [other, cited])
+
+    assert _primary_ids(threat_profile_data) == ["S1"]
+
+
+@PAGE_SPELLINGS
+def test_source_attestation_keeps_both_ids_when_both_spellings_are_cited(
+    threat_profile_data, variant
+):
+    primary = threat_profile_data["webSearchSources"]["primarySources"]
+    primary.append({**primary[0], "sourceId": "S2", "url": variant})
+
+    attest_profile_sources(
+        threat_profile_data,
+        [
+            {"sourceId": "S1", "url": "https://example.com/report"},
+            {"sourceId": "S2", "url": variant},
+        ],
+    )
+
+    assert _primary_ids(threat_profile_data) == ["S1", "S2"]
+
+
+@PAGE_SPELLINGS
+def test_source_attestation_never_keeps_the_id_of_a_different_page(threat_profile_data, variant):
+    threat_profile_data["webSearchSources"]["primarySources"][0].update(sourceId="S2", url=variant)
+
+    attest_profile_sources(
+        threat_profile_data,
+        [
+            {"sourceId": "S1", "url": "https://example.com/report"},
+            {"sourceId": "S2", "url": "https://example.com/other"},
+        ],
+    )
+
+    assert _primary_ids(threat_profile_data) == ["S1"]
+
+
 def test_source_attestation_resolves_one_unambiguous_parent_url(threat_profile_data):
     shortened = deepcopy(threat_profile_data)
     shortened["referencesAndIntelligenceSharing"]["sources"][0][
