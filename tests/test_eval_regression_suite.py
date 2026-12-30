@@ -6,12 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.core.eval_calibration import (
-    CALIBRATION_DELTA,
-    EVALUATION_REGRESSION_CASES,
-    build_judge_calibration,
-    evaluate_regression_corpus,
-)
+from src.core.eval_calibration import CALIBRATION_DELTA, build_judge_calibration
 from src.core.sample_bounds import half_width
 from src.domain.reports import (
     AnalystDisposition,
@@ -23,6 +18,7 @@ from src.domain.reports import (
     ReviewStatus,
     derive_evaluation_verdict,
     derive_reader_state,
+    evaluation_conflict_count,
     extract_evaluation_summary_metrics,
     has_completed_evaluation_payload,
     has_completed_v2_evaluation,
@@ -113,27 +109,182 @@ def _analytics_record(
     )
 
 
-def test_golden_trace_regression_corpus_covers_documented_failure_modes_and_passes():
-    assert len(EVALUATION_REGRESSION_CASES) >= 6
-    case_ids = {case.case_id for case in EVALUATION_REGRESSION_CASES}
-    assert {
-        "doc-ip-tabletop-blocked",
-        "cross-section-timeline-contradiction",
-        "ungrounded-evaluator-ioc-recommendation",
-        "incomplete-synthesis-blocking-failure",
-        "clean-multisource-admitted-profile",
-        "retained-v1-likert-historical",
-    }.issubset(case_ids)
+@pytest.mark.parametrize(
+    (
+        "assessment",
+        "quality_score",
+        "admissibility",
+        "disposition",
+        "verdict",
+        "review_status",
+        "eligible_for_acceptance",
+        "conflicts",
+        "bucket",
+    ),
+    [
+        pytest.param(
+            _v2_assessment(),
+            None,
+            EvidenceAdmissibilityStatus.BLOCKED,
+            AnalystDisposition.REJECTED,
+            EvaluationVerdict.PASS,
+            ReviewStatus.NEEDS_ATTENTION,
+            False,
+            0,
+            "true_flag",
+            id="doc-ip-tabletop-blocked",
+        ),
+        pytest.param(
+            _v2_assessment(
+                verdict="fail",
+                checks_passed=13,
+                blocking_failures=1,
+                passed_sections=4,
+                failed_sections=1,
+                consistency_passed=False,
+                inconsistencies=["First-seen date (2021) contradicts the summary (2024)."],
+                critical_issues=["First-seen date (2021) contradicts the summary (2024)."],
+            ),
+            None,
+            EvidenceAdmissibilityStatus.PASSED,
+            AnalystDisposition.NEEDS_REVISION,
+            EvaluationVerdict.FAIL,
+            ReviewStatus.NEEDS_ATTENTION,
+            True,
+            1,
+            "true_flag",
+            id="cross-section-timeline-contradiction",
+        ),
+        pytest.param(
+            _v2_assessment(
+                verdict="needs_enhancement",
+                checks_passed=15,
+                advisory_failures=1,
+                passed_sections=4,
+                unverified_recommendations=[
+                    {
+                        "section": "detectionAndMitigation",
+                        "recommendation": "Add a C2 domain not present in captured sources.",
+                    }
+                ],
+            ),
+            None,
+            EvidenceAdmissibilityStatus.PASSED,
+            AnalystDisposition.NEEDS_REVISION,
+            EvaluationVerdict.NEEDS_ENHANCEMENT,
+            ReviewStatus.NEEDS_ATTENTION,
+            True,
+            0,
+            "true_flag",
+            id="ungrounded-evaluator-ioc-recommendation",
+        ),
+        pytest.param(
+            _v2_assessment(
+                verdict="fail",
+                checks_passed=11,
+                blocking_failures=3,
+                advisory_failures=2,
+                passed_sections=3,
+                failed_sections=2,
+                critical_issues=["Technical capabilities section contains placeholder prose."],
+            ),
+            None,
+            EvidenceAdmissibilityStatus.PASSED,
+            AnalystDisposition.REJECTED,
+            EvaluationVerdict.FAIL,
+            ReviewStatus.NEEDS_ATTENTION,
+            True,
+            0,
+            "true_flag",
+            id="incomplete-synthesis-blocking-failure",
+        ),
+        pytest.param(
+            _v2_assessment(checks_passed=18, checks_total=18, passed_sections=6),
+            None,
+            EvidenceAdmissibilityStatus.PASSED,
+            AnalystDisposition.ACCEPTED,
+            EvaluationVerdict.PASS,
+            ReviewStatus.REVIEWABLE,
+            True,
+            0,
+            "true_pass",
+            id="clean-multisource-admitted-profile",
+        ),
+        pytest.param(
+            {
+                "overall_score": 4.4,
+                "needs_improvement": False,
+                "critical_issues": [],
+                "consistency": {"is_consistent": True, "inconsistencies": []},
+                "summary": {
+                    "total_sections": 5,
+                    "passed_sections": 5,
+                    "failed_sections": 0,
+                    "unavailable_sections": 0,
+                },
+            },
+            4.4,
+            EvidenceAdmissibilityStatus.PASSED,
+            AnalystDisposition.ACCEPTED,
+            EvaluationVerdict.LEGACY_LIKERT,
+            ReviewStatus.REVIEWABLE,
+            True,
+            0,
+            "true_pass",
+            id="retained-v1-likert-historical",
+        ),
+    ],
+)
+def test_documented_failure_modes_keep_review_gates_and_calibration(
+    assessment,
+    quality_score,
+    admissibility,
+    disposition,
+    verdict,
+    review_status,
+    eligible_for_acceptance,
+    conflicts,
+    bucket,
+):
+    state = derive_reader_state(
+        report_status=ReportStatus.COMPLETED,
+        evaluation_status=EvaluationStatus.COMPLETED,
+        quality_score=quality_score,
+        quality_assessment=assessment,
+        source_count=2,
+        evidence_admissibility_status=admissibility,
+        analyst_disposition=disposition,
+    )
+    metrics = extract_evaluation_summary_metrics(
+        evaluation_status=EvaluationStatus.COMPLETED,
+        quality_score=quality_score,
+        quality_assessment=assessment,
+    )
+    calibration = build_judge_calibration(
+        [
+            _analytics_record(
+                quality_score=quality_score,
+                quality_assessment=assessment,
+                review_status=state.review_status,
+                analyst_disposition=disposition,
+                evidence_admissibility_status=admissibility,
+            )
+        ]
+    )
 
-    report = evaluate_regression_corpus()
-
-    assert report.all_passed is True
-    assert report.failed_cases == 0
-    assert report.passed_cases == report.total_cases
-    assert report.calibration["false_pass_count"] == 0
-    assert report.calibration["false_flag_count"] == 0
-    assert report.calibration["agreement_rate"] == pytest.approx(1.0)
-    assert report.calibration["false_pass_rate"] == pytest.approx(0.0)
+    assert metrics["evaluation_verdict"] is verdict
+    assert state.review_status is review_status
+    assert state.eligible_for_judgment is True
+    assert state.eligible_for_acceptance is eligible_for_acceptance
+    assert state.eligible_for_handoff is (review_status is ReviewStatus.REVIEWABLE)
+    assert evaluation_conflict_count(assessment) == conflicts
+    assert calibration["calibrated_count"] == calibration[f"{bucket}_count"] == 1
+    if verdict is EvaluationVerdict.LEGACY_LIKERT:
+        assert metrics["evaluation_schema_version"] == 1
+        for field in ("checks_passed", "checks_total", "blocking_failures", "advisory_failures"):
+            assert metrics[field] is None, field
+    else:
+        assert metrics["evaluation_schema_version"] == 2
 
 
 def test_v2_domain_helpers_keep_retained_v1_records_honest_without_fabricating_checks():
