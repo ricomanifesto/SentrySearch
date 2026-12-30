@@ -56,14 +56,6 @@ const acceptedSortFields = new Set<ReportSortField>([
   'processing_time_ms',
 ]);
 
-export const qualityFilterOptions = [
-  { value: '', label: 'Any quality' },
-  { value: '4.5', label: '4.50+ Excellent' },
-  { value: '4.0', label: '4.00+ Good' },
-  { value: '3.5', label: '3.50+ Acceptable' },
-  { value: '3.0', label: '3.00+ Needs Improvement' },
-];
-
 export const dateRangeFilterOptions = [
   { value: '', label: 'Any time' },
   { value: '7', label: 'Last 7 days' },
@@ -198,8 +190,6 @@ export type EvaluationGateSummaryInput = {
 };
 
 export interface EvaluationGatePresentation {
-  verdict: EvaluationVerdict;
-  label: string;
   badge: string;
   value: string;
   detail: string;
@@ -238,8 +228,6 @@ export function getEvaluationGatePresentation(
   switch (verdict) {
     case 'pass':
       return {
-        verdict,
-        label: 'Passed all checks',
         badge: 'Passed rubric',
         value: checkRatio ? `Passed · ${checkRatio}` : 'Passed',
         detail: '0 blocking failures · binary rubric',
@@ -251,8 +239,6 @@ export function getEvaluationGatePresentation(
         ? `${input.advisory_failures} advisory ${input.advisory_failures === 1 ? 'failure' : 'failures'} · 0 blocking`
         : 'Advisory findings · binary rubric';
       return {
-        verdict,
-        label: 'Needs enhancement',
         badge: 'Needs enhancement',
         value: checkRatio ? `Enhance · ${checkRatio}` : 'Needs enhancement',
         detail: advisory,
@@ -265,8 +251,6 @@ export function getEvaluationGatePresentation(
         ? input.blocking_failures
         : null;
       return {
-        verdict,
-        label: 'Failed gate',
         badge: 'Failed gate',
         value: blocking != null
           ? `Failed · ${blocking} blocking`
@@ -282,8 +266,6 @@ export function getEvaluationGatePresentation(
 
     case 'legacy_likert':
       return {
-        verdict,
-        label: 'Legacy 0–5 rubric',
         badge: 'Legacy 0–5 rubric',
         value: input.quality_score != null
           ? `Legacy · ${Number(input.quality_score).toFixed(2)}/5`
@@ -295,8 +277,6 @@ export function getEvaluationGatePresentation(
     case 'unrecorded':
       if (input.evaluation_status === 'pending') {
         return {
-          verdict,
-          label: 'Evaluation pending',
           badge: 'Evaluation pending',
           value: 'Evaluation pending',
           detail: 'Binary criterion checks are running',
@@ -305,8 +285,6 @@ export function getEvaluationGatePresentation(
       }
       if (input.evaluation_status === 'failed') {
         return {
-          verdict,
-          label: 'Evaluation failed',
           badge: 'Evaluation failed',
           value: 'Evaluation failed',
           detail: 'Re-run evaluation without repeating research',
@@ -314,23 +292,12 @@ export function getEvaluationGatePresentation(
         };
       }
       return {
-        verdict,
-        label: 'Not evaluated',
         badge: 'Not evaluated',
         value: 'Not evaluated',
         detail: 'Binary criterion checks have not run yet',
         classes: 'bg-zinc-100 text-zinc-700',
       };
   }
-}
-
-export function getQualityLabel(score: number | null): string {
-  if (score == null) return 'Not scored';
-  if (score >= 4.5) return 'Excellent';
-  if (score >= 4) return 'Good';
-  if (score >= 3.5) return 'Acceptable';
-  if (score >= 3) return 'Needs Improvement';
-  return 'Poor';
 }
 
 export function formatTaxonomyLabel(value: string): string {
