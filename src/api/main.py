@@ -11,7 +11,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from typing import Annotated, List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
-import uvicorn
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -93,7 +92,6 @@ from src.domain.reports import (
     EvaluationVerdict,
     GenerationErrorCode,
     GenerationProgress,
-    GenerationRouteScope as GenerationRouteScope,
     GenerationStage,
     ReportStatus,
     ReviewStatus,
@@ -102,45 +100,23 @@ from src.domain.reports import (
 
 from src.api import report_jobs
 
-# Keep the existing helper imports available to API and worker callers.
 from src.api.probes import (
-    ServiceHealthState as ServiceHealthState,
-    ServiceReadinessState as ServiceReadinessState,
-    ServiceProbeResult as ServiceProbeResult,
     derive_health_probe as derive_health_probe,
     derive_readiness_probe as derive_readiness_probe,
 )
 
 from src.api.report_projection import (
-    get_quality_score as get_quality_score,
-    get_report_label as get_report_label,
     get_report_status as get_report_status,
-    get_generation_stage as get_generation_stage,
-    get_evaluation_status as get_evaluation_status,
-    get_quality_assessment as get_quality_assessment,
-    get_evidence_admissibility as get_evidence_admissibility,
-    get_validated_evidence_admissibility as get_validated_evidence_admissibility,
     needs_retained_markdown,
     validate_retained_markdown,
     markdown_policy_allows as markdown_policy_allows,
-    stored_reader_state as stored_reader_state,
     report_response_fields_from_checked,
     build_report_detail,
     get_report_sources as get_report_sources,
-    get_claim_attributions as get_claim_attributions,
     build_source_leads_response,
 )
 
 from src.api.analytics import (
-    RECENT_ACTIVITY_SCAN_LIMIT as RECENT_ACTIVITY_SCAN_LIMIT,
-    QUALITY_SCORE_MIN as QUALITY_SCORE_MIN,
-    QUALITY_SCORE_MAX as QUALITY_SCORE_MAX,
-    ROUTE_QUALITY_DELTA as ROUTE_QUALITY_DELTA,
-    analytics_review_status as analytics_review_status,
-    build_analytics_trends as build_analytics_trends,
-    build_route_performance as build_route_performance,
-    build_generation_failure_breakdown as build_generation_failure_breakdown,
-    _verdict_overview_counts as _verdict_overview_counts,
     ReportAnalytics,
     scoped_threat_distribution,
 )
@@ -316,24 +292,6 @@ async def load_retained_contents(reports: List[Dict[str, Any]]) -> List[Dict[str
     ]
 
 
-async def _checked_report_projection(
-    report: Dict[str, Any],
-) -> tuple[Dict[str, Any], Dict[str, Any]]:
-    """Validate and project a report once, loading retained Markdown only when needed."""
-
-    public = await run_in_threadpool(public_report_content, report)
-    if needs_retained_markdown(report):
-        [snapshot] = await load_retained_contents([report])
-        await run_in_threadpool(validate_retained_markdown, snapshot, public)
-        return snapshot, public
-    return dict(report), public
-
-
-async def checked_report_snapshot(report: Dict[str, Any]) -> Dict[str, Any]:
-    snapshot, _ = await _checked_report_projection(report)
-    return snapshot
-
-
 def report_response_fields(report: Dict[str, Any]) -> Dict[str, Any]:
     """Project one stored row through the same lifecycle contract on every surface."""
 
@@ -357,30 +315,6 @@ def _project_report_collection(
         except ContentPolicyExclusion:
             excluded_count += 1
     return projected, excluded_count
-
-
-async def report_collection_fields(
-    reports: List[Dict[str, Any]],
-) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int]:
-    """Project each stored record, omitting only explicit content-policy exclusions.
-
-    Collections never read report objects: the Markdown policy decision is
-    stored on the artifact row when the artifact is written.
-    """
-
-    return await run_in_threadpool(_project_report_collection, reports)
-
-
-async def recent_report_fields(
-    *, limit: int, stored_total: int, user_id: Optional[str]
-) -> tuple[list[tuple[Dict[str, Any], Dict[str, Any]]], int, bool]:
-    """Fill a feed from at most 100 stored rows; disclose an incomplete scan."""
-    return await run_in_threadpool(
-        ReportAnalytics(report_service, _project_report_collection).recent_report_fields,
-        limit=limit,
-        stored_total=stored_total,
-        user_id=user_id,
-    )
 
 
 def _use_batched_report_fetch() -> bool:
@@ -1728,9 +1662,3 @@ async def get_dashboard_analytics(user: AuthenticatedUser = Depends(verify_jwt_t
 
     except Exception as e:
         raise internal_server_error("Failed to get analytics", e)
-
-
-# Development server
-if __name__ == "__main__":
-    # The development server supports access from other hosts on a trusted network.
-    uvicorn.run("src.api.main:app", host="0.0.0.0", port=8000, reload=True)  # nosec B104

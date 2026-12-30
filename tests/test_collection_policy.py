@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from src.api import main as api
+from src.api.analytics import build_analytics_trends
 from src.auth.supabase_auth import AuthenticatedUser
 from src.domain.reports import ReportAnalyticsRecord, ReportStatus
 from tests.test_virtual_event_promotions import collection_report
@@ -104,7 +105,7 @@ def test_analytics_trends_exclude_prohibited_labels_before_ranking_and_percentag
         )
         for label in ["ordinary", "[Virtual Event]"]
     ]
-    result = api.build_analytics_trends(records, start_date=now, days=0)
+    result = build_analytics_trends(records, start_date=now, days=0)
     assert result["threat_type_distribution"] == [
         {"threat_type": "ordinary", "count": 1, "percentage": 100.0}
     ]

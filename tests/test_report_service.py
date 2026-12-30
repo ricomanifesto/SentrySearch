@@ -1208,7 +1208,7 @@ def test_get_dashboard_review_counts_aggregates_in_one_query_when_reconciled():
 
 
 def test_get_dashboard_review_counts_matches_analytics_review_and_verdict_overview_with_unreconciled_rows():
-    from src.api import main as api_main
+    from src.api.analytics import _verdict_overview_counts, analytics_review_status
     from src.domain.reports import READER_STATE_VERSION
 
     v2_pass = {
@@ -1377,11 +1377,10 @@ def test_get_dashboard_review_counts_matches_analytics_review_and_verdict_overvi
     expected_records = [ReportStorageService._analytics_record_from_row(row) for row in all_rows]
     expected_scored = sum(r.quality_score is not None for r in expected_records)
     expected_attention = sum(
-        api_main.analytics_review_status(r)
-        in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
+        analytics_review_status(r) in (ReviewStatus.NEEDS_ATTENTION, ReviewStatus.NEEDS_EVALUATION)
         for r in expected_records
     )
-    expected_verdict_overview = api_main._verdict_overview_counts(expected_records)
+    expected_verdict_overview = _verdict_overview_counts(expected_records)
 
     fallback_filters: list[str] = []
 

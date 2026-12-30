@@ -14,6 +14,12 @@ from sqlalchemy.exc import OperationalError
 
 from src.auth import supabase_auth
 from src.api import main as api_main
+from src.api.analytics import (
+    build_analytics_trends,
+    build_generation_failure_breakdown,
+    build_route_performance,
+)
+from src.api.report_projection import get_generation_stage
 from src.core.evidence_admissibility import ContentPolicyExclusion
 from src.core.markdown_generator import generate_markdown
 from src.domain.reports import (
@@ -23,6 +29,7 @@ from src.domain.reports import (
     EvidenceAdmissibilityStatus,
     GenerationErrorCode,
     GenerationProgress,
+    GenerationRouteScope,
     GenerationStage,
     ReportAnalyticsRecord,
     ReportStatus,
@@ -882,9 +889,7 @@ def test_background_generation_maps_profile_to_storage_schema(monkeypatch):
 
 def test_unknown_stored_generation_stage_falls_back_to_report_status():
     assert (
-        api_main.get_generation_stage(
-            {"status": "generating", "generation_stage": "legacy-unknown-stage"}
-        )
+        get_generation_stage({"status": "generating", "generation_stage": "legacy-unknown-stage"})
         == api_main.GenerationStage.QUEUED
     )
 
@@ -1376,7 +1381,7 @@ def test_analytics_trends_are_derived_from_persisted_records():
         ),
     ]
 
-    trends = api_main.build_analytics_trends(records, start_date=start, days=1)
+    trends = build_analytics_trends(records, start_date=start, days=1)
 
     assert [point["count"] for point in trends["daily_reports"]] == [1, 1]
     assert [point["avg_time_ms"] for point in trends["processing_time_trends"]] == [
@@ -1405,7 +1410,7 @@ def test_route_performance_separates_primary_fallback_and_legacy_reports():
             status=ReportStatus.COMPLETED,
             threat_type="malware",
             generation_used_fallback=False,
-            generation_route_scope=api_main.GenerationRouteScope.SYNTHESIS,
+            generation_route_scope=GenerationRouteScope.SYNTHESIS,
         ),
         ReportAnalyticsRecord(
             created_at=start,
@@ -1414,7 +1419,7 @@ def test_route_performance_separates_primary_fallback_and_legacy_reports():
             status=ReportStatus.COMPLETED,
             threat_type="malware",
             generation_used_fallback=True,
-            generation_route_scope=api_main.GenerationRouteScope.SYNTHESIS,
+            generation_route_scope=GenerationRouteScope.SYNTHESIS,
         ),
         ReportAnalyticsRecord(
             created_at=start,
@@ -1423,7 +1428,7 @@ def test_route_performance_separates_primary_fallback_and_legacy_reports():
             status=ReportStatus.COMPLETED,
             threat_type="malware",
             generation_used_fallback=None,
-            generation_route_scope=api_main.GenerationRouteScope.LEGACY_AGGREGATE,
+            generation_route_scope=GenerationRouteScope.LEGACY_AGGREGATE,
         ),
         ReportAnalyticsRecord(
             created_at=start,
@@ -1435,7 +1440,7 @@ def test_route_performance_separates_primary_fallback_and_legacy_reports():
         ),
     ]
 
-    comparison = api_main.build_route_performance(records)
+    comparison = build_route_performance(records)
     uncertainty_keys = (
         "quality_half_width",
         "quality_interval",
@@ -1545,7 +1550,7 @@ def test_generation_failures_are_clustered_by_typed_cause_stage_route_and_hour()
         ),
     ]
 
-    assert api_main.build_generation_failure_breakdown(records) == [
+    assert build_generation_failure_breakdown(records) == [
         {
             "error_code": "provider_unavailable",
             "report_count": 2,

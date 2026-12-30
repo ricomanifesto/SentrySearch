@@ -9,11 +9,7 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from src.core.research_plan import Depth, Methodology
-from src.domain.evidence import (
-    EvidenceAdmissibility as EvidenceAdmissibility,
-    EvidenceIndicatorObservation as EvidenceIndicatorObservation,
-    EvidenceSourceObservation as EvidenceSourceObservation,
-)
+from src.domain.evidence import EvidenceAdmissibility as EvidenceAdmissibility
 
 from src.domain.reports import (
     AnalystDisposition,

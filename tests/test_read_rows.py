@@ -5,6 +5,10 @@ from copy import deepcopy
 import pytest
 
 from src.api import main as api_main
+from src.api.report_projection import (
+    get_claim_attributions,
+    get_validated_evidence_admissibility,
+)
 from src.storage.profile_rows import profile_rows
 from src.storage.report_service import ReportStorageService
 from tests.conftest import build_threat_profile_data
@@ -100,9 +104,9 @@ def test_report_detail_reads_evidence_from_the_validated_record(monkeypatch):
     detail = _detail(report, monkeypatch)
 
     assert detail.web_sources == api_main.get_report_sources(report)
-    assert detail.claim_attributions == api_main.get_claim_attributions(report)
+    assert detail.claim_attributions == get_claim_attributions(report)
     assert len(detail.claim_attributions) == 10
-    assert detail.evidence_admissibility == api_main.get_validated_evidence_admissibility(report)
+    assert detail.evidence_admissibility == get_validated_evidence_admissibility(report)
 
 
 def test_report_detail_keeps_a_source_without_an_id(monkeypatch):
@@ -132,7 +136,7 @@ def test_report_detail_keeps_retained_source_links_without_excerpts(schema_versi
 
     detail = _detail(report, monkeypatch)
 
-    assert detail.claim_attributions == api_main.get_claim_attributions(report)
+    assert detail.claim_attributions == get_claim_attributions(report)
     assert any(entry.source_ids == ["S1"] for entry in detail.claim_attributions)
 
 
@@ -145,7 +149,7 @@ def test_report_detail_accepts_empty_required_observation_text(monkeypatch):
     detail = _detail(report, monkeypatch)
 
     assert detail.evidence_admissibility is not None
-    assert detail.evidence_admissibility == api_main.get_validated_evidence_admissibility(report)
+    assert detail.evidence_admissibility == get_validated_evidence_admissibility(report)
 
 
 def test_stored_reader_state_is_read_instead_of_recomputed():

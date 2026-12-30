@@ -391,7 +391,7 @@ def test_collection_projection_reads_no_objects_and_keeps_order(monkeypatch):
     monkeypatch.setattr(api, "report_service", service)
     original = deepcopy(rows)
 
-    projected, excluded = asyncio.run(api.report_collection_fields(rows))
+    projected, excluded = api._project_report_collection(rows)
 
     assert excluded == 2
     assert [fields["id"] for _, fields in projected] == [

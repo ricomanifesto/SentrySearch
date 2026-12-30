@@ -14,7 +14,8 @@ from fastapi import BackgroundTasks, HTTPException
 
 from src.api import main as api_main
 from src.auth.supabase_auth import AuthenticatedUser
-from src.api.main import get_validated_evidence_admissibility, reader_safe_threat_data
+from src.api.main import reader_safe_threat_data
+from src.api.report_projection import get_validated_evidence_admissibility
 from src.core.evidence_admissibility import assess_profile_evidence, classify_research_sources
 from src.core.generation_failures import EvidenceAdmissibilityError, EvidenceUnavailableError
 from src.core.markdown_generator import generate_markdown

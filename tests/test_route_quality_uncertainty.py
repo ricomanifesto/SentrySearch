@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.api import main as api_main
+from src.api.analytics import build_route_performance
 from src.core.sample_bounds import half_width
 from src.domain.reports import (
     EvaluationStatus,
@@ -61,7 +61,7 @@ def v2_completed(
 
 
 def by_route(records):
-    return {route["route"]: route for route in api_main.build_route_performance(records)}
+    return {route["route"]: route for route in build_route_performance(records)}
 
 
 def native_width(n: int) -> float:
