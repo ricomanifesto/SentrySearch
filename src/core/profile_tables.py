@@ -251,15 +251,12 @@ class ClaimSupportRow:
     source_id: str
     excerpt: str
     snapshot_sha256: str
-    verified: bool | None = None
-    anchor_ok: bool | None = None
 
 
 @dataclass(frozen=True)
 class IndicatorObservation:
     """One deterministic decision about a value that looks like infrastructure."""
 
-    claim_id: str | None
     field: str
     ordinal: int
     value: str
@@ -284,16 +281,6 @@ class ProseRow:
 
     path: str
     text: str
-
-
-@dataclass(frozen=True)
-class Finding:
-    """One deterministic gate finding. ``kind`` is ``safety`` or ``coverage``."""
-
-    kind: str
-    rule_id: str
-    selector: str
-    message: str
 
 
 @dataclass(frozen=True)
@@ -325,14 +312,6 @@ class ProfileTables:
             if row.claim_field == claim_field and row.ordinal == ordinal:
                 return row
         return None
-
-    def support_for(self, owner_id: str) -> tuple[ClaimSupportRow, ...]:
-        return tuple(
-            sorted(
-                (row for row in self.claim_support if row.owner_id == owner_id),
-                key=lambda row: row.position,
-            )
-        )
 
     def source(self, source_id: str) -> SourceRow | None:
         for row in self.sources:

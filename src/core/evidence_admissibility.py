@@ -24,7 +24,6 @@ from src.core.profile_tables import (
     INDICATOR_FIELDS,
     AttributionRow,
     ClaimRow,
-    Finding,
     IndicatorObservation,
     ProfileTables,
     SourceRow,
@@ -655,7 +654,6 @@ def quarantine_indicators(
             continue
         observations.append(
             IndicatorObservation(
-                claim_id=row.claim_id,
                 field=row.claim_field,
                 ordinal=row.ordinal,
                 value=value,
@@ -848,11 +846,11 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
     tables: ProfileTables,
     *,
     excluded_indicator_observations: Iterable[Mapping[str, Any]] | None = None,
-) -> tuple[ProfileTables, dict[str, Any], tuple[Finding, ...], EvidenceGateError | None]:
+) -> tuple[ProfileTables, dict[str, Any], EvidenceGateError | None]:
     """Build the application-owned safety record over the flat relations.
 
-    Returns the tables with the assessment attached, the assessment, typed
-    findings, and the error the caller raises when the gate fails.
+    Returns the tables with the assessment attached, the assessment, and the
+    error the caller raises when the gate fails.
     """
 
     sources = classify_sources(tables.sources)
@@ -965,7 +963,6 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
         disposition, reason, rule_id = _classify_indicator(claim_field, value)
         indicator_observations.append(
             IndicatorObservation(
-                claim_id=None,
                 field=claim_field,
                 ordinal=claim_index,
                 value=value,
@@ -1005,7 +1002,6 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
             field_path = row.path.removeprefix("profile.")
             indicator_observations.append(
                 IndicatorObservation(
-                    claim_id=None,
                     field=field_path,
                     ordinal=0,
                     value=value,
@@ -1095,10 +1091,6 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
         },
     }
     document["evidenceAdmissibility"] = assessment
-    findings = (
-        *(Finding("safety", "", "", message) for message in safety_findings),
-        *(Finding("coverage", "", "", message) for message in coverage_findings),
-    )
     error: EvidenceGateError | None = None
     if safety_findings:
         error = EvidenceAdmissibilityError(
@@ -1112,7 +1104,7 @@ def assess_tables(  # noqa: C901 - existing evidence gate branches
             findings=coverage_findings,
             assessment=assessment,
         )
-    return tables.with_document(document), assessment, findings, error
+    return tables.with_document(document), assessment, error
 
 
 def assess_profile_evidence(
@@ -1123,7 +1115,7 @@ def assess_profile_evidence(
 ) -> dict[str, Any]:
     """Attach an application-owned safety record and fail closed on unsafe evidence."""
 
-    tables, assessment, _, error = assess_tables(
+    tables, assessment, error = assess_tables(
         flatten(profile, research_sources),
         excluded_indicator_observations=excluded_indicator_observations,
     )
@@ -1131,37 +1123,3 @@ def assess_profile_evidence(
     if error is not None:
         raise error
     return assessment
-
-
-def evidence_correction_prompt(error: EvidenceGateError) -> str:
-    """Give one bounded correction attempt the deterministic failures verbatim."""
-
-    findings = "\n".join(f"- {finding}" for finding in error.findings[:12])
-    return f"""CORRECTION ATTEMPT AFTER A FAILED EVIDENCE GATE:
-The previous response contained inadmissible evidence or incomplete embedded
-high-risk evidence. Return a complete corrected JSON object.
-
-Deterministic findings:
-{findings}
-
-- Remove documentation, reserved, special-use, training, tabletop, and fictional
-  infrastructure from operational indicators and target-specific actions.
-- Do not include or cite sources marked context_only or excluded_non_operational
-  in any high-risk operational claim.
-- Every high-risk array item MUST carry value, evidenceRole, sourceIds, and
-  supportingEvidence; do
-  not emit a parallel claimAttribution map.
-- Use evidenceRole direct_evidence with exact source IDs for supported items.
-- For every direct source ID, copy one short verbatim excerpt from that source's
-  captured content into supportingEvidence. Never paraphrase an excerpt.
-- Make every direct-evidence value reuse at least one exact nontrivial token from
-  every supporting excerpt so the application can verify the claim-to-source
-  anchor deterministically. Omit an item rather than paraphrasing unsupported text.
-- Use evidenceRole general_practice with no source IDs only for generic mitigation
-  guidance that does not assert a target-specific fact; supportingEvidence must
-  also be empty.
-- The corrected report must retain at least one verified threat-activity item in
-  riskFactors, one forensic artifact, one detection indicator, and one mitigation
-  action. Do not invent evidence to fill a missing class.
-- Do not replace rejected values with invented alternatives.
-"""

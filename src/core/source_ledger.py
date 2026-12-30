@@ -1315,8 +1315,6 @@ def derive_embedded_attribution(
                     source_id=support["sourceId"],
                     excerpt=support["excerpt"],
                     snapshot_sha256=support["snapshotSha256"],
-                    verified=True,
-                    anchor_ok=True,
                 )
                 for position, support in enumerate(verified_support)
             )

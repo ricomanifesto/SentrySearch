@@ -45,7 +45,6 @@ class PostVerificationGateAction(StrEnum):
 class RecommendationVerificationResult:
     """Outcome and grounded evidence for a single recommendation string."""
 
-    recommendation: str
     outcome: RecommendationVerificationOutcome
     candidate_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     reason: str | None = None
@@ -140,7 +139,6 @@ def _verify_recommendation(
     requested_fields = _requested_ioc_fields(recommendation)
     if not requested_fields:
         return RecommendationVerificationResult(
-            recommendation=recommendation,
             outcome=RecommendationVerificationOutcome.NO_IOC_ASSERTION,
         )
 
@@ -164,13 +162,11 @@ def _verify_recommendation(
             + " value."
         )
         return RecommendationVerificationResult(
-            recommendation=recommendation,
             outcome=RecommendationVerificationOutcome.UNVERIFIED_UNGROUNDED,
             reason=reason,
         )
 
     return RecommendationVerificationResult(
-        recommendation=recommendation,
         outcome=RecommendationVerificationOutcome.VERIFIED_GROUNDED,
         candidate_values=candidates,
     )
