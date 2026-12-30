@@ -29,15 +29,16 @@ export function GenerationProgress({ toolName, stage, elapsedSeconds }: Generati
     <section
       data-contract="Report.GenerationProgress.v1"
       className="mt-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] px-6 py-7"
-      role="status"
-      aria-live="polite"
     >
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <p className="text-sm font-medium text-[var(--accent-warm)]">Generating {toolName}</p>
-          <h1 className="mt-1.5 font-display text-2xl font-medium tracking-tight text-zinc-950">
-            {currentStage.label}
-          </h1>
+          {/* Only the stage is announced. The timer beside it changes every second. */}
+          <div role="status" aria-live="polite">
+            <h1 className="mt-1.5 font-display text-2xl font-medium tracking-tight text-zinc-950">
+              {currentStage.label}
+            </h1>
+          </div>
           <p className="mt-2 max-w-xl text-sm leading-6 text-zinc-600">{currentStage.detail}</p>
         </div>
         <span className="shrink-0 font-mono text-sm tabular-nums text-zinc-600">
