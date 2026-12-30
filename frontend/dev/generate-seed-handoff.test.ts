@@ -84,7 +84,7 @@ test('generate submission machine supports dismissing seed context and includes 
   );
   assert.deepEqual(locked.seedContext, seed);
 
-  locked = generateSubmissionReducer(locked, { type: 'SUBMIT_SUCCEEDED', reportId: 'rep-42' });
+  locked = generateSubmissionReducer(locked, { type: 'SUBMIT_SUCCEEDED' });
   assert.strictEqual(
     generateSubmissionReducer(locked, { type: 'CLEAR_SEED_CONTEXT' }),
     locked,

@@ -145,7 +145,7 @@ function GenerateWorkspace() {
         void queryClient.invalidateQueries({ queryKey: ['report', result.report_id] });
         invalidateReportSummaryQueries(queryClient);
       }
-      dispatch({ type: 'SUBMIT_SUCCEEDED', reportId: result.report_id });
+      dispatch({ type: 'SUBMIT_SUCCEEDED' });
       router.push(`/reports/${result.report_id}`);
     },
     onError: (mutationError) => {

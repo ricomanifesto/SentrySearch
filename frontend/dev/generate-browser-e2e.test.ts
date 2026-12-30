@@ -319,7 +319,7 @@ test('real browser recovers an interrupted POST reply via read-only lookup with 
       __harness: {
         submit: (tool: string) => Promise<{
           ok: boolean;
-          result?: { report_id: string; recovered: boolean };
+          result?: { report_id: string; idempotency_replayed?: boolean };
         }>;
         getPending: (uid: string) => unknown;
       };
@@ -330,7 +330,7 @@ test('real browser recovers an interrupted POST reply via read-only lookup with 
 
   assert.equal(retryAttempt.res.ok, true, `unexpected retry failure: ${JSON.stringify(retryAttempt)}`);
   assert.equal(retryAttempt.res.result?.report_id, savedReportId);
-  assert.equal(retryAttempt.res.result?.recovered, true);
+  assert.equal(retryAttempt.res.result?.idempotency_replayed, true);
   assert.equal(retryAttempt.pending, null);
   assert.equal(postCalls, 1);
 

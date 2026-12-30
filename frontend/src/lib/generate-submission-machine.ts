@@ -289,7 +289,6 @@ export type GenerateSubmissionState = {
       analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
-      reportId: null;
     }
   | {
       phase: 'ready';
@@ -297,7 +296,6 @@ export type GenerateSubmissionState = {
       analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
-      reportId: null;
     }
   | {
       phase: 'submitting';
@@ -305,7 +303,6 @@ export type GenerateSubmissionState = {
       analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
-      reportId: null;
     }
   | {
       phase: 'redirecting';
@@ -313,7 +310,6 @@ export type GenerateSubmissionState = {
       analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: null;
-      reportId: string;
     }
   | {
       phase: 'failed';
@@ -321,7 +317,6 @@ export type GenerateSubmissionState = {
       analysisType: GenerateAnalysisType;
       seedContext: SiblingSeedItem | null;
       error: unknown;
-      reportId: null;
     }
 );
 
@@ -332,7 +327,7 @@ export type GenerateSubmissionAction =
   | { type: 'APPLY_SEED'; target: string }
   | { type: 'CLEAR_SEED_CONTEXT' }
   | { type: 'SUBMIT_START' }
-  | { type: 'SUBMIT_SUCCEEDED'; reportId: string }
+  | { type: 'SUBMIT_SUCCEEDED' }
   | { type: 'SUBMIT_FAILED'; error: unknown };
 
 export type GenerateSubmissionPresentation = {
@@ -357,7 +352,6 @@ export function createGenerateSubmissionState(
     depth: 'standard',
     seedContext: initialSeedContext,
     error: null,
-    reportId: null,
   };
 }
 
@@ -425,7 +419,6 @@ export function generateSubmissionReducer(
         ...state,
         phase: state.target.trim() ? 'ready' : 'empty',
         error: null,
-        reportId: null,
         methodology: action.type === 'SET_METHODOLOGY' ? action.methodology : state.methodology,
         depth: action.type === 'SET_DEPTH' ? action.depth : state.depth,
       };
@@ -448,7 +441,6 @@ export function generateSubmissionReducer(
         phase: hasTarget ? 'ready' : 'empty',
         target: nextTarget,
         error: null,
-        reportId: null,
       };
     }
 
@@ -470,7 +462,6 @@ export function generateSubmissionReducer(
         ...state,
         phase: 'submitting',
         error: null,
-        reportId: null,
       };
     }
 
@@ -482,7 +473,6 @@ export function generateSubmissionReducer(
         ...state,
         phase: 'redirecting',
         error: null,
-        reportId: action.reportId,
       };
     }
 
@@ -494,7 +484,6 @@ export function generateSubmissionReducer(
         ...state,
         phase: 'failed',
         error: action.error,
-        reportId: null,
       };
     }
   }
@@ -519,10 +508,6 @@ export type GenerateSubmissionGateway = {
     options?: CreateReportOptions,
   ) => Promise<CreateReportResult>;
   lookupReportSubmission: (idempotencyKey: string) => Promise<ReportSubmissionLookupResult>;
-};
-
-export type SubmitGenerateReportResult = CreateReportResult & {
-  recovered: boolean;
 };
 
 let inMemoryPendingSubmission: PendingGenerateSubmission | null = null;
@@ -733,7 +718,7 @@ function recoveredFromLookup(
   request: ReportCreateRequest,
   lookup: Extract<ReportSubmissionLookupResult, { supported: true; found: true }>,
   storage?: PendingSubmissionStorage | null,
-): SubmitGenerateReportResult {
+): CreateReportResult {
   // A confirmed read-only lookup IS success: never issue a second POST after found.
   clearPendingGenerateSubmission(storage);
   return {
@@ -741,7 +726,6 @@ function recoveredFromLookup(
     status: lookup.status,
     message: `Recovered existing report for ${request.tool_name.trim()}`,
     idempotency_replayed: true,
-    recovered: true,
   };
 }
 
@@ -759,7 +743,7 @@ export async function submitGenerateReport({
   storage?: PendingSubmissionStorage | null;
   generateKey?: () => string;
   now?: () => number;
-}): Promise<SubmitGenerateReportResult> {
+}): Promise<CreateReportResult> {
   const normalizedUser = normalizeUserId(userId);
   if (!normalizedUser) {
     throw createSessionAbortReason('signed_out');
@@ -800,10 +784,7 @@ export async function submitGenerateReport({
     const created = await apiClient.createReport(request, { idempotencyKey });
     assertActiveUserUnchanged(apiClient, normalizedUser, storage);
     clearPendingGenerateSubmission(storage);
-    return {
-      ...created,
-      recovered: Boolean(created.idempotency_replayed),
-    };
+    return created;
   } catch (error) {
     assertActiveUserUnchanged(apiClient, normalizedUser, storage);
     const status = getHttpStatus(error);

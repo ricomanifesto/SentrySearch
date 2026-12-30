@@ -36,7 +36,6 @@ test('generate submission machine initializes empty or ready from initial target
   assert.equal(empty.phase, 'empty');
   assert.equal(empty.target, '');
   assert.equal(empty.error, null);
-  assert.equal(empty.reportId, null);
   assert.equal(canSubmitGenerateForm(empty), false);
   assert.equal(isGenerateFormLocked(empty), false);
   assert.equal(getGenerateSubmissionPresentation(empty).submitLabel, 'Generate report');
@@ -92,9 +91,8 @@ test('generate submission machine locks controls through submitting and redirect
   assert.strictEqual(generateSubmissionReducer(state, { type: 'SUBMIT_START' }), state);
 
   // Succeeding enters redirecting and stays permanently locked during route transition
-  state = generateSubmissionReducer(state, { type: 'SUBMIT_SUCCEEDED', reportId: 'rep-999' });
+  state = generateSubmissionReducer(state, { type: 'SUBMIT_SUCCEEDED' });
   assert.equal(state.phase, 'redirecting');
-  assert.equal(state.reportId, 'rep-999');
   assert.equal(canSubmitGenerateForm(state), false);
   assert.equal(isGenerateFormLocked(state), true);
   assert.equal(getGenerateSubmissionPresentation(state).submitLabel, 'Preparing research…');
@@ -121,7 +119,7 @@ test('generate submission machine records failure, permits immediate retry, and 
 
   // Cannot transition to succeeded or failed outside submitting
   assert.strictEqual(
-    generateSubmissionReducer(state, { type: 'SUBMIT_SUCCEEDED', reportId: 'rep-1' }),
+    generateSubmissionReducer(state, { type: 'SUBMIT_SUCCEEDED' }),
     state,
   );
   assert.strictEqual(

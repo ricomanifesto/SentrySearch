@@ -250,7 +250,7 @@ test('found lookup succeeds immediately with exactly ONE POST total (never calls
   });
 
   assert.equal(result.report_id, 'rep-saved-1');
-  assert.equal(result.recovered, true);
+  assert.equal(result.idempotency_replayed, true);
   assert.equal(postCount, 1);
   assert.equal(lookupCount, 1);
   assert.equal(readPendingGenerateSubmission('user-a', storage), null);
