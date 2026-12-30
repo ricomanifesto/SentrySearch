@@ -552,7 +552,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         if normalized_key is None:
             return None
         target_report_id = derive_idempotent_report_id(user_id, normalized_key)
-        with self._read_session() as session:
+        with self.read_session() as session:
             report = (
                 session.query(Report)
                 .filter(Report.id == target_report_id, Report.user_id == user_id)
@@ -957,7 +957,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
             return None
         if str(key) != report_id:
             return None
-        with self._read_session() as session:
+        with self.read_session() as session:
             dispatch = session.get(ReportRuntimeDispatch, key)
             return (
                 RuntimeDispatchSnapshot.from_persisted(dispatch) if dispatch is not None else None
@@ -1663,7 +1663,7 @@ class ReportStorageService(ReportQueries, ReaderStateMaintenance):
         """Delete a report and its associated files without holding DB locks across S3 I/O."""
         try:
             owner = require_report_owner(owner_user_id)
-            with self._read_session() as session:
+            with self.read_session() as session:
                 query = session.query(Report).filter(Report.id == report_id)
                 if owner is not None:
                     query = query.filter(Report.user_id == owner)

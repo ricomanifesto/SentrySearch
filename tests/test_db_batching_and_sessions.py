@@ -452,7 +452,7 @@ def test_read_routes_issue_only_select_statements(sqlite_manager, monkeypatch):
     assert (False, "DELETE") in statements
 
 
-def test_get_report_and_get_reports_batch_close_read_session_before_s3_downloads():
+def test_get_report_and_get_reports_batch_each_use_one_read_session():
     report_1 = Report(
         id="r-1",
         tool_name="Tool One",
@@ -469,8 +469,7 @@ def test_get_report_and_get_reports_batch_close_read_session_before_s3_downloads
         markdown_s3_key="r-2.md",
         trace_s3_key="r-2.json",
     )
-    state = {"session_open": False, "read_sessions": 0}
-    s3_observations: list[tuple[str, bool]] = []
+    read_sessions = 0
 
     class FakeQuery:
         def __init__(self, model: Any):
@@ -500,44 +499,20 @@ def test_get_report_and_get_reports_batch_close_read_session_before_s3_downloads
 
         @contextmanager
         def get_read_session(self):
-            state["read_sessions"] += 1
-            state["session_open"] = True
-            try:
-                yield FakeSession()
-            finally:
-                state["session_open"] = False
-
-    def download_content(key: str) -> str:
-        s3_observations.append((key, bool(state["session_open"])))
-        if key.endswith(".json"):
-            return f'{{"key": "{key}"}}'
-        return f"# Content for {key}"
+            nonlocal read_sessions
+            read_sessions += 1
+            yield FakeSession()
 
     service = ReportStorageService.__new__(ReportStorageService)
     service.db_manager = cast(Any, FakeDB())
-    service.s3_manager = cast(Any, SimpleNamespace(download_content=download_content))
 
-    single = service.get_report("r-1", include_content=True, owner_user_id="owner")
-    assert single is not None
-    assert single["markdown_content"] == "# Content for r-1.md"
-    assert single["trace_data"] == {"key": "r-1.json"}
-    assert state["read_sessions"] == 1
-    assert s3_observations == [("r-1.md", False), ("r-1.json", False)]
+    single = service.get_report("r-1", owner_user_id="owner")
+    assert single is not None and single["id"] == "r-1"
+    assert read_sessions == 1
 
-    s3_observations.clear()
-    batch = service.get_reports_batch(["r-2", "r-1"], include_content=True, owner_user_id="owner")
+    batch = service.get_reports_batch(["r-2", "r-1"], owner_user_id="owner")
     assert [row["id"] for row in batch] == ["r-2", "r-1"]
-    assert batch[0]["markdown_content"] == "# Content for r-2.md"
-    assert batch[0]["trace_data"] == {"key": "r-2.json"}
-    assert batch[1]["markdown_content"] == "# Content for r-1.md"
-    assert batch[1]["trace_data"] == {"key": "r-1.json"}
-    assert state["read_sessions"] == 2
-    assert s3_observations == [
-        ("r-2.md", False),
-        ("r-2.json", False),
-        ("r-1.md", False),
-        ("r-1.json", False),
-    ]
+    assert read_sessions == 2
 
 
 def test_list_search_analytics_and_dashboard_each_use_single_read_session(monkeypatch):

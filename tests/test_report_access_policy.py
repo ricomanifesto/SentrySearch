@@ -190,9 +190,7 @@ def test_http_report_id_reads_pass_the_verified_owner(monkeypatch, operation):
     with pytest.raises(HTTPException) as error:
         asyncio.run(getattr(api, operation)(**kwargs))
     assert error.value.status_code == 404
-    reports.get_report.assert_called_once_with(
-        "report-id", include_content=False, owner_user_id="owner"
-    )
+    reports.get_report.assert_called_once_with("report-id", owner_user_id="owner")
     reports.delete_report.assert_not_called()
 
 

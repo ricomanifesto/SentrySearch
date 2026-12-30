@@ -69,9 +69,6 @@ class ReaderStateMaintenance:
     db_manager: DatabaseManager
     s3_manager: S3StorageManager
 
-    def _read_session(self):
-        return open_read_session(self.db_manager)
-
     @staticmethod
     def _evidence_admissibility_fields(
         threat_data: Any,
@@ -731,7 +728,7 @@ class ReaderStateMaintenance:
     ) -> tuple[list[Any], dict[Any, list[str]]]:
         """Discover report IDs and stale artifact keys in one unlocked read session."""
 
-        with self._read_session() as session:
+        with open_read_session(self.db_manager) as session:
             if not read_artifacts:
                 report_ids = list(session.scalars(select(Report.id).order_by(Report.id)).all())
                 return report_ids, {}

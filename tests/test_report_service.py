@@ -1138,7 +1138,6 @@ def test_get_reports_batch_deduplicates_preserves_order_and_batches_dispositions
 
     results = service.get_reports_batch(
         ["report-b", "report-a", "report-b", "report-missing"],
-        include_content=False,
         owner_user_id="owner-1",
     )
 

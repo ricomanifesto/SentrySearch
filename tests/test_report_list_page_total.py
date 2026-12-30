@@ -68,7 +68,6 @@ def engine() -> Iterator[Engine]:
     engine.dispose()
 
 
-@pytest.mark.parametrize("method", ["list_reports_page", "search_reports_page"])
 @pytest.mark.parametrize(
     ("user", "filters", "limit", "offset", "rows", "total", "statements"),
     [
@@ -88,7 +87,6 @@ def engine() -> Iterator[Engine]:
 )
 def test_page_total_and_statement_count(
     engine: Engine,
-    method: str,
     user: AuthenticatedUser,
     filters: dict[str, Any],
     limit: int,
@@ -105,7 +103,7 @@ def test_page_total_and_statement_count(
     def record(_conn, _cursor, statement, _parameters, _context, _executemany):
         executed.append(statement)
 
-    page, page_total = getattr(service, method)(
+    page, page_total = service.list_reports_page(
         limit=limit, offset=offset, user_id=get_report_user_id(user), **filters
     )
 

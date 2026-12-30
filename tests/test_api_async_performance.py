@@ -711,7 +711,6 @@ def test_batch_reports_authenticates_once_enforces_owner_and_policy_with_single_
     assert auth_calls == 1
     service.get_reports_batch.assert_called_once_with(
         ["r-2", "r-other", "r-profile-blocked", "r-s3-blocked", "r-inline", "r-1"],
-        include_content=False,
         owner_user_id=ANALYST.id,
     )
     # Exactly one S3 batch call covering only owned, profile-clean rows needing S3.

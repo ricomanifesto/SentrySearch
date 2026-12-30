@@ -1319,7 +1319,7 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
     assert "Withheld blog mentions" not in captured_prompts[0]
     assert "one complete sentence" in captured_prompts[0]
 
-    saved = service.get_report(report_id, include_content=True, owner_user_id="user-a")
+    saved = service.get_report(report_id, owner_user_id="user-a")
     assert saved is not None
     # Repeated tokens alone cannot establish unauthorized use.
     assert saved["threat_data"]["threatIntelligence"]["riskAssessment"]["riskFactors"] == [
@@ -1367,7 +1367,7 @@ def test_full_api_generate_persist_and_evaluate_path_scopes_evidence_and_blocks_
         canonicalize_profile_sources=canonicalize_profile_sources,
         evaluate_saved_report=_rewriting_evaluator,
     )
-    after_bad_eval = service.get_report(report_id, include_content=True, owner_user_id="user-a")
+    after_bad_eval = service.get_report(report_id, owner_user_id="user-a")
     assert after_bad_eval is not None
     assert after_bad_eval["threat_data"]["technicalDetails"]["dependencies"] == []
     assert after_bad_eval["threat_data"]["technicalDetails"]["operatingSystems"] == []

@@ -71,7 +71,7 @@ def load_pending_context(
 ) -> tuple[SiblingSeedBundle | None, ResearchOptions]:
     """Runtime workers require the owner-scoped request. Legacy jobs already have it."""
     try:
-        pending = report_service.get_report(report_id, include_content=False, owner_user_id=user_id)
+        pending = report_service.get_report(report_id, owner_user_id=user_id)
     except Exception as exc:
         if runtime:
             raise
@@ -107,7 +107,7 @@ def run_report_evaluation(
 ) -> None:
     """Retry only the quality judge for an existing synthesized report."""
 
-    report = report_service.get_report(report_id, include_content=False, owner_user_id=user_id)
+    report = report_service.get_report(report_id, owner_user_id=user_id)
     if report is None or report.get("user_id") != user_id:
         return
     try:

@@ -785,9 +785,7 @@ def test_paused_api_does_not_reserve_reports_or_evaluation(reports, artifact, mo
     report_id = str(uuid.uuid4())
     service.create_pending_report(report_id, "Example", "owner")
     service.finalize_report(report_id, artifact)
-    before = service.get_report(
-        report_id, include_content=False, owner_user_id=ReportAccessScope.ALL
-    )
+    before = service.get_report(report_id, owner_user_id=ReportAccessScope.ALL)
     monkeypatch.setattr(api, "report_service", service)
     monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "paused")
     user = AuthenticatedUser(user_id="owner", email="owner@example.com", metadata={})
@@ -800,10 +798,7 @@ def test_paused_api_does_not_reserve_reports_or_evaluation(reports, artifact, mo
             asyncio.run(action())
         assert error.value.status_code == 503
     assert tasks.tasks == []
-    assert (
-        service.get_report(report_id, include_content=False, owner_user_id=ReportAccessScope.ALL)
-        == before
-    )
+    assert service.get_report(report_id, owner_user_id=ReportAccessScope.ALL) == before
     with service.db_manager.get_session() as session:
         assert session.query(Report).count() == 1
         assert session.query(ReportRuntimeDispatch).count() == 0
@@ -837,10 +832,7 @@ def test_accepted_intent_survives_outage_and_drains_during_admission_pause(
     assert dispatch_pending_reports(Outage(), service) == 0
     assert service.get_pending_runtime_dispatches() == [report_id]
     assert (
-        service.get_report(report_id, include_content=False, owner_user_id=ReportAccessScope.ALL)[
-            "status"
-        ]
-        == "generating"
+        service.get_report(report_id, owner_user_id=ReportAccessScope.ALL)["status"] == "generating"
     )
     monkeypatch.setenv("SENTRYSEARCH_EXECUTION_MODE", "paused")
     assert dispatch_pending_reports(producer, service) == 1
@@ -857,10 +849,7 @@ def test_accepted_intent_survives_outage_and_drains_during_admission_pause(
     )
     assert worker.run_once()
     assert (
-        service.get_report(report_id, include_content=False, owner_user_id=ReportAccessScope.ALL)[
-            "status"
-        ]
-        == "completed"
+        service.get_report(report_id, owner_user_id=ReportAccessScope.ALL)["status"] == "completed"
     )
     assert service.get_pending_runtime_dispatches() == []
     assert service.get_pending_runtime_evaluations() == [(report_id, "owner")]

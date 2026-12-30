@@ -73,7 +73,6 @@ class ReportPort(Protocol):
     def get_report(
         self,
         report_id: str,
-        include_content: bool = False,
         *,
         owner_user_id: str | ReportAccessScope,
     ) -> dict[str, Any] | None: ...
@@ -211,9 +210,7 @@ class DurableGenerationWorker:
             self._fail_invalid_input(run, "runtime input is invalid")
             return True
         self._require_submitted_dispatch(report_id, run.run_id)
-        report = self.reports.get_report(
-            report_id, include_content=False, owner_user_id=ReportAccessScope.ALL
-        )
+        report = self.reports.get_report(report_id, owner_user_id=ReportAccessScope.ALL)
         if report is None:
             self._fail_invalid_input(run, "report input is unavailable")
             return True
@@ -280,9 +277,7 @@ class DurableGenerationWorker:
                 interval_seconds=self.heartbeat_interval_seconds,
             ):
                 self.generate(report_id, tool_name, user_id, lease)
-            finalized = self.reports.get_report(
-                report_id, include_content=False, owner_user_id=ReportAccessScope.ALL
-            )
+            finalized = self.reports.get_report(report_id, owner_user_id=ReportAccessScope.ALL)
             if finalized is None or finalized.get("status") != ReportStatus.COMPLETED.value:
                 raise RuntimeError("generation returned without a completed report")
         except (GenerationLeaseLost, RuntimeLeaseFenced, RuntimeConflict, RuntimeAccessDenied):

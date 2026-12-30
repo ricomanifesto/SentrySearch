@@ -366,7 +366,7 @@ def _use_batched_list_reports() -> bool:
 
 
 def _use_batched_search_reports() -> bool:
-    """Use single-session search_reports_page unless search/count seams are patched."""
+    """Use single-session list_reports_page unless search/count seams are patched."""
 
     return (
         type(report_service) is ReportStorageService
@@ -374,7 +374,7 @@ def _use_batched_search_reports() -> bool:
         and "count_search_results" not in vars(report_service)
         and "list_reports" not in vars(report_service)
         and "count_reports" not in vars(report_service)
-        and callable(getattr(report_service, "search_reports_page", None))
+        and callable(getattr(report_service, "list_reports_page", None))
     )
 
 
@@ -586,7 +586,6 @@ async def get_reports_batch(
                 raw_reports = list(
                     report_service.get_reports_batch(
                         requested_ids,
-                        include_content=False,
                         owner_user_id=access_scope,
                     )
                 )
@@ -595,7 +594,6 @@ async def get_reports_batch(
                 for report_id in requested_ids:
                     row = report_service.get_report(
                         report_id,
-                        include_content=False,
                         owner_user_id=access_scope,
                     )
                     if row:
@@ -720,7 +718,6 @@ async def get_report(
         def _fetch_and_prepare() -> tuple[Dict[str, Any], Dict[str, Any], ReportDetail | None]:
             report = report_service.get_report(
                 report_id,
-                include_content=False,
                 owner_user_id=access_scope,
             )
             if not report:
@@ -781,7 +778,6 @@ async def get_report_source_leads(
         ):
             report = report_service.get_report(
                 report_id,
-                include_content=False,
                 owner_user_id=access_scope,
             )
             if not report:
@@ -890,7 +886,6 @@ async def append_report_disposition(
         ):
             report = report_service.get_report(
                 report_id,
-                include_content=False,
                 owner_user_id=access_scope,
             )
             if report is None or (restrict_owner and report.get("user_id") != user.id):
@@ -1021,7 +1016,6 @@ async def retry_report_evaluation(
             def _prepare_or_claim() -> tuple[Dict[str, Any], Dict[str, Any], str, bool | None]:
                 report = report_service.get_report(
                     report_id,
-                    include_content=False,
                     owner_user_id=access_scope,
                 )
                 if report is None:
@@ -1520,7 +1514,7 @@ async def search_reports(
         @checked_reports.request()
         def _run_search() -> tuple[List[ReportResponse], int, int]:
             if _use_batched_search_reports():
-                reports, total_count = report_service.search_reports_page(
+                reports, total_count = report_service.list_reports_page(
                     limit=pagination.limit,
                     offset=offset,
                     sort_by=pagination.sort_by,
