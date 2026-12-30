@@ -1889,7 +1889,9 @@ def assert_source_ledger_consistent(
         raise SourceLedgerError("Legacy competing source analysis must not be persisted")
 
 
-def _markdown_subsection_urls(markdown: str, heading: str) -> tuple[str, ...]:
+def _markdown_subsection_urls(
+    markdown: str, heading: str, ledger_urls: tuple[str, ...]
+) -> tuple[str, ...]:
     lines = markdown.splitlines()
     try:
         start = lines.index(heading) + 1
@@ -1901,7 +1903,7 @@ def _markdown_subsection_urls(markdown: str, heading: str) -> tuple[str, ...]:
         if line.startswith("## ") or line.startswith("### "):
             break
         try:
-            targets = markdown_link_urls(line)
+            targets = markdown_link_urls(line, ledger_urls)
         except ValueError as exc:
             raise SourceLedgerError(f"Markdown {heading} has an unreadable source link") from exc
         urls.extend(_normalized_http_url(target) for target in targets)
@@ -1923,5 +1925,5 @@ def assert_markdown_source_ledger_consistent(
         "### Community Resources",
     )
     for heading in subsection_headings:
-        if _markdown_subsection_urls(markdown, heading) != expected:
+        if _markdown_subsection_urls(markdown, heading, expected) != expected:
             raise SourceLedgerError(f"Markdown {heading} diverges from the source ledger")

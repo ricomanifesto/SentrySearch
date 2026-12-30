@@ -616,6 +616,65 @@ def test_a_source_link_that_is_not_the_ledger_url_is_refused(target):
         assert_markdown_source_ledger_consistent(markdown, [{"url": WIKI_URL}])
 
 
+RAW_URLS = [
+    "https://example.com/a(b",
+    r"https://example.com/a\_b",
+    r"https://example.com/\(a",
+    "https://example.com/a\\",
+]
+
+
+@pytest.mark.parametrize("url", RAW_URLS)
+@pytest.mark.parametrize("tail", ["", " - 2024-05-01 (Relevance: High)"])
+def test_saved_reports_with_an_unescaped_source_link_stay_readable(url, tail):
+    markdown = _source_sections(f"[{url}]({url}){tail}")
+
+    assert_markdown_source_ledger_consistent(markdown, [{"url": url}])
+
+
+@pytest.mark.parametrize("url", RAW_URLS)
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[u]({url}x)",
+        "[u]({url} broken)",
+        "[u](<{url})",
+        "[u]({url}) [u]({url}/other)",
+        "[u]({url}) [u](https://other.example/a(b)",
+        "[u]({url}](https://other.example/a)",
+    ],
+)
+def test_an_unescaped_source_link_must_equal_the_ledger_url(url, link):
+    markdown = _source_sections(link.replace("{url}", url))
+
+    with pytest.raises(SourceLedgerError):
+        assert_markdown_source_ledger_consistent(markdown, [{"url": url}])
+
+
+def test_an_unreadable_source_link_with_a_fragment_is_not_the_ledger_url():
+    markdown = _source_sections("[u](https://example.com/a#(b)")
+
+    with pytest.raises(SourceLedgerError):
+        assert_markdown_source_ledger_consistent(markdown, [{"url": "https://example.com/a"}])
+
+
+@pytest.mark.parametrize(
+    ("url", "target"),
+    [
+        ("https://example.com/a(b", "https://example.com/a(b))"),
+        ("https://example.com/a(b", 'https://example.com/a(b) "note")'),
+        ("https://example.com/a\\", r"https://example.com/a\)b)"),
+    ],
+)
+def test_a_link_that_opens_another_page_is_refused_when_it_starts_like_the_ledger_url(url, target):
+    markdown = _source_sections(f"[u]({target}")
+
+    opened = _reader_links(markdown)
+    assert opened and url not in opened
+    with pytest.raises(SourceLedgerError):
+        assert_markdown_source_ledger_consistent(markdown, [{"url": url}])
+
+
 @pytest.mark.parametrize(
     "title",
     [

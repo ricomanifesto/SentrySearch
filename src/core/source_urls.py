@@ -24,6 +24,7 @@ network location. ``tests/test_source_urls.py`` pins every rule that differs.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import re
 import string
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
@@ -38,6 +39,8 @@ _BRACKETED_TARGET = re.compile(r"<((?:\\.|[^\\<>])*)>")
 _LINK_END = re.compile(
     r"""(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*\)"""
 )
+# Reports saved before targets were escaped wrote the URL as it was, up to the first ")".
+_UNESCAPED_TARGET = re.compile(r"(https?://[^)\s]+)\)")
 _ESCAPED_PUNCTUATION = re.compile(r"\\([!-/:-@\[-`{-~])")
 # Markdown changes these inside a target unless they are escaped. "&copy;" is one.
 _SPECIAL_IN_TARGET = re.compile(r"[\\<>]|&(?=#?[A-Za-z0-9]+;)")
@@ -152,11 +155,13 @@ def markdown_url_link(url: str) -> str:
     return f"[{label}]({markdown_link_target(url)})"
 
 
-def markdown_link_urls(line: str) -> list[str]:
+def markdown_link_urls(line: str, saved_urls: Collection[str] = ()) -> list[str]:
     """Return every HTTP(S) link target in one Markdown line.
 
     Unescaped character references stay as written, because reports saved before
-    targets were escaped carry them that way.
+    targets were escaped carry them that way. For the same reason, an unescaped
+    target that is exactly one of ``saved_urls`` stands for that URL, unless a
+    reader would open a longer one.
     Raise ``ValueError`` for a target that starts like a link but cannot be read,
     so a caller comparing links never overlooks one.
     """
@@ -173,7 +178,13 @@ def markdown_link_urls(line: str) -> list[str]:
         else:
             end = _bare_target_end(line, position)
             target = line[position:end]
-        if end is None or not _LINK_END.match(line, end):
+        readable = end is not None and _LINK_END.match(line, end)
+        unescaped = _UNESCAPED_TARGET.match(line, position)
+        if unescaped and unescaped[1] in saved_urls and (not readable or unescaped.end(1) == end):
+            urls.append(unescaped[1])
+            position = unescaped.end()
+            continue
+        if end is None or not readable:
             raise ValueError("Markdown link target cannot be read")
         urls.append(_ESCAPED_PUNCTUATION.sub(r"\1", target))
         position = end
