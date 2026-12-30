@@ -17,7 +17,6 @@ export type ExportPackagePhase =
 
 export type ExportScopeState = {
   phase: ExportPackagePhase;
-  recordCount: number;
   packageScope: string;
   queueStatus: string;
   queueDescription: string;
@@ -25,7 +24,6 @@ export type ExportScopeState = {
   readinessDescription: string;
   actionLabel: string;
   canPrepare: boolean;
-  isBusy: boolean;
   errorBanner: string | null;
 };
 
@@ -102,7 +100,6 @@ export function getExportScopeState({
   if (loading) {
     return {
       phase: 'checking_scope',
-      recordCount: 0,
       packageScope: 'Checking scope',
       queueStatus: 'Checking scope',
       queueDescription: 'Matching report records are still loading.',
@@ -110,14 +107,12 @@ export function getExportScopeState({
       readinessDescription: 'Package readiness will be known after the handoff scope loads.',
       actionLabel: 'Checking package scope…',
       canPrepare: false,
-      isBusy: true,
       errorBanner: null,
     };
   }
   if (failed) {
     return {
       phase: 'scope_unavailable',
-      recordCount: 0,
       packageScope: 'Scope unavailable',
       queueStatus: 'Unavailable',
       queueDescription: 'The matching report count could not be loaded.',
@@ -125,7 +120,6 @@ export function getExportScopeState({
       readinessDescription: 'Reload the handoff scope before preparing a package.',
       actionLabel: 'Package unavailable',
       canPrepare: false,
-      isBusy: false,
       errorBanner: null,
     };
   }
@@ -141,7 +135,6 @@ export function getExportScopeState({
   if (recordCount === 0) {
     return {
       phase: 'empty_scope',
-      recordCount: 0,
       packageScope: '0 records',
       queueStatus: '0 records',
       queueDescription: 'No report records match the current handoff constraints.',
@@ -149,7 +142,6 @@ export function getExportScopeState({
       readinessDescription: 'A package can be prepared after at least one report matches.',
       actionLabel: 'No package to prepare',
       canPrepare: false,
-      isBusy: false,
       errorBanner: null,
     };
   }
@@ -164,7 +156,6 @@ export function getExportScopeState({
   if (preparing) {
     return {
       phase: 'preparing_package',
-      recordCount,
       packageScope: scope,
       queueStatus: scope,
       queueDescription,
@@ -172,7 +163,6 @@ export function getExportScopeState({
       readinessDescription: 'Preparing export package for download.',
       actionLabel: 'Preparing package…',
       canPrepare: false,
-      isBusy: true,
       errorBanner: null,
     };
   }
@@ -181,7 +171,6 @@ export function getExportScopeState({
     const eligibilityBanner = `${blockedCount} selected ${blockedCount === 1 ? 'record is' : 'records are'} no longer eligible for handoff. Refresh the scope before preparing a package.`;
     return {
       phase: 'eligibility_blocked',
-      recordCount,
       packageScope: scope,
       queueStatus: scope,
       queueDescription,
@@ -189,7 +178,6 @@ export function getExportScopeState({
       readinessDescription: eligibilityBanner,
       actionLabel: 'Refresh scope to prepare',
       canPrepare: false,
-      isBusy: false,
       errorBanner: eligibilityBanner,
     };
   }
@@ -197,7 +185,6 @@ export function getExportScopeState({
   if (!hasSelectedContentLayers) {
     return {
       phase: 'no_content_layers',
-      recordCount,
       packageScope: scope,
       queueStatus: scope,
       queueDescription,
@@ -205,7 +192,6 @@ export function getExportScopeState({
       readinessDescription: 'Include at least one package content layer before preparing a handoff package.',
       actionLabel: 'Select package contents',
       canPrepare: false,
-      isBusy: false,
       errorBanner: null,
     };
   }
@@ -214,7 +200,6 @@ export function getExportScopeState({
     const failureBanner = 'The export package could not be prepared. Adjust the package settings and try again.';
     return {
       phase: 'package_failed',
-      recordCount,
       packageScope: scope,
       queueStatus: scope,
       queueDescription,
@@ -222,14 +207,12 @@ export function getExportScopeState({
       readinessDescription: failureBanner,
       actionLabel: 'Prepare package',
       canPrepare: true,
-      isBusy: false,
       errorBanner: failureBanner,
     };
   }
 
   return {
     phase: 'ready',
-    recordCount,
     packageScope: scope,
     queueStatus: scope,
     queueDescription,
@@ -237,7 +220,6 @@ export function getExportScopeState({
     readinessDescription: `${pluralizedRecords(recordCount)} will be included when generated.`,
     actionLabel: 'Prepare package',
     canPrepare: true,
-    isBusy: false,
     errorBanner: null,
   };
 }

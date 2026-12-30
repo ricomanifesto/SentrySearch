@@ -15,7 +15,6 @@ export type FailureCategoryBucket = {
   description: string;
   count: number | null;
   share: number | null;
-  measured: boolean;
 };
 
 export type FailureCategorySummary = {
@@ -172,7 +171,6 @@ export function buildFailureCategorySummary(
         count !== null && totalRecordedFailures !== null && totalRecordedFailures > 0
           ? count / totalRecordedFailures
           : null,
-      measured: count !== null,
     };
   });
 

@@ -185,7 +185,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     selectedCount: 0,
   });
   assert.equal(checking.phase, 'checking_scope');
-  assert.equal(checking.isBusy, true);
   assert.equal(checking.canPrepare, false);
   assert.equal(checking.errorBanner, null);
 
@@ -196,7 +195,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     selectedCount: 0,
   });
   assert.equal(unavailable.phase, 'scope_unavailable');
-  assert.equal(unavailable.isBusy, false);
   assert.equal(unavailable.canPrepare, false);
   assert.equal(unavailable.errorBanner, null);
 
@@ -207,7 +205,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     selectedCount: 0,
   });
   assert.equal(empty.phase, 'empty_scope');
-  assert.equal(empty.isBusy, false);
   assert.equal(empty.canPrepare, false);
   assert.equal(empty.packageScope, '0 records');
   assert.equal(empty.readinessStatus, 'Nothing ready');
@@ -221,9 +218,7 @@ test('export scope state machine resolves every explicit phase while preserving 
     maxReports: 10,
   });
   assert.equal(ready.phase, 'ready');
-  assert.equal(ready.isBusy, false);
   assert.equal(ready.canPrepare, true);
-  assert.equal(ready.recordCount, 2);
   assert.equal(ready.packageScope, '2 records selected');
   assert.equal(ready.actionLabel, 'Prepare package');
   assert.equal(ready.errorBanner, null);
@@ -237,7 +232,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     preparing: true,
   });
   assert.equal(preparing.phase, 'preparing_package');
-  assert.equal(preparing.isBusy, true);
   assert.equal(preparing.canPrepare, false);
   assert.equal(preparing.actionLabel, 'Preparing package…');
   assert.equal(preparing.errorBanner, null);
@@ -251,7 +245,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     blockedCount: 1,
   });
   assert.equal(blocked.phase, 'eligibility_blocked');
-  assert.equal(blocked.isBusy, false);
   assert.equal(blocked.canPrepare, false);
   assert.match(blocked.errorBanner ?? '', /1 selected record is no longer eligible for handoff/);
 
@@ -275,7 +268,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     exportFailed: true,
   });
   assert.equal(failed.phase, 'package_failed');
-  assert.equal(failed.isBusy, false);
   assert.equal(failed.canPrepare, true);
   assert.match(failed.errorBanner ?? '', /The export package could not be prepared/);
 
@@ -288,7 +280,6 @@ test('export scope state machine resolves every explicit phase while preserving 
     hasSelectedContentLayers: false,
   });
   assert.equal(noLayers.phase, 'no_content_layers');
-  assert.equal(noLayers.isBusy, false);
   assert.equal(noLayers.canPrepare, false);
   assert.match(noLayers.readinessDescription, /at least one/i);
 });

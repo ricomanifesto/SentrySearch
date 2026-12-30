@@ -378,7 +378,7 @@ test('buildFailureCategorySummary and /analytics render content-free structural 
     assert.equal(allUnmeasured.measuredCategoryCount, 0);
     assert.equal(allUnmeasured.unmeasuredCategoryCount, 7);
     assert.equal(allUnmeasured.emptyStateLabel, 'Failure categories unmeasured');
-    assert.ok(allUnmeasured.categories.every((item) => item.count === null && !item.measured));
+    assert.ok(allUnmeasured.categories.every((item) => item.count === null));
   }
 
   // Omitted optional gate counts remain null even when evaluated_v2_reports > 0 (never fabricated as 0).

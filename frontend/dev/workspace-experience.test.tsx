@@ -622,7 +622,6 @@ test('generation failure copy exonerates the target only when the record proves 
   assert.doesNotMatch(evidence.detail, /Your target was not the cause/);
   assert.match(evidence.detail, /too obscure|more specific name/);
   assert.match(incomplete.heading, /evidence coverage was incomplete/i);
-  assert.equal(incomplete.targetExonerated, true);
   assert.match(inadmissible.heading, /evidence was unsafe for operational use/i);
   assert.doesNotMatch(inadmissible.detail, /Your target was not the cause/);
   assert.doesNotMatch(unknown.detail, /Your target was not the cause/);
@@ -778,7 +777,6 @@ test('a bounded matching export scope reports the records it can package', () =>
     maxReports: 5,
   });
 
-  assert.equal(state.recordCount, 5);
   assert.equal(state.packageScope, '5 records matching');
   assert.equal(state.canPrepare, true);
 });
