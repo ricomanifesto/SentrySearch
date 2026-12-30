@@ -13,7 +13,7 @@ fail-closed non-admissibility boundaries:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import hashlib
 import json
@@ -325,14 +325,6 @@ def _parse_timestamp(value: Any) -> datetime | None:
     candidate = value.strip()
     if not candidate:
         return None
-    if len(candidate) == 10 and candidate[4:5] == "-" and candidate[7:8] == "-":
-        try:
-            parsed_date = date.fromisoformat(candidate)
-            return datetime(
-                parsed_date.year, parsed_date.month, parsed_date.day, tzinfo=timezone.utc
-            )
-        except ValueError:
-            return None
     if candidate.endswith(("Z", "z")):
         candidate = f"{candidate[:-1]}+00:00"
     try:
@@ -412,11 +404,7 @@ class _PreparedConnectionRecord:
         return self._corroborating_terms
 
 
-def _prepare_connection_record(
-    item: Mapping[str, Any],
-    *,
-    include_indicators: bool = True,
-) -> _PreparedConnectionRecord:
+def _prepare_connection_record(item: Mapping[str, Any]) -> _PreparedConnectionRecord:
     url_raw = _item_field(item, "source_url", "url")
     norm_url = normalize_reporting_url(url_raw)
     match_key = reporting_url_match_key(norm_url)
@@ -445,17 +433,13 @@ def _prepare_connection_record(
         texts=(title, summary),
         own_fragment=reporting_fragment,
     )
-    operational_indicators = (
-        frozenset(
-            extract_operational_indicators(
-                title,
-                summary,
-                source_url=norm_url,
-                explicit_indicators=_item_field(item, "operational_indicators", "indicators") or (),
-            )
+    operational_indicators = frozenset(
+        extract_operational_indicators(
+            title,
+            summary,
+            source_url=norm_url,
+            explicit_indicators=_item_field(item, "operational_indicators", "indicators") or (),
         )
-        if include_indicators
-        else frozenset()
     )
     anchors, title_keys, aliases = _extract_distinctive_anchors(title, summary)
     return _PreparedConnectionRecord(
@@ -479,10 +463,8 @@ def _evaluate_prepared_connection(
     source: _PreparedConnectionRecord,
     target: _PreparedConnectionRecord,
     *,
-    window_days: int = CONNECTION_WINDOW_DAYS,
     min_days_apart: int = CONTRACT_MIN_DAYS_APART,
     corpus_stats: Mapping[str, Any] | None = None,
-    allow_shared_indicator: bool = True,
 ) -> ReportingConnectionEvaluation:
     if source.match_key and target.match_key and source.match_key == target.match_key:
         return ReportingConnectionEvaluation(
@@ -503,7 +485,7 @@ def _evaluate_prepared_connection(
             days_apart=days_apart,
             abstention_reason=ConnectionAbstentionReason.NOT_STRICTLY_EARLIER,
         )
-    if days_apart > window_days:
+    if days_apart > CONNECTION_WINDOW_DAYS:
         return ReportingConnectionEvaluation(
             connected=False,
             days_apart=days_apart,
@@ -520,12 +502,7 @@ def _evaluate_prepared_connection(
         citation_terms.append(target.reporting_fragment)
     shared_citations = tuple(dict.fromkeys(citation_terms))
 
-    # Shared operational indicator check
-    shared_indicators: tuple[str, ...] = ()
-    if allow_shared_indicator:
-        shared_indicators = tuple(
-            sorted(source.operational_indicators & target.operational_indicators)
-        )
+    shared_indicators = tuple(sorted(source.operational_indicators & target.operational_indicators))
 
     # Bounded 30-day entity correlation (inferred_30d_thread)
     candidate_shared_keys = sorted(set(source.anchors) & set(target.anchors))
@@ -612,17 +589,9 @@ def evaluate_reporting_connection(
     source: Mapping[str, Any],
     target: Mapping[str, Any],
     *,
-    window_days: int = CONNECTION_WINDOW_DAYS,
-    min_days_apart: int = CONTRACT_MIN_DAYS_APART,
     corpus_stats: Mapping[str, Any] | None = None,
-    allow_shared_indicator: bool = True,
 ) -> ReportingConnectionEvaluation:
-    """Evaluate whether ``source`` connects backward to ``target`` within ``window_days``."""
-
-    if window_days <= 0:
-        raise ValueError("window_days must be positive.")
-    if min_days_apart < 0:
-        raise ValueError("min_days_apart must be non-negative.")
+    """Evaluate whether ``source`` connects backward to ``target`` within the window."""
 
     source_norm_url = normalize_reporting_url(_item_field(source, "source_url", "url"))
     target_norm_url = normalize_reporting_url(_item_field(target, "source_url", "url"))
@@ -644,13 +613,13 @@ def evaluate_reporting_connection(
         )
 
     days_apart = (source_dt.date() - target_dt.date()).days
-    if days_apart < min_days_apart or (days_apart == 0 and source_dt < target_dt):
+    if days_apart < CONTRACT_MIN_DAYS_APART:
         return ReportingConnectionEvaluation(
             connected=False,
             days_apart=days_apart,
             abstention_reason=ConnectionAbstentionReason.NOT_STRICTLY_EARLIER,
         )
-    if days_apart > window_days:
+    if days_apart > CONNECTION_WINDOW_DAYS:
         return ReportingConnectionEvaluation(
             connected=False,
             days_apart=days_apart,
@@ -658,12 +627,9 @@ def evaluate_reporting_connection(
         )
 
     return _evaluate_prepared_connection(
-        _prepare_connection_record(source, include_indicators=allow_shared_indicator),
-        _prepare_connection_record(target, include_indicators=allow_shared_indicator),
-        window_days=window_days,
-        min_days_apart=min_days_apart,
+        _prepare_connection_record(source),
+        _prepare_connection_record(target),
         corpus_stats=corpus_stats,
-        allow_shared_indicator=allow_shared_indicator,
     )
 
 
@@ -679,42 +645,17 @@ def _seed_to_eval_record(seed: SiblingSeed) -> dict[str, Any]:
     }
 
 
-def _coerce_seeds(
-    seeds_or_bundle: SiblingSeedBundle | Iterable[SiblingSeed],
-) -> tuple[SiblingSeed, ...]:
-    if isinstance(seeds_or_bundle, SiblingSeedBundle):
-        return seeds_or_bundle.admitted
-    deduped: list[SiblingSeed] = []
-    seen_keys: set[str] = set()
-    for seed in seeds_or_bundle:
-        key = reporting_url_match_key(seed.source_url) or seed.match_key
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-        deduped.append(seed)
-    return tuple(deduped)
-
-
 def _stable_thread_id(match_keys: Iterable[str]) -> str:
     digest = hashlib.sha256("\n".join(sorted(match_keys)).encode("utf-8")).hexdigest()[:12]
     return f"thread-{digest}"
 
 
-def correlate_sibling_seed_threads(
-    seeds_or_bundle: SiblingSeedBundle | Iterable[SiblingSeed],
-    *,
-    window_days: int = CONNECTION_WINDOW_DAYS,
-    corpus_stats: Mapping[str, Any] | None = None,
-) -> SiblingSeedThreadReport:
+def correlate_sibling_seed_threads(bundle: SiblingSeedBundle) -> SiblingSeedThreadReport:
     """Cluster validated sibling seeds into bounded 30-day orientation-only threads."""
 
-    if window_days <= 0:
-        raise ValueError("window_days must be positive.")
-
-    seeds = _coerce_seeds(seeds_or_bundle)
     dated: list[tuple[datetime, SiblingSeed]] = []
 
-    for seed in seeds:
+    for seed in bundle.admitted:
         ts = _parse_timestamp(seed.published_at)
         if ts is not None:
             dated.append((ts, seed))
@@ -736,16 +677,13 @@ def correlate_sibling_seed_threads(
         for newer_idx in range(earlier_idx + 1, len(dated)):
             newer_dt, newer_seed = dated[newer_idx]
             days_apart = (newer_dt.date() - earlier_dt.date()).days
-            if days_apart > window_days:
+            if days_apart > CONNECTION_WINDOW_DAYS:
                 break
 
             evaluation = _evaluate_prepared_connection(
                 prepared[newer_idx],
                 prepared[earlier_idx],
-                window_days=window_days,
                 min_days_apart=0,
-                corpus_stats=corpus_stats,
-                allow_shared_indicator=True,
             )
             oriented_newer_idx = newer_idx
             oriented_earlier_idx = earlier_idx
@@ -755,10 +693,7 @@ def correlate_sibling_seed_threads(
                 reverse_eval = _evaluate_prepared_connection(
                     prepared[earlier_idx],
                     prepared[newer_idx],
-                    window_days=window_days,
                     min_days_apart=0,
-                    corpus_stats=corpus_stats,
-                    allow_shared_indicator=True,
                 )
                 if reverse_eval.connected:
                     evaluation = reverse_eval
@@ -787,7 +722,7 @@ def correlate_sibling_seed_threads(
             )
             edge_pairs.append((oriented_earlier_idx, oriented_newer_idx, edge))
 
-    # Span-bounded union-find: never merge two components if their combined span exceeds window_days.
+    # Span-bounded union-find: never merge two components if their combined span exceeds the window.
     parent = list(range(len(dated)))
     comp_min_date = [dt.date() for dt, _ in dated]
     comp_max_date = [dt.date() for dt, _ in dated]
@@ -817,7 +752,7 @@ def correlate_sibling_seed_threads(
             continue
         merged_min = min(comp_min_date[root_a], comp_min_date[root_b])
         merged_max = max(comp_max_date[root_a], comp_max_date[root_b])
-        if (merged_max - merged_min).days > window_days:
+        if (merged_max - merged_min).days > CONNECTION_WINDOW_DAYS:
             continue
         keep, drop = (root_a, root_b) if root_a < root_b else (root_b, root_a)
         parent[drop] = keep
@@ -870,10 +805,6 @@ def correlate_sibling_seed_threads(
                 earliest_published_at=member_dts[0].isoformat(),
                 latest_published_at=member_dts[-1].isoformat(),
                 days_span=days_span,
-                epistemic_disclosure=EPISTEMIC_DISCLOSURE,
-                orientation_only=True,
-                admissible_as_direct_evidence=False,
-                requires_live_snapshot_capture=True,
             )
         )
 
@@ -890,11 +821,6 @@ def correlate_sibling_seed_threads(
 
     return SiblingSeedThreadReport(
         threads=tuple(threads),
-        window_days=window_days,
-        epistemic_disclosure=EPISTEMIC_DISCLOSURE,
-        orientation_only=True,
-        admissible_as_direct_evidence=False,
-        requires_live_snapshot_capture=True,
     )
 
 
@@ -1055,7 +981,7 @@ def _freshness_match_reason(
 
 def assess_report_freshness(
     report: SavedReportFreshnessSnapshot | PriorWorkspaceReport | Mapping[str, Any],
-    seeds_or_bundle: SiblingSeedBundle | Iterable[SiblingSeed],
+    bundle: SiblingSeedBundle,
     *,
     window_days: int = CONNECTION_WINDOW_DAYS,
     corpus_stats: Mapping[str, Any] | None = None,
@@ -1089,10 +1015,9 @@ def assess_report_freshness(
     )
     report_corrob_terms = _extract_corroborating_terms(snapshot.tool_name, snapshot.summary_text)
 
-    seeds = _coerce_seeds(seeds_or_bundle)
     matches: list[FreshnessAdvisoryMatch] = []
 
-    for seed in seeds:
+    for seed in bundle.admitted:
         seed_dt = _parse_timestamp(seed.published_at)
         if seed_dt is None:
             continue

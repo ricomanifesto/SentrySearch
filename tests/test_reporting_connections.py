@@ -1035,7 +1035,7 @@ def test_correlate_sibling_seed_threads_precomputes_extractors_linearly(
     monkeypatch.setattr(rc, "_extract_distinctive_anchors", counting_anchors)
     monkeypatch.setattr(rc, "extract_operational_indicators", counting_iocs)
 
-    from src.core.workspace_types import SiblingProducer, SiblingSeed
+    from src.core.workspace_types import SiblingProducer, SiblingSeed, SiblingSeedBundle
 
     seed_count = 40
     seeds = []
@@ -1057,7 +1057,7 @@ def test_correlate_sibling_seed_threads_precomputes_extractors_linearly(
             )
         )
 
-    report = correlate_sibling_seed_threads(seeds)
+    report = correlate_sibling_seed_threads(SiblingSeedBundle(seeds=tuple(seeds), rejected=()))
 
     assert len(report.threads) == 4
     assert sum(len(thread.seeds) for thread in report.threads) == seed_count

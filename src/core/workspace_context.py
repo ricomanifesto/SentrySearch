@@ -150,8 +150,6 @@ def _collapse_ws(value: str) -> str:
 
 
 def _normalize_text(value: Any, *, max_length: int) -> str | None:
-    if value is None:
-        return None
     if not isinstance(value, str):
         return None
     cleaned = _collapse_ws(value)
@@ -747,8 +745,6 @@ def validate_sibling_seed_context(
         seeds=kept,
         rejected=tuple(rejected),
         truncated_count=truncated_count,
-        requires_live_snapshot_capture=True,
-        admissible_as_direct_evidence=False,
     )
 
 
@@ -1043,8 +1039,6 @@ def _iter_report_source_records(record: Mapping[str, Any]) -> list[Mapping[str, 
 
 def _extract_verified_operational_source_urls(
     record: Mapping[str, Any],
-    *,
-    max_sources: int = DEFAULT_MAX_SOURCES_PER_REPORT,
 ) -> tuple[str, ...]:
     obs_by_id, obs_by_key = _source_observation_index(record)
     urls: list[str] = []
@@ -1127,7 +1121,7 @@ def _extract_verified_operational_source_urls(
 
         seen_keys.add(match_key)
         urls.append(canonical_url)
-        if len(urls) >= max_sources:
+        if len(urls) >= DEFAULT_MAX_SOURCES_PER_REPORT:
             break
 
     return tuple(urls)
@@ -1176,15 +1170,12 @@ def build_prior_workspace_context(
     reports: Iterable[Any],
     *,
     max_reports: int = DEFAULT_MAX_PRIOR_REPORTS,
-    max_sources_per_report: int = DEFAULT_MAX_SOURCES_PER_REPORT,
     expected_user_id: str | None = None,
 ) -> PriorWorkspaceContext:
     """Build bounded, orientation-only prior workspace memory for one target tool."""
 
     if max_reports < 0:
         raise ValueError("max_reports must be non-negative.")
-    if max_sources_per_report < 0:
-        raise ValueError("max_sources_per_report must be non-negative.")
 
     display_tool = _normalize_text(tool_name, max_length=MAX_TITLE_CHARS) or ""
     normalized_target = _normalize_tool_name(display_tool)
@@ -1214,9 +1205,7 @@ def build_prior_workspace_context(
             _normalize_text(record.get("tool_name"), max_length=MAX_TITLE_CHARS) or display_tool
         )
         category = _normalize_text(record.get("category"), max_length=80)
-        verified_urls = _extract_verified_operational_source_urls(
-            record, max_sources=max_sources_per_report
-        )
+        verified_urls = _extract_verified_operational_source_urls(record)
         disposition_note = _extract_latest_disposition_note(record)
         evaluated_dt = _parse_iso_timestamp(record.get("evaluated_at"))
         evaluated_iso = evaluated_dt.isoformat() if evaluated_dt is not None else None
@@ -1264,8 +1253,6 @@ def build_prior_workspace_context(
         reports=tuple(deduped_reports),
         considered_count=considered_count,
         excluded_count=excluded_count,
-        orientation_only=True,
-        admissible_as_direct_evidence=False,
     )
 
 
