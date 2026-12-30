@@ -1,21 +1,11 @@
-/**
- * Utility functions for SentrySearch frontend
- */
-
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { format, formatDistanceToNow, parseISO } from 'date-fns';
 
-/**
- * Combines class names with Tailwind CSS merge
- */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-/**
- * Format date for display
- */
 export function formatDate(dateString: string): string {
   try {
     const date = parseISO(dateString);
@@ -37,9 +27,6 @@ export function formatRelativeTime(dateString: string): string {
   }
 }
 
-/**
- * Format processing time
- */
 export function formatProcessingTime(timeMs: number): string {
   if (timeMs < 1000) {
     return `${timeMs}ms`;
@@ -52,9 +39,6 @@ export function formatProcessingTime(timeMs: number): string {
   }
 }
 
-/**
- * Download content as file
- */
 export function downloadAsFile(content: string, filename: string, contentType: string = 'text/plain') {
   const blob = new Blob([content], { type: contentType });
   const url = URL.createObjectURL(blob);

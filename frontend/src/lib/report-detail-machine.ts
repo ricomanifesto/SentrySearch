@@ -1,9 +1,3 @@
-/**
- * Explicit discriminated-union state machines for the report detail route:
- * 1. ReportDetailViewState: loading | unavailable | generating | failed | completed
- * 2. DeleteDialogState: closed | confirming | deleting | failed
- */
-
 import type { GenerationStage, ReportDetail } from './api-contracts';
 
 export type ReportDetailViewInput = {

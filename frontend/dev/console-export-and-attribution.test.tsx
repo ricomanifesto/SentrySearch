@@ -27,10 +27,6 @@ import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type { ClaimAttributionEntry, ExportConfig, ReportDetail, RoutePerformance } from '../src/lib/api-contracts';
 import GeneratePage from '../src/app/generate/page';
 
-// ---------------------------------------------------------------------------
-// 1. Generate Console Submission & Navigation Lifecycle Machine
-// ---------------------------------------------------------------------------
-
 test('generate submission machine initializes empty or ready from initial target', () => {
   const empty = createGenerateSubmissionState('');
   assert.equal(empty.phase, 'empty');
@@ -173,10 +169,6 @@ test('generate workspace SSR honors initial target query param and preserves sur
   }
 });
 
-// ---------------------------------------------------------------------------
-// 2. Export Package Scope & Preparation Lifecycle Machine
-// ---------------------------------------------------------------------------
-
 test('export scope state machine resolves every explicit phase while preserving backwards compatibility', () => {
   const checking = getExportScopeState({
     loading: true,
@@ -307,10 +299,6 @@ test('export selection helpers reconcile stale IDs and toggle strictly against v
   assert.deepEqual(toggleAllVisibleSelection(['rep-a'], []), []);
 });
 
-// ---------------------------------------------------------------------------
-// 3. O(M + C) Claim Attribution & Binary-Searched Code Ranges
-// ---------------------------------------------------------------------------
-
 test('applyClaimAttributions preserves exact semantics across fences, inline code, overlaps, duplicates, and badges', () => {
   const markdown = [
     '# Threat Profile',
@@ -410,10 +398,6 @@ test('applyClaimAttributions cites narrative claims when fenced and inline code 
   assert.match(result, /rule sig_0 \{ strings: \$a = "Observed threat telemetry signature alpha-0 across monitored enterprise hosts" condition: \$a \}/);
   assert.match(result, /rule sig_2 \{ strings: \$a = "Observed threat telemetry signature alpha-2 across monitored enterprise hosts" condition: \$a \}/);
 });
-
-// ---------------------------------------------------------------------------
-// 4. Coalesced Session Token Reads & Bounded Batch Export Concurrency
-// ---------------------------------------------------------------------------
 
 test('SentrySearchAPI coalesces concurrent session reads and refreshes on subsequent requests', async () => {
   const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -548,10 +532,6 @@ test('exportReports fetches multi-batch chunks with bounded concurrency of 3 in 
     ids,
   );
 });
-
-// ---------------------------------------------------------------------------
-// 5. Route Quality Set Lookup
-// ---------------------------------------------------------------------------
 
 test('getRouteQualityPresentation uses set membership cleanly across binary and legacy routes', () => {
   const labels = {

@@ -19,10 +19,6 @@ import type {
   ReportDetail,
 } from '../src/lib/api-contracts';
 
-// ---------------------------------------------------------------------------
-// 1. Non-idempotent mutation retry safety & status-aware query retries
-// ---------------------------------------------------------------------------
-
 test('createAppQueryClient disables mutation retries and preserves status-aware query retries', () => {
   const client = createAppQueryClient();
   try {
@@ -47,10 +43,6 @@ test('createAppQueryClient disables mutation retries and preserves status-aware 
     client.clear();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 2. Post-commit cache seeding on /generate -> /reports/[id]
-// ---------------------------------------------------------------------------
 
 test('seedCreatedReportCache seeds queued generating detail and invalidates summary caches', () => {
   const client = createAppQueryClient();
@@ -106,10 +98,6 @@ test('seedCreatedReportCache seeds queued generating detail and invalidates summ
     client.clear();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 3. Post-delete cache pruning
-// ---------------------------------------------------------------------------
 
 test('pruneDeletedReportFromCache removes detail, prunes paginated lists, leaves unrelated entries untouched, and invalidates summaries', () => {
   const client = createAppQueryClient();
@@ -195,10 +183,6 @@ test('pruneDeletedReportFromCache removes detail, prunes paginated lists, leaves
     client.clear();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 4. Post-commit re-read & evaluation retry pending patch
-// ---------------------------------------------------------------------------
 
 test('reconcileReportDetailMetadata replaces the cached report with the re-read one', async () => {
   const client = createAppQueryClient();
@@ -419,10 +403,6 @@ for (const legacy of [true, false]) {
     }
   });
 }
-
-// ---------------------------------------------------------------------------
-// 5. Focus-preserving transitions & post-commit wiring contracts across routes
-// ---------------------------------------------------------------------------
 
 test('analytics route keeps previous window mounted with focus-safe select id and polite updating status', () => {
   const analyticsSource = readFileSync(

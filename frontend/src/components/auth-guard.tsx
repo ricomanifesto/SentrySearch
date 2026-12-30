@@ -1,7 +1,3 @@
-/**
- * Authentication guard component that redirects unauthenticated users to login
- */
-
 'use client';
 
 import { Fragment, useEffect } from 'react';

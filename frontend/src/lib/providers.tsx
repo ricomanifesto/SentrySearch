@@ -1,7 +1,3 @@
-/**
- * React providers for SentrySearch frontend
- */
-
 'use client';
 
 import React from 'react';
@@ -35,11 +31,8 @@ export function createAppQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        // Cache for 5 minutes
         staleTime: 5 * 60 * 1000,
-        // Keep in cache for 10 minutes
         gcTime: 10 * 60 * 1000,
-        // Retry transient query failures up to twice; never retry auth/not-found errors
         retry: shouldRetryAppQuery,
         refetchOnWindowFocus: false,
       },
@@ -51,7 +44,6 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-// Create a client for React Query
 const queryClient = createAppQueryClient();
 
 interface ProvidersProps {

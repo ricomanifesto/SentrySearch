@@ -33,10 +33,6 @@ import { ActivityFeed } from '../src/components/activity-feed';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
 import type { AnalyticsDashboard } from '../src/lib/api-contracts';
 
-// ---------------------------------------------------------------------------
-// 1. Auth Form + Turnstile State Machine
-// ---------------------------------------------------------------------------
-
 test('auth form machine starts idle when captcha is required and ready otherwise', () => {
   const withCaptcha = createAuthFormState({ requiresCaptcha: true });
   assert.equal(withCaptcha.status, 'idle');
@@ -191,10 +187,6 @@ test('a recovery link left in the page address counts as unused', () => {
     assert.equal(hasUnusedRecoveryLink(page + link), false, link);
   }
 });
-
-// ---------------------------------------------------------------------------
-// 2. Review Readiness Banner & Analyst Judgment State Machine
-// ---------------------------------------------------------------------------
 
 test('review banner machine resolves every operational readiness variant explicitly', () => {
   const generating = resolveReviewBannerState({ status: 'generating' });
@@ -394,10 +386,6 @@ test('analyst judgment machine enforces eligibility, acceptance admissibility, a
   );
 });
 
-// ---------------------------------------------------------------------------
-// 3. Report Detail View Machine & Delete Confirmation Machine
-// ---------------------------------------------------------------------------
-
 test('report detail view machine resolves loading, unavailable, generating, failed, and completed states', () => {
   assert.equal(
     resolveReportDetailViewState({ isLoading: true, error: null, report: undefined }).kind,
@@ -489,10 +477,6 @@ test('delete confirmation dialog machine enforces fixture guards, in-flight lock
   state = deleteDialogReducer(state, { type: 'CONFIRM_SUCCEEDED' });
   assert.equal(state.status, 'closed');
 });
-
-// ---------------------------------------------------------------------------
-// 4. Speed Optimizations: Dashboard Deduplication, Singleton Supabase, Memoization
-// ---------------------------------------------------------------------------
 
 test('dashboard and ActivityFeed share one getDashboardAnalytics network call via shared query key', async (t) => {
   let fetchCount = 0;

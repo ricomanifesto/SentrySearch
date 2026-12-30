@@ -1,10 +1,3 @@
-/**
- * SentrySearch API Client
- * 
- * Axios-based client for communicating with the FastAPI backend.
- * Optimized for Vercel Hobby Plan deployment.
- */
-
 import axios, { type AxiosAdapter, type AxiosInstance } from 'axios';
 import log from 'loglevel';
 import { createClient, hasSupabaseConfig } from './supabase';
@@ -34,7 +27,6 @@ import { EVALUATION_SCHEMA_VERSION } from './schema-versions';
 export type * from './api-contracts';
 export { ExportHandoffEligibilityError };
 
-// API Configuration
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001';
 const REPORT_BATCH_SIZE = 100;
 const EXPORT_BATCH_CONCURRENCY = 3;
@@ -308,7 +300,6 @@ export class SentrySearchAPI {
       ...(options.adapter ? { adapter: options.adapter } : {}),
     });
 
-    // Add auth token interceptor
     this.client.interceptors.request.use(
       async (config) => {
         const accessToken = await this.getAccessToken();
@@ -424,7 +415,6 @@ export class SentrySearchAPI {
     return callerSignal ? AbortSignal.any([this.session.signal, callerSignal]) : this.session.signal;
   }
 
-  // Report Management
   async listReports(
     page: number = 1,
     limit: number = 20,
@@ -657,7 +647,6 @@ export class SentrySearchAPI {
     return this.afterReportMutation(signal, reportId, response.data);
   }
 
-  // Search
   async searchReports(
     filters: SearchFilters,
     page: number = 1,
@@ -682,7 +671,6 @@ export class SentrySearchAPI {
     return response.data;
   }
 
-  // Analytics
   async getDashboardAnalytics(options?: RequestSignalOptions): Promise<AnalyticsDashboard> {
     const signal = this.linkSignal(options?.signal);
     const response = await this.client.get('/api/analytics/dashboard', { signal });
@@ -806,5 +794,4 @@ export class SentrySearchAPI {
   }
 }
 
-// Create singleton instance
 export const api = new SentrySearchAPI();

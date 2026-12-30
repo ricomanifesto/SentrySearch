@@ -1,10 +1,3 @@
-/**
- * Individual Report Detail Page
- *
- * Displays a single threat intelligence report with full content, metadata,
- * and export options.
- */
-
 'use client';
 
 import React from 'react';
@@ -634,7 +627,6 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   const { data: fetchedReport, isLoading, error } = useQuery({
     ...reportDetailQuery(reportId),
     enabled: !!reportId && !fixtureReport,
-    // Poll while a background generation is still running.
     refetchInterval: (query) => (
       query.state.data?.status === 'generating'
       || query.state.data?.evaluation_status === 'pending'

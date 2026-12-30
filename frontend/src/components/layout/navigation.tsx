@@ -1,7 +1,3 @@
-/**
- * Main navigation component for SentrySearch
- */
-
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -197,9 +193,7 @@ export function Navigation({
     <nav className="border-b border-[var(--border)] bg-[var(--surface-1)]">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <div className="flex h-14 justify-between gap-4">
-          {/* Logo and main navigation */}
           <div className="flex min-w-0 items-center">
-            {/* Logo */}
             <div className="flex flex-shrink-0 items-center">
               <Link
                 href={homeHref}
@@ -219,7 +213,6 @@ export function Navigation({
               </Link>
             </div>
 
-            {/* Desktop navigation */}
             <div className="hidden lg:ml-6 lg:flex lg:items-center lg:gap-1">
               {allNavigation.map((item) => {
                 const isActive = isRouteActive(pathname, item.href);
@@ -237,7 +230,6 @@ export function Navigation({
             </div>
           </div>
 
-          {/* Mobile & tablet menu button */}
           <div className="flex items-center gap-1 lg:hidden">
             <ThemeToggle />
             <button
@@ -257,7 +249,6 @@ export function Navigation({
             </button>
           </div>
 
-          {/* Desktop right side */}
           <div className="hidden shrink-0 lg:flex lg:items-center lg:space-x-2.5">
             {showWorkspaceActions && (
               <Link
@@ -285,7 +276,6 @@ export function Navigation({
         </div>
       </div>
 
-      {/* Mobile & tablet menu */}
       {mobileMenuOpen && (
         <div id="mobile-navigation" className="border-t border-[var(--border)] bg-[var(--surface-1)] lg:hidden">
           <div className="space-y-1 px-4 py-3 sm:px-6">

@@ -183,10 +183,6 @@ export function buildCveGenerateHref(
   return `/generate?${params.toString()}`;
 }
 
-// ---------------------------------------------------------------------------
-// Gateway layer
-// ---------------------------------------------------------------------------
-
 export type PublicJsonFetchFailureReason =
   | 'timeout'
   | 'network'
@@ -318,10 +314,6 @@ export const defaultFetchPublicJsonGateway: FetchPublicJsonGateway = async (
     options.signal?.removeEventListener('abort', onExternalAbort);
   }
 };
-
-// ---------------------------------------------------------------------------
-// Schema validation helpers
-// ---------------------------------------------------------------------------
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -526,10 +518,6 @@ export function parseInsightFindingsEnvelope(raw: unknown): ParsedInsightFinding
     cveIds,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Controller layer
-// ---------------------------------------------------------------------------
 
 export type WorkspaceReportMatchCandidate = {
   id: string;

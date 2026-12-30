@@ -18,10 +18,6 @@ import {
   getReviewStatusLabel,
 } from './report-status';
 
-// ---------------------------------------------------------------------------
-// Operational Readiness Banner Machine
-// ---------------------------------------------------------------------------
-
 export type ReviewBannerInput = {
   status: ReviewStatus;
   evaluationErrorCode?: string | null;
@@ -243,10 +239,6 @@ export function resolveReviewBannerState({
     }
   }
 }
-
-// ---------------------------------------------------------------------------
-// Analyst Judgment Form & Submission Gate Machine
-// ---------------------------------------------------------------------------
 
 export type AnalystJudgmentFormState = {
   selected: StoredAnalystDisposition | '';
