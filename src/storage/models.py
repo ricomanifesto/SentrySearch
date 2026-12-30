@@ -68,7 +68,6 @@ class Report(Base):
         ),
     )
 
-    # Primary identifiers
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tool_name = Column(String(255), nullable=False, index=True)
     category = Column(String(100), index=True)
@@ -79,20 +78,16 @@ class Report(Base):
     evidence_admissibility_status = Column(String(30), default="unassessed", index=True)
     evidence_admissibility_version = Column(String(10))
 
-    # Timestamps
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
-    # Quality metrics
     quality_score = Column(Numeric(3, 2))  # 0.00 to 5.00
     confidence_score = Column(Numeric(3, 2))  # 0.00 to 1.00
     trust_score = Column(Numeric(3, 2))  # 0.00 to 1.00
 
-    # Performance metrics
     processing_time_ms = Column(Integer)
     api_calls_count = Column(Integer)
 
-    # Structured data (JSON)
     threat_data = Column(JSONB)
     ml_techniques = Column(JSONB)
     quality_assessment = Column(JSONB)
@@ -113,11 +108,9 @@ class Report(Base):
     evaluation_lease_expires_at = Column(DateTime(timezone=True))
     evaluation_recoveries = Column(Integer, nullable=False, default=0, server_default="0")
 
-    # Cloud storage references
     markdown_s3_key = Column(String(500))  # S3 object key for markdown content
     trace_s3_key = Column(String(500))  # S3 object key for trace data
 
-    # User context
     api_key_hash = Column(String(64))  # Hashed API key for user association
     user_id = Column(String(100))  # Future: actual user system
 
@@ -144,7 +137,6 @@ class Report(Base):
     is_favorite = Column(Boolean, default=False)
     version = Column(String(20))
 
-    # Search optimization
     search_tags = Column(JSONB)  # Array of searchable tags
     content_preview = Column(Text)
 

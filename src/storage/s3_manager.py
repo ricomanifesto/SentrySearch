@@ -113,7 +113,6 @@ class S3StorageManager:
             ) from None
 
     def upload_markdown_report(self, report_id: str, markdown_content: str) -> str:
-        """Upload markdown report content to S3"""
         self._ensure_initialized()
         assert self.s3_client is not None
 
@@ -139,7 +138,6 @@ class S3StorageManager:
             raise
 
     def upload_trace_data(self, report_id: str, trace_data: Dict[Any, Any]) -> str:
-        """Upload trace data to S3"""
         self._ensure_initialized()
         assert self.s3_client is not None
 
@@ -256,5 +254,4 @@ class S3StorageManager:
             raise
 
 
-# Global S3 storage manager instance
 s3_manager = S3StorageManager()
