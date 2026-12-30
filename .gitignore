@@ -43,7 +43,6 @@ ENV/
 .terraform/
 terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
-terraform/terraform.tfvars
 terraform/*.tfvars
 terraform/tfplan
 terraform/*.tfplan
@@ -73,12 +72,6 @@ backup_*/
 
 # Performance and metrics data
 performance_metrics*.jsonl
-data/*.json
-data/*.jsonl
-# Allow config files
-!railway.json
-!package.json
-!frontend/package.json
 
 # Temporary test files
 /test_*.py
@@ -119,10 +112,6 @@ assistant_instructions.md
 
 # Node modules
 node_modules/
-frontend/node_modules/
-frontend/.next/
-frontend/out/
-frontend/.env.local
 
 # Cloudflare
 .wrangler/
