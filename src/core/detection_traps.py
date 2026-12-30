@@ -583,19 +583,6 @@ def _collect_positive_tokens(predicate: DetectionPredicate) -> list[_PositiveLea
             collected.extend(_collect_positive_tokens(child))
         return collected
 
-    if predicate.op == "contains":
-        if predicate.value.strip():
-            return [
-                _PositiveLeafToken(
-                    field=predicate.field,
-                    token=predicate.value,
-                    case_sensitive=predicate.case_sensitive,
-                    op=predicate.op,
-                    leaf=predicate,
-                )
-            ]
-        return []
-
     if predicate.op == "regex":
         tokens: list[_PositiveLeafToken] = []
         for segment in _regex_literal_segments(predicate.value):

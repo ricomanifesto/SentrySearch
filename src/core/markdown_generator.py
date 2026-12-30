@@ -527,8 +527,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         return citations.get((field, index), "")
 
     try:
-        # Header with core metadata
-        logger.debug("Starting header section...")
         core = data.get("coreMetadata", {})
 
         md.append(f"# Threat Intelligence Profile: {core.get('name', 'Unknown Tool')}")
@@ -556,8 +554,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         plan = data.get("researchPlan")
         research_method = METHODS.get(plan.get("methodology")) if isinstance(plan, dict) else None
 
-        # Tool Overview
-        logger.debug("Starting tool overview section...")
         overview = data.get("toolOverview", {})
         if isinstance(overview, dict):
             md.append("## Tool Overview")
@@ -569,7 +565,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             md.append(f"**Target Audience**: {overview.get('targetAudience', 'Unknown')}")
             md.append("")
 
-            # Known aliases
             aliases = overview.get("knownAliases", [])
             if aliases and isinstance(aliases, list):
                 md.append("**Known Aliases**:")
@@ -587,8 +582,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         # Reorder only complete generated sections, never headings parsed from source text.
         narrative_start = len(md)
         sections: dict[str, int] = {}
-        # Technical Details
-        logger.debug("Starting technical details section...")
         technical = data.get("technicalDetails", {})
         if isinstance(technical, dict):
             sections["Technical Details"] = len(md)
@@ -599,7 +592,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                 md.append(f"**Architecture**: {architecture}")
                 md.append("")
 
-            # Operating Systems
             os_list = technical.get("operatingSystems", [])
             if os_list and isinstance(os_list, list):
                 md.append("**Supported Operating Systems**:")
@@ -607,7 +599,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {os}")
             md.append("")
 
-            # Dependencies
             deps = technical.get("dependencies", [])
             if deps and isinstance(deps, list):
                 md.append("**Dependencies**:")
@@ -620,7 +611,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             md.append(f"**Obfuscation**: {technical.get('obfuscation', 'Unknown')}")
             md.append("")
 
-            # Persistence mechanisms
             persistence = technical.get("persistence", [])
             if persistence and isinstance(persistence, list):
                 md.append("**Persistence Mechanisms**:")
@@ -628,7 +618,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {method}")
             md.append("")
 
-            # Capabilities
             capabilities = technical.get("capabilities", [])
             if capabilities and isinstance(capabilities, list):
                 md.append("**Key Capabilities**:")
@@ -636,8 +625,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {capability}")
             md.append("")
 
-        # Command and Control
-        logger.debug("Starting C2 section...")
         c2 = data.get("commandAndControl", {})
         if isinstance(c2, dict):
             sections["Command and Control"] = len(md)
@@ -647,7 +634,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             md.append(f"**Communication Methods**: {c2.get('communicationMethods', 'Unknown')}")
             md.append("")
 
-            # Common Commands
             commands = c2.get("commonCommands", [])
             if commands and isinstance(commands, list):
                 md.append("**Common Commands**:")
@@ -655,7 +641,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- `{cmd}`")
                 md.append("")
 
-            # Command Protocols
             protocols = c2.get("commandProtocols", [])
             if protocols and isinstance(protocols, list):
                 md.append("**Command Protocols**:")
@@ -670,7 +655,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         )
                         md.append("")
 
-            # Beaconing Patterns
             patterns = c2.get("beaconingPatterns", [])
             if patterns and isinstance(patterns, list):
                 md.append("**Beaconing Patterns**:")
@@ -681,11 +665,9 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         md.append(f"- **Frequency**: {pattern.get('frequency', 'Unknown')}")
                         indicators = pattern.get("indicators", [])
                         if indicators:
-                            # Handle both string and dict indicators
                             indicator_strings = []
                             for indicator in indicators:
                                 if isinstance(indicator, dict):
-                                    # Extract meaningful string representation from dict
                                     if "value" in indicator:
                                         indicator_strings.append(indicator["value"])
                                     elif "indicator" in indicator:
@@ -693,7 +675,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                                     elif "name" in indicator:
                                         indicator_strings.append(indicator["name"])
                                     else:
-                                        # Fallback to first string value found
                                         for v in indicator.values():
                                             if isinstance(v, str):
                                                 indicator_strings.append(v)
@@ -704,15 +685,12 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                                 md.append(f"- **Indicators**: {', '.join(indicator_strings)}")
                         md.append("")
 
-        # Threat Intelligence
-        logger.debug("Starting threat intelligence section...")
         threat_intel = data.get("threatIntelligence", {})
         if isinstance(threat_intel, dict):
             sections["Threat Intelligence"] = len(md)
             md.append("## Threat Intelligence")
             md.append("")
 
-            # Risk Assessment
             risk = threat_intel.get("riskAssessment", {})
             if isinstance(risk, dict):
                 md.append("### Risk Assessment")
@@ -731,10 +709,8 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         md.append(f"- {factor}{cite('riskFactors', index)}")
                     md.append("")
 
-            # Entities
             entities = threat_intel.get("entities", {})
             if isinstance(entities, dict):
-                # Threat Actors
                 actors = entities.get("threatActors", [])
                 if actors and isinstance(actors, list):
                     md.append("### Associated Threat Actors")
@@ -748,7 +724,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                             )
                             md.append("")
 
-                # Campaigns
                 campaigns = entities.get("campaigns", [])
                 if campaigns and isinstance(campaigns, list):
                     md.append("### Related Campaigns")
@@ -765,8 +740,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                             )
                             md.append("")
 
-        # Forensic Artifacts
-        logger.debug("Starting forensic artifacts section...")
         forensics = data.get("forensicArtifacts", {})
         if isinstance(forensics, dict):
             sections["Forensic Artifacts"] = len(md)
@@ -790,15 +763,12 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         md.append(f"- `{artifact}`{cite(key, index)}")
                     md.append("")
 
-        # Detection and Mitigation
-        logger.debug("Starting detection section...")
         detection = data.get("detectionAndMitigation", {})
         if isinstance(detection, dict):
             sections["Detection and Mitigation"] = len(md)
             md.append("## Detection and Mitigation")
             md.append("")
 
-            # YARA Rules
             yara = detection.get("yaraRules", [])
             if yara and isinstance(yara, list):
                 md.append("### YARA Rules")
@@ -807,7 +777,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {rule}")
                 md.append("")
 
-            # Sigma Rules
             sigma = detection.get("sigmaRules", [])
             if sigma and isinstance(sigma, list):
                 md.append("### Sigma Rules")
@@ -816,7 +785,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {rule}")
                 md.append("")
 
-            # IOCs
             iocs = detection.get("iocs", {})
             if isinstance(iocs, dict):
                 md.append("### Indicators of Compromise (IOCs)")
@@ -845,7 +813,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     )
                     md.append("")
 
-            # Behavioral Indicators
             behavioral = detection.get("behavioralIndicators", [])
             if behavioral and isinstance(behavioral, list):
                 md.append("### Behavioral Indicators")
@@ -854,10 +821,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {indicator}{cite('behavioralIndicators', index)}")
                 md.append("")
 
-        # Continue with remaining sections...
-        logger.debug("Processing remaining sections...")
-
-        # Mitigation and Response
         mitigation = data.get("mitigationAndResponse", {})
         if isinstance(mitigation, dict):
             sections["Mitigation and Response"] = len(md)
@@ -896,7 +859,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             order = dict.fromkeys((*research_method.priority, *sections))
             md[narrative_start:] = [line for name in order for line in blocks.get(name, [])]
 
-        # Integration
         integration = data.get("integration", {})
         if isinstance(integration, dict):
             md.append("## Integration Guidance")
@@ -918,7 +880,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
             )
             md.append("")
 
-        # Lineage
         lineage = data.get("lineage", {})
         if isinstance(lineage, dict):
             md.append("## Tool Lineage")
@@ -941,7 +902,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {rel}")
                 md.append("")
 
-        # Contextual Analysis
         context = data.get("contextualAnalysis", {})
         if isinstance(context, dict):
             md.append("## Contextual Analysis")
@@ -971,7 +931,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                 md.append(f"**Adoption Trend**: {trends.get('adoptionTrend', 'Unknown')}")
                 md.append("")
 
-        # Operational Guidance
         operations = data.get("operationalGuidance", {})
         if isinstance(operations, dict):
             md.append("## Operational Guidance")
@@ -985,7 +944,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- {criterion}")
                 md.append("")
 
-        # Metadata table
         md.append("## Profile Metadata")
         md.append("")
         md.append("| Field | Value |")
@@ -1031,20 +989,16 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                 md.append(f"- {gap}")
             md.append("")
 
-        # Web Search Sources
-        logger.debug("Starting web search sources section...")
         web_sources = data.get("webSearchSources", {})
         if isinstance(web_sources, dict):
             md.append("## Web Search Sources & Research Methodology")
             md.append("")
 
-            # Search Strategy
             strategy = web_sources.get("searchStrategy", "")
             if strategy:
                 md.append(f"**Search Strategy**: {strategy}")
                 md.append("")
 
-            # Search Queries Used
             queries = web_sources.get("searchQueriesUsed", [])
             if queries and isinstance(queries, list):
                 md.append("### Search Queries Used")
@@ -1053,7 +1007,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"- `{query}`")
                 md.append("")
 
-            # Primary Sources
             primary_sources = web_sources.get("primarySources", [])
             if primary_sources and isinstance(primary_sources, list):
                 md.append("### Primary Sources")
@@ -1099,7 +1052,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                         md.append(f"- **Reason**: {source.get('reason') or 'Not recorded'}")
                         md.append("")
 
-            # Data Quality Assessment
             freshness = web_sources.get("dataFreshness", "")
             reliability = web_sources.get("sourceReliability", "")
             if freshness or reliability:
@@ -1111,7 +1063,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                     md.append(f"**Source Reliability**: {reliability}")
                 md.append("")
 
-        # References and Intelligence Sharing
         references = data.get("referencesAndIntelligenceSharing", {})
         if isinstance(references, dict):
             md.append("## References and Intelligence Sharing")
@@ -1166,13 +1117,11 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
                             md.append(f"- **{name}** ({resource_type}) - {focus}")
                 md.append("")
 
-        # Quality Assessment Section
         if "_quality_assessment" in data:
             quality = data["_quality_assessment"]
             md.extend(render_quality_assessment(quality).splitlines())
             md.append("")
 
-        logger.debug("Completed all sections successfully")
         return "\n".join(md)
 
     except Exception as e:
