@@ -2017,6 +2017,7 @@ EVALUATOR = "google/gemma-4-31b-it:free"
         (GEMINI, 65_536, 716),
         (HELIUM, 65_536, 716),
         (BACKUP, 65_536, 2_245),
+        ("google/gemma-4-31b-it", 8_000, 327),
         ("vendor/custom", 4_096, 470),
     ],
 )
@@ -2056,7 +2057,7 @@ def test_the_largest_reply_at_the_slowest_published_speed_is_kept(
         assert ask(client, model=model, max_tokens=max_tokens).content[0].text == "ready"
 
 
-def test_a_search_gets_room_for_every_step_it_can_take():
+def test_a_search_gets_room_for_four_full_steps():
     from src.core.openrouter_client import ModelTimeoutError
 
     client, clock, _ = padded_client([700, 30_000])

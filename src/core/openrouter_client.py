@@ -67,6 +67,8 @@ TOKENS_PER_SECOND = {
     DEFAULT_EVALUATION_FALLBACK_MODEL: 30,
 }
 UNKNOWN_TOKENS_PER_SECOND = 10
+# The output limit may apply to each step of a search, not to the whole reply.
+SEARCH_STEPS = 4
 OPENROUTER_API_KEY_ENV_VAR = "OPENROUTER_API_KEY"
 OPENROUTER_BASE_URL_ENV_VAR = "OPENROUTER_BASE_URL"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -1115,8 +1117,7 @@ class ModelClient:
     def _call_seconds(self, request: dict[str, Any]) -> float:
         """Longest time a healthy reply of the permitted size can take."""
         speed = TOKENS_PER_SECOND.get(request["model"], UNKNOWN_TOKENS_PER_SECOND)
-        # The output limit may apply to each step of a search, not to the whole reply.
-        steps = MAX_ALTERNATE_SEARCHES + 1 if request.get("tools") else 1
+        steps = SEARCH_STEPS if request.get("tools") else 1
         return max(self.timeout, CALL_START_SECONDS + steps * request["max_tokens"] / speed)
 
     def _send(self, method: str, path: str, *, ends_at: float, **kwargs: Any) -> httpx.Response:
