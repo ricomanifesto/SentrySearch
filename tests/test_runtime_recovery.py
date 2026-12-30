@@ -165,7 +165,7 @@ def test_dispatcher_keeps_unconfirmed_submission_pending(reference):
 def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, dispatch):
     delays = []
     monkeypatch.setattr("src.execution.worker.sleep", delays.append)
-    runtime, reports, generate, after_complete = Mock(), Mock(), Mock(), Mock()
+    runtime, reports, generate = Mock(), Mock(), Mock()
     runtime.claim.return_value = RUN
     reports.get_runtime_dispatch.return_value = dispatch
     reports.get_report.return_value = {
@@ -178,7 +178,6 @@ def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, disp
         runtime=runtime,
         reports=reports,
         generate=generate,
-        after_complete=after_complete,
         worker_id="worker",
         lease_seconds=3,
     )
@@ -193,7 +192,6 @@ def test_worker_defers_unconfirmed_claim_before_read_or_replay(monkeypatch, disp
     reports.begin_runtime_attempt.assert_not_called()
     reports.mark_report_failed.assert_not_called()
     generate.assert_not_called()
-    after_complete.assert_not_called()
     runtime.heartbeat.assert_not_called()
     runtime.complete.assert_not_called()
     runtime.fail.assert_not_called()

@@ -27,7 +27,6 @@ def test_drain_does_not_start_the_next_work_phase(monkeypatch, stop_during):
 
     class Worker:
         def __init__(self, **kwargs):
-            assert kwargs.get("after_complete") is None
             self.ready = kwargs["on_runtime_ready"]
 
         def run_once(self):

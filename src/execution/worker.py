@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from src.core.generation_failures import build_generation_failure
 from src.core.evidence_admissibility import ContentPolicyExclusion
 from src.core.report_content_policy import load_checked_report
-from src.domain.reports import EvaluationStatus, GenerationErrorCode, ReportStatus
+from src.domain.reports import GenerationErrorCode, ReportStatus
 from src.domain.report_access import ReportAccessScope
 from src.domain.execution import (
     DispatchState,
@@ -148,7 +148,6 @@ class DurableGenerationWorker:
         runtime: RuntimePort,
         reports: ReportPort,
         generate: Callable[[str, str, str, GenerationLease], None],
-        after_complete: Callable[[str, str], None] | None = None,
         on_runtime_ready: Callable[[], None] | None = None,
         worker_id: str,
         lease_seconds: int,
@@ -159,7 +158,6 @@ class DurableGenerationWorker:
         self.runtime = runtime
         self.reports = reports
         self.generate = generate
-        self.after_complete = after_complete
         self.on_runtime_ready = on_runtime_ready
         self.worker_id = worker_id
         self.lease_seconds = lease_seconds
@@ -253,12 +251,6 @@ class DurableGenerationWorker:
                 run.lease_version,
                 {"report_id": report_id, "status": ReportStatus.COMPLETED.value},
             )
-            if (
-                self.after_complete is not None
-                and report.get("evaluation_status") == EvaluationStatus.PENDING.value
-                and isinstance(report.get("user_id"), str)
-            ):
-                self.after_complete(report_id, report["user_id"])
             return True
 
         tool_name = report.get("tool_name")
@@ -311,8 +303,6 @@ class DurableGenerationWorker:
             run.lease_version,
             {"report_id": report_id, "status": ReportStatus.COMPLETED.value},
         )
-        if self.after_complete is not None:
-            self.after_complete(report_id, user_id)
         return True
 
     def _fail_invalid_input(self, run: RuntimeRun, summary: str) -> None:
