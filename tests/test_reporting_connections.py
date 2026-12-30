@@ -9,11 +9,6 @@ from typing import Any
 
 import pytest
 
-from src.api.contracts import (
-    DossierFreshnessAdvisoryResponse,
-    SiblingSeedThreadReportResponse,
-    SiblingSeedThreadResponse,
-)
 from src.core.reporting_connections import (
     CONNECTION_WINDOW_DAYS,
     EPISTEMIC_DISCLOSURE,
@@ -41,7 +36,6 @@ from src.core.workspace_context import (
     PriorWorkspaceReport,
     SeedRejectionReason,
     SiblingProducer,
-    assess_report_freshness as ws_assess_report_freshness,
     build_prior_workspace_context,
     correlate_sibling_seed_threads as ws_correlate_sibling_seed_threads,
     render_sibling_seed_prompt_block,
@@ -240,7 +234,6 @@ def test_correlate_sibling_seed_threads_links_13d_glinet_progression_across_prod
     assert report.orientation_only is True
     assert report.admissible_as_direct_evidence is False
     assert report.requires_live_snapshot_capture is True
-    assert report.unclustered_seeds == ()
     assert len(report.threads) == 1
 
     thread = report.threads[0]
@@ -271,13 +264,13 @@ def test_correlate_sibling_seed_threads_links_13d_glinet_progression_across_prod
     reversed_report = correlate_sibling_seed_threads(reversed_bundle)
     assert reversed_report == report
 
-    # Serialization validates cleanly against read-only API contract models.
+    # Serialized threads keep the orientation-only flags.
     serialized = serialize_sibling_seed_thread_report(report)
+    assert len(serialized["threads"]) == 1
     for raw_thread in serialized["threads"]:
-        validated_model = SiblingSeedThreadResponse.model_validate(raw_thread)
-        assert validated_model.orientation_only is True
-        assert validated_model.admissible_as_direct_evidence is False
-        assert validated_model.requires_live_snapshot_capture is True
+        assert raw_thread["orientation_only"] is True
+        assert raw_thread["admissible_as_direct_evidence"] is False
+        assert raw_thread["requires_live_snapshot_capture"] is True
 
 
 def test_correlate_sibling_seed_threads_supports_all_four_explicit_bases() -> None:
@@ -394,10 +387,9 @@ def test_correlate_sibling_seed_threads_abstains_on_over_30d_generic_private_ip_
         ]
     )
 
+    assert len(bundle.admitted) == 5
     report = correlate_sibling_seed_threads(bundle)
     assert report.threads == ()
-    assert report.edges == ()
-    assert len(report.unclustered_seeds) == 5
 
 
 def test_correlate_sibling_seed_threads_prevents_over_30d_transitive_chaining() -> None:
@@ -568,12 +560,11 @@ def test_freshness_advisory_detects_day13_glinet_ioc_overlap_without_mutating_re
     assert thread_match.days_after_report == 13
     assert "GL.iNet" in thread_match.shared_terms
 
-    # Serializes cleanly against read-only API contract.
+    # The serialized advisory keeps the read-only flags.
     serialized = serialize_freshness_advisory(advisory)
-    validated = DossierFreshnessAdvisoryResponse.model_validate(serialized)
-    assert validated.read_only is True
-    assert validated.mutates_saved_report is False
-    assert validated.admissible_as_direct_evidence is False
+    assert serialized["read_only"] is True
+    assert serialized["mutates_saved_report"] is False
+    assert serialized["admissible_as_direct_evidence"] is False
 
 
 def test_freshness_advisory_supports_cites_prior_source_and_same_cve_and_prior_report_input() -> (
@@ -793,8 +784,7 @@ def test_shared_indicator_domain_hash_and_inline_citation_across_threads_and_fre
     thread_report = ws_correlate_sibling_seed_threads(bundle)
     assert len(thread_report.threads) == 2
     serialized_report = serialize_sibling_seed_thread_report(thread_report)
-    validated_report = SiblingSeedThreadReportResponse.model_validate(serialized_report)
-    assert validated_report.admissible_as_direct_evidence is False
+    assert serialized_report["admissible_as_direct_evidence"] is False
 
     bases = {thread.bases[0]: thread for thread in thread_report.threads}
     assert bases[ConnectionBasis.CITES_PRIOR_SOURCE].shared_terms == ("reporting-abcdef012345",)
@@ -829,7 +819,7 @@ def test_shared_indicator_domain_hash_and_inline_citation_across_threads_and_fre
             },
         ]
     )
-    advisory = ws_assess_report_freshness(snapshot, inline_cite_bundle)
+    advisory = assess_report_freshness(snapshot, inline_cite_bundle)
     assert [match.basis for match in advisory.matches] == [
         ConnectionBasis.CITES_PRIOR_SOURCE,
         ConnectionBasis.SHARED_INDICATOR,

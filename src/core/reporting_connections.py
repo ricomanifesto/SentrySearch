@@ -46,7 +46,6 @@ from src.core.workspace_types import (
 
 CONNECTION_WINDOW_DAYS = 30
 CONTRACT_MIN_DAYS_APART = 1
-MAX_CONNECTIONS_PER_ITEM = 3
 MAX_ANCHOR_DOC_COUNT = 10
 MAX_ANCHOR_DOC_RATIO = 0.025
 MIN_CORPUS_SIZE_FOR_RATIO = 50
@@ -94,11 +93,9 @@ class ConnectionAbstentionReason(StrEnum):
     MISSING_TIMESTAMP = "missing_timestamp"
     NOT_STRICTLY_EARLIER = "not_strictly_earlier"
     OUTSIDE_30D_WINDOW = "outside_30d_window"
-    ALREADY_CITED_SOURCE = "already_cited_source"
     NO_DISTINCTIVE_ANCHOR = "no_distinctive_anchor"
     ANCHOR_EXCEEDS_FREQUENCY_BOUND = "anchor_exceeds_frequency_bound"
     INSUFFICIENT_CORROBORATION = "insufficient_corroboration"
-    NO_SIGNAL_MATCH = "no_signal_match"
 
 
 class FreshnessAdvisoryStatus(StrEnum):
@@ -114,7 +111,6 @@ class ReportingConnectionEvaluation:
 
     connected: bool
     basis: ConnectionBasis | None = None
-    matched_bases: tuple[ConnectionBasis, ...] = ()
     epistemic_label: str | None = None
     days_apart: int | None = None
     shared_terms: tuple[str, ...] = ()
@@ -197,8 +193,6 @@ class SiblingSeedThreadReport:
     """Bounded 30-day thread clustering output with fail-closed non-admissibility invariants."""
 
     threads: tuple[SiblingSeedThread, ...]
-    unclustered_seeds: tuple[SiblingSeed, ...]
-    edges: tuple[SeedConnectionEdge, ...]
     window_days: int = CONNECTION_WINDOW_DAYS
     epistemic_disclosure: str = EPISTEMIC_DISCLOSURE
     orientation_only: bool = True
@@ -607,7 +601,6 @@ def _evaluate_prepared_connection(
     return ReportingConnectionEvaluation(
         connected=True,
         basis=primary_basis,
-        matched_bases=tuple(basis for basis, _ in matched),
         epistemic_label=EPISTEMIC_LABELS[primary_basis],
         days_apart=days_apart,
         shared_terms=primary_terms,
@@ -720,13 +713,10 @@ def correlate_sibling_seed_threads(
 
     seeds = _coerce_seeds(seeds_or_bundle)
     dated: list[tuple[datetime, SiblingSeed]] = []
-    undated: list[SiblingSeed] = []
 
     for seed in seeds:
         ts = _parse_timestamp(seed.published_at)
-        if ts is None:
-            undated.append(seed)
-        else:
+        if ts is not None:
             dated.append((ts, seed))
 
     dated.sort(
@@ -739,7 +729,6 @@ def correlate_sibling_seed_threads(
     )
 
     prepared = [_prepare_connection_record(_seed_to_eval_record(seed)) for _, seed in dated]
-    edges: list[SeedConnectionEdge] = []
     edge_pairs: list[tuple[int, int, SeedConnectionEdge]] = []
 
     for earlier_idx in range(len(dated)):
@@ -796,7 +785,6 @@ def correlate_sibling_seed_threads(
                 shared_terms=evaluation.shared_terms,
                 corroborating_terms=evaluation.corroborating_terms,
             )
-            edges.append(edge)
             edge_pairs.append((oriented_earlier_idx, oriented_newer_idx, edge))
 
     # Span-bounded union-find: never merge two components if their combined span exceeds window_days.
@@ -841,12 +829,9 @@ def correlate_sibling_seed_threads(
         components.setdefault(_find(idx), []).append(idx)
 
     threads: list[SiblingSeedThread] = []
-    unclustered: list[tuple[datetime | None, SiblingSeed]] = [(None, seed) for seed in undated]
 
     for member_indices in components.values():
         if len(member_indices) < 2:
-            dt, seed = dated[member_indices[0]]
-            unclustered.append((dt, seed))
             continue
 
         member_indices.sort()
@@ -902,31 +887,9 @@ def correlate_sibling_seed_threads(
             thread.thread_id,
         )
     )
-    unclustered.sort(
-        key=lambda item: (
-            0 if item[0] is not None else 1,
-            -item[0].timestamp() if item[0] is not None else 0.0,
-            item[1].producer.value,
-            item[1].source_url,
-            item[1].match_key,
-        )
-    )
-    ordered_edges = tuple(
-        sorted(
-            edges,
-            key=lambda item: (
-                _BASIS_RANK[item.basis],
-                item.days_apart,
-                item.earlier_match_key,
-                item.newer_match_key,
-            ),
-        )
-    )
 
     return SiblingSeedThreadReport(
         threads=tuple(threads),
-        unclustered_seeds=tuple(seed for _, seed in unclustered),
-        edges=ordered_edges,
         window_days=window_days,
         epistemic_disclosure=EPISTEMIC_DISCLOSURE,
         orientation_only=True,
@@ -1373,7 +1336,6 @@ def serialize_sibling_seed_thread_report(report: SiblingSeedThreadReport) -> dic
             }
             for thread in report.threads
         ],
-        "unclustered_seeds": [_serialize_seed(seed) for seed in report.unclustered_seeds],
     }
 
 

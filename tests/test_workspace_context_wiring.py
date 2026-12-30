@@ -14,10 +14,7 @@ import httpx
 import pytest
 
 from src.api import main as api_main
-from src.api.contracts import (
-    SiblingSeedExploitationSignalModel,
-    SiblingSeedSummaryResponse,
-)
+from src.api.contracts import SiblingSeedExploitationSignalModel
 from src.auth.supabase_auth import AuthenticatedUser
 from src.core.report_content_policy import (
     load_checked_report,
@@ -693,15 +690,7 @@ def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(
         frontline_mdr_count=2,
         waf_or_emergency_mitigation_cue=True,
     )
-    summary = SiblingSeedSummaryResponse(
-        producer="sentrydigest",
-        source_url="https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
-        match_key="msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748",
-        cve_ids=["CVE-2026-142748"],
-        exploitation_signal=signal_model,
-    )
-    assert summary.exploitation_signal is not None
-    assert summary.exploitation_signal.tier == "going_wild"
+    assert signal_model.tier == "going_wild"
 
     # Reject unknown fields, bool epss_percentile, and out-of-range counts fail-closed.
     from pydantic import ValidationError

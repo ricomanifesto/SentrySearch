@@ -47,7 +47,6 @@ from src.domain.reports import (
 
 from src.core.workspace_types import (
     MAX_FRONTLINE_MDR_COUNT as MAX_FRONTLINE_MDR_COUNT,
-    SEED_PIPELINE_TRANSITIONS as SEED_PIPELINE_TRANSITIONS,
     ExploitationSignalTier as ExploitationSignalTier,
     PriorReportEligibilityDecision as PriorReportEligibilityDecision,
     PriorReportIneligibilityReason as PriorReportIneligibilityReason,
@@ -55,12 +54,10 @@ from src.core.workspace_types import (
     PriorWorkspaceReport as PriorWorkspaceReport,
     RejectedSiblingSeed as RejectedSiblingSeed,
     SeedExploitationSignal as SeedExploitationSignal,
-    SeedPipelineStage as SeedPipelineStage,
     SeedRejectionReason as SeedRejectionReason,
     SiblingProducer as SiblingProducer,
     SiblingSeed as SiblingSeed,
     SiblingSeedBundle as SiblingSeedBundle,
-    can_transition_seed_stage as can_transition_seed_stage,
 )
 
 DEFAULT_MAX_SEEDS = 10
@@ -1004,12 +1001,6 @@ def evaluate_prior_report_eligibility(  # noqa: C901 - existing eligibility rule
     return PriorReportEligibilityDecision(eligible=True)
 
 
-def _is_prior_report_eligible(record: Mapping[str, Any], normalized_target: str) -> bool:
-    """Fail-closed eligibility check tolerant of legacy numeric and v2 binary rubric reports."""
-
-    return evaluate_prior_report_eligibility(record, normalized_target=normalized_target).eligible
-
-
 def _source_observation_index(
     record: Mapping[str, Any],
 ) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
@@ -1177,12 +1168,6 @@ def _extract_latest_disposition_note(record: Mapping[str, Any]) -> str | None:
         candidates.sort(key=lambda item: (item[0], item[1], item[2]))
         return candidates[0][2]
 
-    fallback = _normalize_text(
-        record.get("analyst_disposition_note") or record.get("disposition_note"),
-        max_length=MAX_NOTE_CHARS,
-    )
-    if fallback and not has_promotion_marker(fallback):
-        return fallback
     return None
 
 
@@ -1452,24 +1437,8 @@ def render_sibling_seed_prompt_block(bundle: SiblingSeedBundle) -> str:
 
 
 from src.core.reporting_connections import (  # noqa: E402
-    CONNECTION_WINDOW_DAYS as CONNECTION_WINDOW_DAYS,
-    ConnectionAbstentionReason as ConnectionAbstentionReason,
-    ConnectionBasis as ConnectionBasis,
-    DossierFreshnessAdvisory as DossierFreshnessAdvisory,
-    FreshnessAdvisoryMatch as FreshnessAdvisoryMatch,
-    FreshnessAdvisoryStatus as FreshnessAdvisoryStatus,
-    ReportingConnectionEvaluation as ReportingConnectionEvaluation,
-    SavedReportFreshnessSnapshot as SavedReportFreshnessSnapshot,
-    SeedConnectionEdge as SeedConnectionEdge,
-    SiblingSeedThread as SiblingSeedThread,
-    SiblingSeedThreadReport as SiblingSeedThreadReport,
     _extract_ioc_values_from_threat_data,
-    assess_report_freshness as assess_report_freshness,
     correlate_sibling_seed_threads as correlate_sibling_seed_threads,
-    evaluate_reporting_connection as evaluate_reporting_connection,
     extract_cve_ids,
-    extract_report_freshness_snapshot as extract_report_freshness_snapshot,
     render_sibling_seed_threads_prompt_block as render_sibling_seed_threads_prompt_block,
-    serialize_freshness_advisory as serialize_freshness_advisory,
-    serialize_sibling_seed_thread_report as serialize_sibling_seed_thread_report,
 )

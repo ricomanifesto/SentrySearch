@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Mapping
 
 MAX_FRONTLINE_MDR_COUNT = 50
 
@@ -42,44 +41,6 @@ class SeedRejectionReason(StrEnum):
     INVALID_PUBLISHED_AT = "invalid_published_at"
     INVALID_EXPLOITATION_SIGNAL = "invalid_exploitation_signal"
     DUPLICATE_SOURCE = "duplicate_source"
-
-
-class SeedPipelineStage(StrEnum):
-    """Explicit lifecycle stages for sibling seed validation and budget gating."""
-
-    RAW = "raw"
-    NORMALIZED = "normalized"
-    SAFETY_VERIFIED = "safety_verified"
-    DEDUPLICATED = "deduplicated"
-    ADMITTED = "admitted"
-    TRUNCATED = "truncated"
-    REJECTED = "rejected"
-
-
-SEED_PIPELINE_TRANSITIONS: Mapping[SeedPipelineStage, frozenset[SeedPipelineStage]] = {
-    SeedPipelineStage.RAW: frozenset({SeedPipelineStage.NORMALIZED, SeedPipelineStage.REJECTED}),
-    SeedPipelineStage.NORMALIZED: frozenset(
-        {SeedPipelineStage.SAFETY_VERIFIED, SeedPipelineStage.REJECTED}
-    ),
-    SeedPipelineStage.SAFETY_VERIFIED: frozenset(
-        {SeedPipelineStage.DEDUPLICATED, SeedPipelineStage.REJECTED}
-    ),
-    SeedPipelineStage.DEDUPLICATED: frozenset(
-        {SeedPipelineStage.ADMITTED, SeedPipelineStage.TRUNCATED}
-    ),
-    SeedPipelineStage.ADMITTED: frozenset(),
-    SeedPipelineStage.TRUNCATED: frozenset(),
-    SeedPipelineStage.REJECTED: frozenset(),
-}
-
-
-def can_transition_seed_stage(
-    current: SeedPipelineStage,
-    target: SeedPipelineStage,
-) -> bool:
-    """Return whether a sibling seed may transition from ``current`` to ``target``."""
-
-    return target in SEED_PIPELINE_TRANSITIONS[current]
 
 
 class PriorReportIneligibilityReason(StrEnum):
@@ -199,7 +160,6 @@ class SiblingSeedBundle:
     truncated_count: int = 0
     requires_live_snapshot_capture: bool = True
     admissible_as_direct_evidence: bool = False
-    usage_boundary: str = "orientation_and_candidate_seeding_only"
 
     def __post_init__(self) -> None:
         if not self.requires_live_snapshot_capture:
