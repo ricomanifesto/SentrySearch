@@ -14,14 +14,7 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-Set these values in `.env.local`:
-
-```bash
-NEXT_PUBLIC_API_URL=http://localhost:8001
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-NEXT_PUBLIC_TURNSTILE_SITE_KEY=your_public_turnstile_site_key
-```
+Replace the Supabase and Turnstile placeholders in `.env.local`. Keep `NEXT_PUBLIC_API_URL=http://localhost:8001` for the local API.
 
 Supabase provides sign-in and session handling. Cloudflare Turnstile protects account creation. All browser calls to protected API routes include the current Supabase access token.
 
@@ -67,4 +60,4 @@ Prettier checks `dev/regressions/`, the ESLint configuration, and the package ma
 
 ## Vercel
 
-Deploy this directory as the Vercel project root and add the four public environment variables shown above. Set `NEXT_PUBLIC_API_URL` to the deployed FastAPI origin, such as `https://your-api-domain.com`, instead of the local value. Production builds run `npm run build` and write the Next.js output to `.next`. The build uses Turbopack so that Vercel can keep the address of every script, style and font that did not change. A browser then downloads only the changed files after a deployment. A webpack build gives every file a new address each time.
+Deploy this directory as the Vercel project root and add the four public environment variables from `.env.example`. Set `NEXT_PUBLIC_API_URL` to the deployed FastAPI origin, such as `https://your-api-domain.com`, instead of the local value. Production builds run `npm run build` and write the Next.js output to `.next`. The build uses Turbopack so that Vercel can keep the address of every script, style and font that did not change. A browser then downloads only the changed files after a deployment. A webpack build gives every file a new address each time.
