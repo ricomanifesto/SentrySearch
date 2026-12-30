@@ -192,6 +192,17 @@ const expectations = [
     absentPattern: /retained schema-4 fixture/,
   },
   {
+    name: 'guards horizontal overflow with overflow-x-clip so the sticky rail remains pinned',
+    source: sample,
+    pattern: /overflow-x-clip/,
+    absentPattern: /overflow-x-hidden/,
+  },
+  {
+    name: 'uses the shared two-column desktop inspection split and sticky outline rail',
+    source: sample,
+    pattern: /<ReportInspectionSplit>[\s\S]*<ReportInspectionMain>[\s\S]*<ReportInspectionRail/,
+  },
+  {
     name: 'offers an accessible Security & GRC Notes newsletter discovery callout below workspace handoff',
     source: sample,
     pattern: /<WorkspaceHandoff href="\/generate" \/>[\s\S]*aria-labelledby="newsletter-discovery-heading"[\s\S]*Security &amp; GRC Notes[\s\S]*href=\{NEWSLETTER_URL\}[\s\S]*rel="noopener noreferrer"/,

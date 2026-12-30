@@ -10,7 +10,49 @@ import {
   loadBriefings,
   type LibraryBriefing,
 } from '@/lib/library-briefing';
+import { getAnalystDispositionLabel } from '@/lib/analyst-disposition';
+import { getEvaluationVerdictLabel } from '@/lib/report-query';
 import { getSafeExternalUrl } from './report-links';
+
+function formatComparisonTimestamp(stamp: string): string {
+  const parsed = Date.parse(stamp);
+  if (!Number.isFinite(parsed)) {
+    return briefingDate(stamp);
+  }
+  const iso = new Date(parsed).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+function buildComparisonBaseLabel(record: Report): string {
+  const parts = [
+    record.tool_name,
+    formatComparisonTimestamp(record.created_at),
+  ];
+  if (record.evaluation_verdict) {
+    parts.push(getEvaluationVerdictLabel(record.evaluation_verdict));
+  }
+  if (record.analyst_disposition && record.analyst_disposition !== 'unreviewed') {
+    parts.push(getAnalystDispositionLabel(record.analyst_disposition));
+  }
+  return parts.join(' · ');
+}
+
+function formatComparisonOptionLabels(choices: readonly Report[]): Map<string, string> {
+  const baseLabels = choices.map((record) => ({
+    id: record.id,
+    base: buildComparisonBaseLabel(record),
+  }));
+  const counts = new Map<string, number>();
+  for (const item of baseLabels) {
+    counts.set(item.base, (counts.get(item.base) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const item of baseLabels) {
+    const duplicate = (counts.get(item.base) ?? 0) > 1;
+    labels.set(item.id, duplicate ? `${item.base} · #${item.id.slice(0, 6)}` : item.base);
+  }
+  return labels;
+}
 
 export const MAX_COMPARISON_REPORTS = 6;
 
@@ -181,7 +223,7 @@ function SideBySideComparison({
       </p>
       <div className={columns}>
         {ordered.map((report, i) => (
-          <div key={report.id} className="min-w-0 border-t border-zinc-300 pt-3">
+          <div key={report.id} className="min-w-0 border-t border-[var(--border-strong)] pt-3">
             <p className="font-semibold">
               {labels[i]} · <ReportTargetLink report={report} onSelectReport={onSelectReport} />
             </p>
@@ -198,7 +240,7 @@ function SideBySideComparison({
         ))}
       </div>
       {Object.entries(claimLabels).map(([category, label]) => (
-        <div key={category} className="border-t border-zinc-300 pt-3">
+        <div key={category} className="border-t border-[var(--border-strong)] pt-3">
           <h4 className="mb-2 text-base font-semibold">{label}</h4>
           <div className={columns}>
             {ordered.map((report, i) => {
@@ -232,7 +274,7 @@ function SideBySideComparison({
                           return (
                             <details
                               key={JSON.stringify([source.sourceId, source.excerpt])}
-                              className="mt-2 rounded bg-zinc-100 px-2"
+                              className="mt-2 rounded-md bg-[var(--surface-2)] px-2"
                             >
                               <summary className="cursor-pointer py-2">
                                 Excerpt {index + 1} · {source.sourceId} · {hostname} · {status} ·{' '}
@@ -298,7 +340,7 @@ function MatrixCell({
               return (
                 <details
                   key={JSON.stringify([source.sourceId, source.excerpt])}
-                  className="rounded bg-zinc-100 px-2"
+                  className="rounded-md bg-[var(--surface-2)] px-2"
                 >
                   <summary className="cursor-pointer py-1.5 text-zinc-800">
                     <span className="font-mono font-medium">{source.sourceId}</span> ·{' '}
@@ -374,21 +416,21 @@ function TabularEvidenceMatrix({
         categories. Empty cells remain unknown — never inferred as zero risk. Check each cited
         excerpt and snapshot SHA-256 prefix before acting on a finding.
       </p>
-      <div className="min-w-0 overflow-x-auto rounded-lg border border-zinc-200 bg-white">
+      <div className="min-w-0 overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface-1)]">
         <table className="w-full min-w-[54rem] border-collapse text-left text-sm leading-6 text-zinc-800">
-          <caption className="border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-left text-sm font-semibold text-zinc-950">
+          <caption className="border-b border-[var(--border)] bg-[var(--surface-0)] px-3 py-2 text-left text-sm font-semibold text-zinc-950">
             Evidence comparison matrix across {reports.length} threat profiles
           </caption>
-          <thead className="bg-zinc-100 text-zinc-950">
+          <thead className="bg-[var(--surface-2)] text-zinc-950">
             <tr>
-              <th scope="col" className="w-56 border-b border-zinc-200 px-3 py-2.5 font-semibold">
+              <th scope="col" className="w-56 border-b border-[var(--border)] px-3 py-2.5 font-semibold">
                 Threat profile
               </th>
               {categories.map(([category, label]) => (
                 <th
                   key={category}
                   scope="col"
-                  className="border-b border-l border-zinc-200 px-3 py-2.5 font-semibold"
+                  className="border-b border-l border-[var(--border)] px-3 py-2.5 font-semibold"
                 >
                   {label}
                 </th>
@@ -402,7 +444,7 @@ function TabularEvidenceMatrix({
                 <tr key={report.id} className="align-top">
                   <th
                     scope="row"
-                    className="min-w-[13rem] border-t border-zinc-200 px-3 py-3 text-left font-normal text-zinc-800"
+                    className="min-w-[13rem] border-t border-[var(--border)] px-3 py-3 text-left font-normal text-zinc-800"
                   >
                     <p>
                       <ReportTargetLink report={report} onSelectReport={onSelectReport} />
@@ -428,7 +470,7 @@ function TabularEvidenceMatrix({
                     return (
                       <td
                         key={category}
-                        className="min-w-[14rem] border-l border-t border-zinc-200 px-3 py-3 align-top"
+                        className="min-w-[14rem] border-l border-t border-[var(--border)] px-3 py-3 align-top"
                       >
                         <MatrixCell
                           report={report}
@@ -486,8 +528,8 @@ export function Comparison({ reports, defaultView = 'side-by-side', onSelectRepo
               onClick={() => setViewMode(mode)}
               className={`inline-flex min-h-9 items-center rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-warm)] ${
                 activeView === mode
-                  ? 'border border-zinc-900 bg-zinc-950 text-white'
-                  : 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-100'
+                  ? 'border border-zinc-900 bg-zinc-950 text-[var(--surface-0)]'
+                  : 'border border-[var(--border-strong)] bg-[var(--surface-1)] text-zinc-800 hover:bg-[var(--surface-2)]'
               }`}
             >
               {label}
@@ -518,6 +560,7 @@ export function ReportComparison({
   const user = React.useContext(AuthContext)?.user;
   const [selectedIds, setSelectedIds] = React.useState<string[]>(['', '']);
   const choices = reports.filter((report) => canBrief(report, 'comparison'));
+  const optionLabels = formatComparisonOptionLabels(choices);
   const maxSlots = Math.min(MAX_COMPARISON_REPORTS, choices.length);
   const validSelection =
     selectedIds.length >= 2 &&
@@ -540,7 +583,7 @@ export function ReportComparison({
   });
   if (!user) return null;
   return (
-    <details className="mt-3 border-b border-zinc-200 pb-3 text-sm leading-6 text-zinc-700">
+    <details className="mt-3 border-b border-[var(--border)] pb-3 text-sm leading-6 text-zinc-700">
       <summary className="cursor-pointer py-2 font-medium text-blue-700">Compare reports</summary>
       <p>
         Choose 2 to {MAX_COMPARISON_REPORTS} evaluated reports with admissible evidence on this
@@ -573,7 +616,7 @@ export function ReportComparison({
                 </div>
                 <select
                   id={`compare-slot-${i}`}
-                  className="mt-1 block h-11 w-full rounded-md border border-zinc-300 bg-white px-2 text-base sm:text-sm"
+                  className="mt-1 block h-11 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-2 text-base sm:text-sm"
                   value={selectedId}
                   onChange={(event) => {
                     request.reset();
@@ -589,8 +632,7 @@ export function ReportComparison({
                       value={record.id}
                       disabled={selectedIds.some((id, idx) => idx !== i && id === record.id)}
                     >
-                      {record.tool_name} · {briefingDate(record.created_at)} ·{' '}
-                      {record.id.slice(0, 8)}
+                      {optionLabels.get(record.id)}
                     </option>
                   ))}
                 </select>
@@ -600,7 +642,7 @@ export function ReportComparison({
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              className="h-11 rounded-md bg-zinc-950 px-4 font-medium text-white disabled:opacity-50"
+              className="h-11 rounded-md bg-zinc-950 px-4 font-medium text-[var(--surface-0)] disabled:opacity-50"
               disabled={disabled || request.isPending || !validSelection}
               onClick={() => request.mutate()}
             >
@@ -609,7 +651,7 @@ export function ReportComparison({
             {selectedIds.length < maxSlots ? (
               <button
                 type="button"
-                className="h-11 rounded-md border border-zinc-300 bg-white px-4 font-medium text-zinc-900 hover:bg-zinc-100"
+                className="h-11 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 font-medium text-zinc-900 hover:bg-[var(--surface-2)]"
                 onClick={() => {
                   request.reset();
                   setSelectedIds((current) =>

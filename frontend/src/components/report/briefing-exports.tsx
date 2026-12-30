@@ -21,7 +21,7 @@ export function BriefingExports({ report }: { report?: Report }) {
 }
 
 const action =
-  'rounded-md border border-zinc-300 bg-white px-3 py-2 font-medium text-zinc-900 min-h-11 hover:bg-zinc-100 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-blue-600';
+  'rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 font-medium text-zinc-900 min-h-11 hover:bg-[var(--surface-2)] disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]';
 
 function BriefingActions({ account, report }: { account?: string; report?: Report }) {
   const request = useMutation({
@@ -44,7 +44,7 @@ function BriefingActions({ account, report }: { account?: string; report?: Repor
     });
   const disabled = !report || request.isPending;
   return (
-    <section className="space-y-3 border-t border-zinc-200 pt-5 text-sm leading-6 text-zinc-700">
+    <section className="space-y-3 border-t border-[var(--border)] pt-5 text-sm leading-6 text-zinc-700">
       <h2 className="text-base font-semibold text-zinc-950">Executive briefing</h2>
       {!report && (
         <p>Select one accepted report with narrative, metadata and source evidence enabled.</p>

@@ -51,7 +51,12 @@ function Finding({ item }: { item: BriefingJudgment }) {
             <blockquote className="my-2 whitespace-pre-wrap text-[var(--text-secondary)]">
               {source.excerpt}
             </blockquote>
-            <p className="break-all font-mono text-sm">SHA-256 {source.snapshotSha256}</p>
+            <p
+              className="font-mono text-sm tabular-nums text-[var(--text-secondary)]"
+              title={`SHA-256 ${source.snapshotSha256}`}
+            >
+              Snapshot sha256:{source.snapshotSha256.slice(0, 12)}
+            </p>
           </div>
         ))}
       </details>

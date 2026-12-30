@@ -114,7 +114,7 @@ function buildExportEvidenceRecord(report: Report): ExportEvidenceRecord {
 }
 
 const selectClass =
-  'mt-1.5 block h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
+  'mt-1.5 block h-11 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-sm text-zinc-950 outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)]';
 
 export default function ExportPage() {
   const { user } = useAuth();
@@ -364,28 +364,30 @@ function ExportWorkspace() {
 
   return (
       <main data-surface="export-handoff" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
-          <div className="max-w-2xl">
-            <p className="text-sm font-medium text-blue-700">Analyst handoff</p>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight text-zinc-950">Intelligence handoff package</h1>
-            <p className="mt-4 text-lg leading-8 text-zinc-600">
+        <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+          <header className="max-w-2xl">
+            <p className="text-sm font-medium text-[var(--accent-warm)]">Analyst handoff</p>
+            <h1 className="mt-1.5 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+              Intelligence handoff package
+            </h1>
+            <p className="mt-2 text-base leading-7 text-zinc-600">
               Prepare scoped report evidence for downstream review, briefings, or
               machine processing.
             </p>
-          </div>
+          </header>
 
-          <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <div className="min-w-0 space-y-10 lg:col-span-2">
-              <section className="border-t border-zinc-200 pt-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="min-w-0 space-y-6 lg:col-span-2">
+              <section className="border-t border-[var(--border)] pt-6">
                 <h2 id="package-format-heading" className="text-base font-semibold text-zinc-950">Package format</h2>
-                <fieldset aria-labelledby="package-format-heading" className="mt-4 min-w-0 divide-y divide-zinc-200 border-y border-zinc-200">
+                <fieldset aria-labelledby="package-format-heading" className="mt-4 min-w-0 divide-y divide-[var(--border)] border-y border-[var(--border)]">
                   {formatOptions.map((format) => {
                     const isSelected = config.format === format.value;
                     return (
                       <label
                         key={format.value}
                         className={`flex min-w-0 cursor-pointer items-start gap-3 border-l-4 py-4 pl-4 pr-3 text-left transition-colors ${
-                          isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-zinc-100'
+                          isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-[var(--surface-2)]/70'
                         }`}
                       >
                         <input
@@ -395,7 +397,7 @@ function ExportWorkspace() {
                           checked={config.format === format.value}
                           onChange={() => handleConfigChange('format', format.value)}
                           disabled={exportMutation.isPending}
-                          className="mt-1 h-4 w-4 shrink-0 border-zinc-300 text-blue-600 focus:ring-blue-500"
+                          className="mt-1 h-4 w-4 shrink-0 border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
                         />
                         <span className="min-w-0">
                           <span className={`block text-sm font-medium ${isSelected ? 'text-blue-900' : 'text-zinc-950'}`}>{format.label}</span>
@@ -407,14 +409,14 @@ function ExportWorkspace() {
                 </fieldset>
               </section>
 
-              <section className="border-t border-zinc-200 pt-6">
+              <section className="border-t border-[var(--border)] pt-6">
                 <h2 id="package-contents-heading" className="text-base font-semibold text-zinc-950">Package contents</h2>
-                <fieldset aria-labelledby="package-contents-heading" className="mt-4 min-w-0 divide-y divide-zinc-200 border-y border-zinc-200">
+                <fieldset aria-labelledby="package-contents-heading" className="mt-4 min-w-0 divide-y divide-[var(--border)] border-y border-[var(--border)]">
                   {packageContentOptions.map((option) => (
                     <label
                       key={option.key}
                       className={`flex min-w-0 cursor-pointer items-start justify-between gap-4 border-l-4 py-4 pl-4 pr-3 transition-colors ${
-                        config[option.key] ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-zinc-100'
+                        config[option.key] ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-[var(--surface-2)]/70'
                       }`}
                     >
                       <span className="min-w-0">
@@ -425,14 +427,14 @@ function ExportWorkspace() {
                         type="checkbox"
                         checked={Boolean(config[option.key])}
                         onChange={(e) => handleConfigChange(option.key, e.target.checked)}
-                        className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                        className="mt-1 h-4 w-4 shrink-0 rounded border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
                       />
                     </label>
                   ))}
                 </fieldset>
               </section>
 
-              <section data-contract="Export.PackageScopeControls.v1" className="border-t border-zinc-200 pt-6">
+              <section data-contract="Export.PackageScopeControls.v1" className="border-t border-[var(--border)] pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">Handoff constraints</h2>
                 <p className="mt-1 text-sm leading-6 text-zinc-500">
                   Constrain the package by analyst judgment, lifecycle truth, evidence window, threat family, and evaluation gate.
@@ -461,7 +463,7 @@ function ExportWorkspace() {
                 </div>
               </section>
 
-              <section className="border-t border-zinc-200 pt-6">
+              <section className="border-t border-[var(--border)] pt-6">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
                     <div className="flex items-center gap-3">
@@ -476,7 +478,7 @@ function ExportWorkspace() {
                       Visible reports matching the handoff scope, with analyst disposition, readiness, evaluation gate, and threat markers.
                     </p>
                   </div>
-                  <button type="button" onClick={handleSelectAll} disabled={isLoading || isPlaceholderData || Boolean(reportsError) || visibleReportIds.length === 0} className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50">
+                  <button type="button" onClick={handleSelectAll} disabled={isLoading || isPlaceholderData || Boolean(reportsError) || visibleReportIds.length === 0} className="inline-flex h-9 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 text-sm font-medium text-zinc-800 transition-colors hover:bg-[var(--surface-2)] disabled:pointer-events-none disabled:opacity-50">
                     {allVisibleSelected ? 'Clear selection' : 'Select visible'}
                   </button>
                 </div>
@@ -484,7 +486,7 @@ function ExportWorkspace() {
                   {isLoading ? (
                     <div className="space-y-3">
                       {[...Array(5)].map((_, i) => (
-                        <div key={i} className="h-16 animate-pulse rounded-lg bg-zinc-100" />
+                        <div key={i} className="h-16 animate-pulse rounded-md bg-[var(--surface-2)]" />
                       ))}
                     </div>
                   ) : reportsError ? (
@@ -499,7 +501,7 @@ function ExportWorkspace() {
                       role="group"
                       aria-labelledby="report-selection-heading"
                       aria-busy={isFetching}
-                      className={`max-h-96 divide-y divide-zinc-200 overflow-y-auto border-y border-zinc-200 transition-opacity duration-150 ${
+                      className={`max-h-96 divide-y divide-[var(--border)] overflow-y-auto border-y border-[var(--border)] transition-opacity duration-150 ${
                         isPlaceholderData ? 'opacity-65' : ''
                       }`}
                     >
@@ -514,7 +516,7 @@ function ExportWorkspace() {
                       ))}
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-dashed border-zinc-300 px-5 py-8 text-center">
+                    <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-5 py-8 text-center">
                       <p className="text-sm font-medium text-zinc-950">No accepted reports match this handoff</p>
                       <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-zinc-500">
                         Accept an evaluated, evidence-admissible report for reuse, or broaden the lifecycle, date, threat-family, or evaluation-gate constraints.
@@ -525,15 +527,15 @@ function ExportWorkspace() {
               </section>
             </div>
 
-            <div className="min-w-0 space-y-10">
-              <section data-contract="Export.PackageManifest.v1" className="border-t border-zinc-200 pt-6">
+            <div className="min-w-0 space-y-6">
+              <section data-contract="Export.PackageManifest.v1" className="border-t border-[var(--border)] pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">Handoff summary</h2>
                 <div className="mt-4 space-y-3">
                   {packageManifestRows.map((row) => (
                     <div key={row.label}>
-                      <div className="flex min-w-0 items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-baseline justify-between gap-3">
                         <span className="text-sm text-zinc-500">{row.label}</span>
-                        <span className="rounded-md bg-blue-50 px-2 py-0.5 text-sm font-medium text-blue-700">{row.value}</span>
+                        <span className="shrink-0 text-sm font-medium tabular-nums text-zinc-950">{row.value}</span>
                       </div>
                       <p className="mt-1 text-sm leading-6 text-zinc-600">{row.description}</p>
                     </div>
@@ -541,25 +543,25 @@ function ExportWorkspace() {
                 </div>
               </section>
 
-              <section data-contract="Export.PackageReadiness.v1" className="border-t border-zinc-200 pt-6">
+              <section data-contract="Export.PackageReadiness.v1" className="border-t border-[var(--border)] pt-6">
                 <h2 className="text-base font-semibold text-zinc-950">Package readiness</h2>
                 <div className="mt-4 space-y-3">
                   {packageReadinessRows.map((row) => (
                     <div key={row.label}>
-                      <div className="flex min-w-0 items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-baseline justify-between gap-3">
                         <span className="text-sm font-medium text-zinc-950">{row.label}</span>
-                        <span className="rounded-md bg-zinc-100 px-2 py-0.5 text-sm font-medium text-zinc-700">{row.status}</span>
+                        <span className="shrink-0 text-sm font-medium tabular-nums text-zinc-700">{row.status}</span>
                       </div>
                       <p className="mt-1 text-sm leading-6 text-zinc-500">{row.description}</p>
                     </div>
                   ))}
                   {(exportScope.phase === 'eligibility_blocked' || exportScope.phase === 'package_failed') && (
-                    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                       {exportScope.errorBanner ?? 'The export package could not be prepared. Adjust the package settings and try again.'}
                     </div>
                   )}
                   {exportScope.phase === 'preparing_package' && (
-                    <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+                    <div role="status" className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
                       Preparing export package for download.
                     </div>
                   )}
@@ -570,7 +572,7 @@ function ExportWorkspace() {
                 type="button"
                 onClick={handleExport}
                 disabled={exportMutation.isPending || !exportScope.canPrepare}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-5 text-base font-medium text-white transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                className="tactile-press flex h-11 w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-5 text-base font-medium text-[var(--surface-0)] transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
               >
                 <ArrowDownTrayIcon className="h-5 w-5" aria-hidden="true" />
                 {exportScope.actionLabel}
@@ -605,7 +607,7 @@ function ExportEvidenceQueueRecord({
       className={`flex min-w-0 items-start gap-3 border-l-4 py-3 pl-3 pr-2 transition-colors ${
         disabled ? 'cursor-not-allowed' : 'cursor-pointer'
       } ${
-        isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-zinc-100'
+        isSelected ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-[var(--surface-2)]/70'
       }`}
     >
       <input
@@ -613,23 +615,23 @@ function ExportEvidenceQueueRecord({
         checked={isSelected}
         disabled={disabled}
         onChange={(event) => onSelectionChange(record.id, event.target.checked)}
-        className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+        className="mt-1 h-4 w-4 shrink-0 rounded border-[var(--field-border)] text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
       />
       <span className="min-w-0 flex-1">
         <span className="flex items-start justify-between gap-3">
           <span className="truncate text-sm font-medium text-zinc-950">{record.title}</span>
           <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm font-medium ${record.gateClasses}`}>{record.gateLabel}</span>
         </span>
-        <span className="mt-2 flex flex-wrap items-center gap-2">
-          <span className="text-sm text-zinc-500">{record.date}</span>
-          <span className={`rounded-md px-2 py-0.5 text-sm font-medium ${getReviewStatusClasses(record.reviewStatus)}`}>
+        <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="tabular-nums text-zinc-500">{record.date}</span>
+          <span className={`rounded-md px-2 py-0.5 font-medium ${getReviewStatusClasses(record.reviewStatus)}`}>
             {getReviewStatusLabel(record.reviewStatus)}
           </span>
-          <span className={`rounded-md px-2 py-0.5 text-sm font-medium ${getAnalystDispositionClasses(record.analystDisposition)}`}>
+          <span className={`rounded-md px-2 py-0.5 font-medium ${getAnalystDispositionClasses(record.analystDisposition)}`}>
             {getAnalystDispositionLabel(record.analystDisposition)}
           </span>
           {record.threatType ? (
-            <span className="rounded-md bg-zinc-100 px-2 py-0.5 text-sm text-zinc-700">{record.threatType}</span>
+            <span className="text-zinc-500">· {record.threatType}</span>
           ) : null}
         </span>
       </span>

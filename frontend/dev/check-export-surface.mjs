@@ -66,7 +66,12 @@ const expectations = [
 ];
 
 const failures = expectations
-  .filter(({ pattern, absentPattern, source: expectationSource = source }) => (pattern ? !pattern.test(expectationSource) : absentPattern.test(expectationSource)))
+  .filter(({ pattern, absentPattern, source: expectationSource = source }) => (
+    Boolean(
+      (pattern && !pattern.test(expectationSource))
+      || (absentPattern && absentPattern.test(expectationSource)),
+    )
+  ))
   .map(({ name }) => `- ${name}`);
 
 if (failures.length > 0) {

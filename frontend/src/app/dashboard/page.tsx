@@ -19,7 +19,7 @@ import { ActiveBriefingTriage } from '@/components/active-briefing-triage';
 import { AuthGuard } from '@/components/auth-guard';
 import { DashboardBriefingSignals } from '@/components/dashboard-briefing-signals';
 import type { WorkspaceReportMatchCandidate } from '@/lib/public-briefing-signals';
-import { getEvaluationGatePresentation } from '@/lib/report-query';
+import { formatTaxonomyLabel, getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { getAnalystDispositionClasses, getAnalystDispositionLabel } from '@/lib/analyst-disposition';
 
@@ -31,10 +31,6 @@ type ThreatCoverageRow = {
   count: number;
   coveragePercent: number;
 };
-
-function formatThreatCoverageLabel(threatType: string) {
-  return threatType.replace(/_/g, ' ');
-}
 
 function buildThreatCoverageRows(distribution?: Record<string, number>): ThreatCoverageRow[] {
   if (!distribution) {
@@ -50,7 +46,7 @@ function buildThreatCoverageRows(distribution?: Record<string, number>): ThreatC
 
   return entries.map(([threatType, count]) => ({
     threatType,
-    label: formatThreatCoverageLabel(threatType),
+    label: formatTaxonomyLabel(threatType),
     count,
     coveragePercent: maxCount > 0 ? Math.max(8, Math.round((count / maxCount) * 100)) : 0,
   }));
@@ -119,13 +115,13 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
 
   return (
       <div data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-6xl px-6 py-12 lg:px-8">
+        <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <header className="max-w-2xl">
             <p className="text-sm font-medium text-[var(--accent-warm)]">Briefing</p>
-            <h1 className="mt-2 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+            <h1 className="mt-1.5 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
               Your intelligence workspace
             </h1>
-            <p className="mt-3 text-base leading-7 text-zinc-600 sm:text-lg sm:leading-8">
+            <p className="mt-2 text-base leading-7 text-zinc-600">
               Track generated reports, source coverage, and review readiness before opening
               the next investigation.
             </p>
@@ -133,7 +129,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
 
           <section
             data-contract="Action.PrimaryInvestigation.v1"
-            className="mt-7 flex flex-wrap items-center gap-3"
+            className="flex flex-wrap items-center gap-3"
           >
             <Link
               href="/generate"
@@ -144,14 +140,14 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
             </Link>
             <Link
               href="/reports"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
             >
               <MagnifyingGlassIcon className="h-4 w-4" aria-hidden="true" />
               Search and filter reports
             </Link>
             <Link
               href="/reports?review_state=all"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2"
             >
               <DocumentTextIcon className="h-4 w-4" aria-hidden="true" />
               Review saved reports
@@ -162,8 +158,8 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
 
           <ActiveBriefingTriage workspaceReports={workspaceMatchCandidates} />
 
-          <div className="mt-10 grid grid-cols-1 gap-x-8 gap-y-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)]">
-            <section className="min-w-0 border-t border-zinc-200 pt-6">
+          <div className="grid grid-cols-1 gap-x-8 gap-y-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)]">
+            <section className="min-w-0 border-t border-[var(--border)] pt-6">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-base font-semibold text-zinc-950">Review queue</h2>
                 <Link href="/reports?review_state=all" className="text-sm font-medium text-blue-700 hover:underline">
@@ -175,7 +171,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                 {reportsLoading ? (
                   <div className="space-y-3" role="status" aria-label="Loading recent reports">
                     {[...Array(3)].map((_, i) => (
-                      <div key={i} className="h-10 animate-pulse rounded-lg bg-zinc-100" />
+                      <div key={i} className="h-10 animate-pulse rounded-md bg-[var(--surface-2)]" />
                     ))}
                   </div>
                 ) : reportsError ? (
@@ -193,9 +189,11 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                     </button>
                   </div>
                 ) : recentReports?.reports.length ? (
-                  <ul className="divide-y divide-zinc-100">
+                  <ul className="divide-y divide-[var(--border)]">
                     {recentReports.reports.map((report) => {
                       const evaluationGate = getEvaluationGatePresentation(report);
+                      const prioritizeDisposition =
+                        report.review_status === 'reviewable' && report.eligible_for_judgment;
                       return (
                         <li key={report.id} className="py-3 first:pt-0">
                           <div className="flex items-baseline justify-between gap-3">
@@ -208,25 +206,36 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                             </Link>
                             <span className="shrink-0 text-sm text-zinc-500 tabular-nums">{formatRelativeTime(report.created_at)}</span>
                           </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${evaluationGate.classes}`}>
-                              {evaluationGate.value}
-                            </span>
-                            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
-                              {getReviewStatusLabel(report.review_status)}
-                            </span>
-                            {report.eligible_for_judgment ? (
-                              <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
-                                {getAnalystDispositionLabel(report.analyst_disposition)}
-                              </span>
-                            ) : null}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                            {prioritizeDisposition ? (
+                              <>
+                                {report.eligible_for_judgment ? (
+                                  <span className={`rounded-md px-2 py-0.5 font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
+                                    {getAnalystDispositionLabel(report.analyst_disposition)}
+                                  </span>
+                                ) : null}
+                                <span className="text-zinc-600">{getReviewStatusLabel(report.review_status)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className={`rounded-md px-2 py-0.5 font-medium ${getReviewStatusClasses(report.review_status)}`}>
+                                  {getReviewStatusLabel(report.review_status)}
+                                </span>
+                                {report.eligible_for_judgment ? (
+                                  <span className="text-zinc-600">
+                                    {getAnalystDispositionLabel(report.analyst_disposition)}
+                                  </span>
+                                ) : null}
+                              </>
+                            )}
+                            <span className="text-zinc-500 tabular-nums">· {evaluationGate.value}</span>
                           </div>
                         </li>
                       );
                     })}
                   </ul>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center">
+                  <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-8 text-center">
                     <p className="text-sm font-medium text-zinc-950">
                       {(analytics?.summary.total_reports ?? 0) > 0 ? 'No reports need action' : 'No reports yet'}
                     </p>
@@ -247,23 +256,23 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
               </div>
             </section>
 
-            <section data-contract="Dashboard.ThreatCoverageMap.v1" className="min-w-0 border-t border-zinc-200 pt-6">
+            <section data-contract="Dashboard.ThreatCoverageMap.v1" className="min-w-0 border-t border-[var(--border)] pt-6">
               <h2 className="text-base font-semibold text-zinc-950">Coverage map</h2>
               <p className="mt-1 text-sm text-zinc-500">Threat patterns represented in saved reports.</p>
               <div className="mt-4">
                 {analyticsLoading ? (
                   <div className="space-y-3" role="status" aria-label="Loading coverage map">
                     {[...Array(4)].map((_, i) => (
-                      <div key={i} className="h-4 animate-pulse rounded bg-zinc-100" />
+                      <div key={i} className="h-4 animate-pulse rounded bg-[var(--surface-2)]" />
                     ))}
                   </div>
                 ) : threatCoverageRows.length > 0 ? (
                   <div className="space-y-3">
                     {threatCoverageRows.map((row) => (
                       <div key={row.threatType} className="flex items-center justify-between gap-3">
-                        <span className="min-w-0 flex-1 truncate text-sm capitalize text-zinc-700">{row.label}</span>
+                        <span className="min-w-0 flex-1 truncate text-sm text-zinc-700">{row.label}</span>
                         <div className="flex items-center gap-2">
-                          <div className="h-2 w-16 rounded-full bg-zinc-200">
+                          <div className="h-2 w-16 rounded-full bg-[var(--surface-2)]">
                             <div className="h-2 rounded-full bg-blue-600" style={{ width: `${row.coveragePercent}%` }} />
                           </div>
                           <span className="w-8 text-right text-sm font-medium tabular-nums text-zinc-950">{row.count}</span>
@@ -272,7 +281,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center">
+                  <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-8 text-center">
                     <p className="text-sm text-zinc-500">Coverage appears once reports classify threat patterns.</p>
                   </div>
                 )}
@@ -283,7 +292,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
           </div>
 
           {analyticsError && (
-            <div role="alert" className="mt-8 rounded-xl border border-red-200 bg-red-50 p-4">
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
               <p className="text-sm font-medium text-red-900">The briefing could not refresh</p>
               <p className="mt-1 text-sm leading-6 text-red-700">
                 Try again shortly, or continue with saved reports while the data source reconnects.

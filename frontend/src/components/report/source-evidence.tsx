@@ -48,7 +48,11 @@ export function SourceEvidence({
     <section data-contract="Report.SourceEvidence.v1" aria-labelledby="source-evidence-heading">
       <SourceJumpFocus />
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="source-evidence-heading" className="text-base font-semibold text-zinc-950">
+        <h2
+          id="source-evidence-heading"
+          tabIndex={-1}
+          className="scroll-mt-4 text-base font-semibold text-zinc-950 focus:outline-none"
+        >
           {heading}
         </h2>
         <span className="text-sm text-zinc-500">
@@ -59,11 +63,15 @@ export function SourceEvidence({
       </div>
 
       {attributionStatus === 'attributed' ? (
-        <p className="mt-2 text-sm leading-6 text-emerald-700">
+        <p
+          className="mt-2 text-sm leading-6 text-emerald-700"
+          data-attribution-schema={attributionVersion ?? undefined}
+          title={attributionVersion ? `Attribution schema ${attributionVersion}` : undefined}
+        >
           {attributionVersion === '5'
             ? evidenceAdmissibility?.status === 'passed'
-              ? 'Attribution schema 5 links claims to captured passages. Check the wording and scope against each source.'
-              : 'Attribution schema 5 records captured passages. See the separate evidence check below.'
+              ? 'Claims link directly to captured source passages. Check wording and scope against each source.'
+              : 'Captured source passages are recorded below. Review the separate evidence check before reuse.'
             : `Selected high-risk claims link to this source ledger through legacy attribution schema ${attributionVersion ?? '2'}.`}
         </p>
       ) : attributionStatus === 'unattributed' ? (
@@ -77,8 +85,12 @@ export function SourceEvidence({
       ) : null}
 
       {evidenceAdmissibility?.status === 'passed' ? (
-        <p className="mt-2 text-sm leading-6 text-emerald-700">
-          Operational evidence checks passed under admissibility schema {evidenceAdmissibility.schema_version}.
+        <p
+          className="mt-2 text-sm leading-6 text-emerald-700"
+          data-admissibility-schema={evidenceAdmissibility.schema_version}
+          title={`Admissibility schema ${evidenceAdmissibility.schema_version}`}
+        >
+          Operational source and indicator checks passed.
         </p>
       ) : evidenceAdmissibility?.status === 'blocked' ? (
         <p className="mt-2 text-sm leading-6 text-red-700">
@@ -170,7 +182,7 @@ export function SourceEvidence({
       )}
 
       {nonOperationalSources.length > 0 ? (
-        <div className="mt-6 border-t border-zinc-200 pt-5">
+        <div className="mt-6 border-t border-[var(--border)] pt-5">
           <h3 className="text-sm font-semibold text-zinc-950">
             Not used as operational evidence
           </h3>
@@ -205,7 +217,7 @@ export function SourceEvidence({
       ) : null}
 
       {contextIndicators.length > 0 ? (
-        <div className="mt-6 border-t border-zinc-200 pt-5">
+        <div className="mt-6 border-t border-[var(--border)] pt-5">
           <h3 className="text-sm font-semibold text-zinc-950">Environment context required</h3>
           <ul className="mt-2 space-y-2 text-sm leading-6 text-amber-900">
             {contextIndicators.map((indicator) => (
@@ -218,7 +230,7 @@ export function SourceEvidence({
       ) : null}
 
       {excludedIndicators.length > 0 ? (
-        <div className="mt-6 border-t border-zinc-200 pt-5">
+        <div className="mt-6 border-t border-[var(--border)] pt-5">
           <h3 className="text-sm font-semibold text-zinc-950">
             Not used as operational indicators
           </h3>

@@ -123,6 +123,30 @@ test('resolved authenticated session on /sample renders workspace controls inste
   assert.doesNotMatch(mobileHtml, /Workspace access/);
   assert.match(mobileHtml, /Sign out/);
   assert.doesNotMatch(mobileHtml, />Sign in<|>Sign up<|Resolving account session|Resolving workspace session/);
+
+  const reportsNav = renderNavigation({
+    pathname: '/reports/record-42',
+    loading: false,
+    user: analyst,
+  });
+  assert.match(reportsNav.desktopHtml, /<a\b[^>]*aria-current="page"[^>]*href="\/reports"[^>]*>Reports<\/a>/);
+  assert.match(reportsNav.desktopHtml, /href="\/generate"[\s\S]*>Generate<\/span><\/a>/);
+  assert.doesNotMatch(reportsNav.desktopHtml, /border-b-2/);
+  assert.match(reportsNav.mobileHtml, /href="\/generate"[\s\S]*>Generate<\/span><\/a>/);
+
+  const generateNav = renderNavigation({
+    pathname: '/generate',
+    loading: false,
+    user: analyst,
+  });
+  assert.match(
+    generateNav.desktopHtml,
+    /<a\b[^>]*aria-current="page"[^>]*border-\[var\(--accent-warm\)\][^>]*href="\/generate"[^>]*>[\s\S]*?Generate<\/span><\/a>/,
+  );
+  assert.match(
+    generateNav.mobileHtml,
+    /<a\b[^>]*aria-current="page"[^>]*border-\[var\(--accent-warm\)\][^>]*href="\/generate"[^>]*>[\s\S]*?Generate<\/span><\/a>/,
+  );
 });
 
 test('workspace shell routes keep the loading status in desktop and mobile without flashing public auth controls', () => {

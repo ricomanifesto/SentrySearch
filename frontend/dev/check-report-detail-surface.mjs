@@ -19,6 +19,10 @@ const sourceEvidenceSource = await readFile(
   resolve(here, '../src/components/report/source-evidence.tsx'),
   'utf8',
 );
+const inspectionLayoutSource = await readFile(
+  resolve(here, '../src/components/report/report-inspection-layout.tsx'),
+  'utf8',
+);
 const reportStatusSource = await readFile(
   resolve(here, '../src/lib/report-status.ts'),
   'utf8',
@@ -110,7 +114,7 @@ const expectations = [
   { name: 'keeps accessible report error semantics', pattern: /role="alert"/ },
   { name: 'uses non-leaky report detail error copy', pattern: /This saved record could not be opened/ },
   { name: 'does not render raw loading errors', absentPattern: /error\.message|error\?\.message|String\(error\)/ },
-  { name: 'keeps mobile overflow guarded', pattern: /overflow-x-hidden/ },
+  { name: 'keeps mobile overflow guarded with overflow-x-clip so sticky rail remains pinned', pattern: /overflow-x-clip/, absentPattern: /overflow-x-hidden/ },
   { name: 'removes generic not-found heading', absentPattern: /Report Not Found/ },
   { name: 'removes generic report detail heading', absentPattern: />Report Details</ },
   { name: 'does not keep one-off report detail shell colors', absentPattern: /#f7f7f3|#6f755f|#d8d9ce|bg-slate-50/ },
@@ -122,12 +126,18 @@ const expectations = [
   { name: 'disables handoff unless the backend marks the current vintage eligible', pattern: /if \(!report\?\.markdown_content \|\| !report\.eligible_for_handoff\) return;[\s\S]*disabled=\{!report\.markdown_content \|\| !report\.eligible_for_handoff\}/ },
   { name: 'explains why handoff remains disabled', pattern: /Handoff stays disabled until the current evidence-safe evaluation is accepted/ },
   { name: 'does not use fonts below the legible minimum', absentPattern: /text-xs|text-\[11px\]/ },
+  { name: 'uses the shared two-column desktop inspection split and sticky outline rail', pattern: /<ReportInspectionSplit>[\s\S]*<ReportInspectionMain>[\s\S]*<ReportInspectionRail/ },
+  { name: 'declares the shared desktop inspection split and outline tree contracts', source: inspectionLayoutSource, pattern: /data-contract="Report\.InspectionSplit\.v1"[\s\S]*xl:grid-cols-\[minmax\(0,1fr\)_21rem\][\s\S]*xl:sticky xl:top-20[\s\S]*data-contract="Report\.OutlineTree\.v1"/ },
+  { name: 'uses human provenance labels instead of raw schema 5 or admissibility schema strings in visible copy', source: sourceEvidenceSource, absentPattern: /Attribution schema 5 links|Attribution schema 5 records|under admissibility schema/ },
   { name: 'does not use gradient backgrounds', absentPattern: /bg-gradient/ },
 ];
 
 const failures = expectations
   .filter(({ pattern, absentPattern, source: expectationSource = source }) => (
-    pattern ? !pattern.test(expectationSource) : absentPattern.test(expectationSource)
+    Boolean(
+      (pattern && !pattern.test(expectationSource))
+      || (absentPattern && absentPattern.test(expectationSource)),
+    )
   ))
   .map(({ name }) => `- ${name}`);
 

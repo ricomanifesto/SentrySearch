@@ -9,6 +9,13 @@ export type SourceTargetElement = {
   removeAttribute: (name: string) => void;
 };
 
+export type SourceScrollContainer = {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  getBoundingClientRect: () => { top: number; bottom: number };
+};
+
 export type ActiveFocusLike = {
   id?: string;
 } | null;
@@ -16,6 +23,7 @@ export type ActiveFocusLike = {
 export type SourceFocusEnvironment = {
   getElementById: (id: string) => SourceTargetElement | null;
   getActiveSources: () => Array<{ removeAttribute: (name: string) => void }>;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   activeElement: ActiveFocusLike;
   body: ActiveFocusLike;
   documentElement: ActiveFocusLike;
@@ -31,6 +39,7 @@ export type SourceFocusOutcome = 'focused' | 'highlighted-only' | 'cleared' | 'm
 export type SourceRecheckEnvironment = {
   currentHash: string;
   getElementById: (id: string) => SourceTargetElement | null;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   activeElement: ActiveFocusLike;
   viewportHeight: number;
   margin?: number;
@@ -47,6 +56,7 @@ type ListenerRegistrar = (
 export type SourceRecheckSchedulerHost<TTimer = ReturnType<typeof setTimeout> | number> = {
   getHash: () => string;
   getElementById: (id: string) => SourceTargetElement | null;
+  getScrollContainer?: (target: SourceTargetElement) => SourceScrollContainer | null;
   getActiveElement: () => ActiveFocusLike;
   getViewportHeight: () => number;
   readyState: string;
@@ -81,13 +91,99 @@ export function canSafelyFocusOnInitialArrival(
   return typeof activeElement.id === 'string' && activeElement.id.startsWith('source-S');
 }
 
+export function findScrollableAncestor(element: unknown): SourceScrollContainer | null {
+  if (typeof window === 'undefined' || !(element instanceof HTMLElement)) {
+    return null;
+  }
+  let current = element.parentElement;
+  let stickyAncestor: SourceScrollContainer | null = null;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const style = window.getComputedStyle(current);
+    if (
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current;
+    }
+    if (!stickyAncestor && style.position === 'sticky') {
+      stickyAncestor = current;
+    }
+    current = current.parentElement;
+  }
+  return stickyAncestor;
+}
+
+export function isScrollContainerInViewport(
+  scrollContainer: SourceScrollContainer | null | undefined,
+  viewportHeight: number,
+  margin = 16,
+): boolean {
+  if (!scrollContainer) {
+    return false;
+  }
+  const containerRect = scrollContainer.getBoundingClientRect();
+  return containerRect.bottom > margin && containerRect.top < viewportHeight - margin;
+}
+
 export function scrollSourceIntoViewIfClipped(
   target: Pick<SourceTargetElement, 'getBoundingClientRect' | 'scrollIntoView'>,
   viewportHeight: number,
   margin = 16,
+  scrollContainer?: SourceScrollContainer | null,
+  alignToTop = false,
 ): boolean {
   const rect = target.getBoundingClientRect();
-  if (rect.top < margin) {
+
+  if (scrollContainer && isScrollContainerInViewport(scrollContainer, viewportHeight, margin)) {
+    if (scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+      // Non-overflowing pinned rail already visible in viewport: avoid yanking window scroll
+      // when the target itself already sits within the viewport bounds.
+      if (rect.top >= margin && rect.bottom <= viewportHeight - margin) {
+        return false;
+      }
+    } else {
+      const containerRect = scrollContainer.getBoundingClientRect();
+      const visibleTop = Math.max(margin, containerRect.top + margin);
+      const visibleBottom = Math.min(viewportHeight - margin, containerRect.bottom - margin);
+      const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+      const beforeScrollTop = scrollContainer.scrollTop;
+      let desiredDelta = 0;
+
+      if (alignToTop) {
+        if (Math.abs(rect.top - visibleTop) > 1) {
+          desiredDelta = rect.top - visibleTop;
+        }
+      } else if (rect.top < visibleTop) {
+        desiredDelta = rect.top - visibleTop;
+      } else if (rect.bottom > visibleBottom) {
+        desiredDelta = rect.bottom - visibleBottom;
+      }
+
+      let appliedDelta = 0;
+      if (desiredDelta !== 0) {
+        const nextScrollTop = Math.min(maxScrollTop, Math.max(0, beforeScrollTop + desiredDelta));
+        scrollContainer.scrollTop = nextScrollTop;
+        appliedDelta = nextScrollTop - beforeScrollTop;
+      }
+
+      const predictedTop = rect.top - appliedDelta;
+      const predictedBottom = rect.bottom - appliedDelta;
+      if (predictedTop >= margin && predictedBottom <= viewportHeight - margin) {
+        return appliedDelta !== 0;
+      }
+      // Clamping scrollContainer.scrollTop still left the target outside the viewport (for
+      // example, an unpinned sticky rail whose bottom extends past viewportHeight at scrollY=0).
+      // Fall through to window scroll so the target becomes fully visible on the first jump.
+      if (predictedTop < margin) {
+        target.scrollIntoView({ block: 'start', behavior: 'auto' });
+        return true;
+      }
+      target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      return true;
+    }
+  }
+
+  if (alignToTop || rect.top < margin) {
     target.scrollIntoView({ block: 'start', behavior: 'auto' });
     return true;
   }
@@ -126,7 +222,8 @@ export function focusSourceTarget(
     return 'highlighted-only';
   }
 
-  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin);
+  const scrollContainer = env.getScrollContainer?.(target) ?? null;
+  scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer);
   target.focus({ preventScroll: true });
   return 'focused';
 }
@@ -145,7 +242,8 @@ export function recheckInitialSourceVisibility(
     return 'skipped';
   }
 
-  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin)
+  const scrollContainer = env.getScrollContainer?.(target) ?? null;
+  return scrollSourceIntoViewIfClipped(target, env.viewportHeight, env.margin, scrollContainer)
     ? 'scrolled'
     : 'visible';
 }
@@ -207,6 +305,7 @@ export function scheduleInitialSourceRecheck<TTimer = ReturnType<typeof setTimeo
       const outcome = recheckInitialSourceVisibility(initialHash, {
         currentHash: host.getHash(),
         getElementById: host.getElementById,
+        getScrollContainer: host.getScrollContainer,
         activeElement: host.getActiveElement(),
         viewportHeight: host.getViewportHeight(),
         margin: host.margin,

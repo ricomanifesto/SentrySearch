@@ -56,6 +56,12 @@ import { useAuth } from '@/contexts/auth-context';
 import { AuthGuard } from '@/components/auth-guard';
 import { BriefingExports } from '@/components/report/briefing-exports';
 import { ExecutiveBriefing } from '@/components/report/executive-briefing';
+import {
+  ReportInspectionMain,
+  ReportInspectionRail,
+  ReportInspectionSplit,
+  type ReportOutlineGroup,
+} from '@/components/report/report-inspection-layout';
 import { ReportNarrative } from '@/components/report/report-narrative';
 import { SourceEvidence } from '@/components/report/source-evidence';
 import { GenerationProgress } from '@/components/report/generation-progress';
@@ -556,7 +562,7 @@ function DeleteReportDialog({
     <Dialog open={open} onClose={() => { if (!pending) onClose(); }} className="relative z-50">
       <div className="fixed inset-0 bg-zinc-950/40" aria-hidden="true" />
       <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
-        <DialogPanel className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl">
+        <DialogPanel className="w-full max-w-md rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-6 shadow-xl">
           <DialogTitle className="text-xl font-semibold text-zinc-950">Delete this report?</DialogTitle>
           <p className="mt-3 text-sm leading-6 text-zinc-600">
             The saved record and review history for {toolName} will be permanently removed.
@@ -574,7 +580,7 @@ function DeleteReportDialog({
               type="button"
               disabled={pending}
               onClick={onDelete}
-              className="inline-flex h-10 items-center justify-center rounded-lg bg-red-700 px-4 text-sm font-medium text-white transition-colors hover:bg-red-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:pointer-events-none disabled:opacity-50"
+              className="inline-flex h-10 items-center justify-center rounded-md bg-red-700 px-4 text-sm font-medium text-white transition-colors hover:bg-red-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:pointer-events-none disabled:opacity-50"
             >
               {pending ? 'Deleting report…' : 'Delete permanently'}
             </button>
@@ -586,7 +592,7 @@ function DeleteReportDialog({
 }
 
 const secondaryButtonClass =
-  'inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:pointer-events-none disabled:opacity-50';
+  'inline-flex h-10 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] disabled:pointer-events-none disabled:opacity-50';
 
 export default function ReportDetailPage() {
   const params = useParams();
@@ -811,17 +817,17 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
   switch (viewState.kind) {
     case 'loading':
       return (
-        <div className="overflow-x-hidden bg-[var(--surface-0)]">
-          <div className="mx-auto max-w-5xl px-5 py-6 lg:px-8" role="status" aria-label="Loading report record">
+        <div className="overflow-x-clip bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8" role="status" aria-label="Loading report record">
             <div className="animate-pulse space-y-5">
-              <div className="h-4 w-40 rounded bg-zinc-200" />
-              <div className="h-10 w-2/3 rounded bg-zinc-200" />
+              <div className="h-4 w-40 rounded bg-[var(--surface-2)]" />
+              <div className="h-10 w-2/3 rounded bg-[var(--surface-2)]" />
               <div className="grid gap-4 sm:grid-cols-4">
                 {[...Array(4)].map((_, i) => (
-                  <div key={i} className="h-20 rounded-lg bg-zinc-100" />
+                  <div key={i} className="h-20 rounded-md bg-[var(--surface-2)]" />
                 ))}
               </div>
-              <div className="h-80 rounded-xl bg-zinc-100" />
+              <div className="h-80 rounded-lg bg-[var(--surface-2)]" />
             </div>
           </div>
         </div>
@@ -829,10 +835,10 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
     case 'unavailable':
       return (
-        <div className="overflow-x-hidden bg-[var(--surface-0)]">
-          <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
-            <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center" role="alert">
-              <h1 className="text-2xl font-semibold text-red-900">Report record unavailable</h1>
+        <div className="overflow-x-clip bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+            <div className="mx-auto max-w-2xl rounded-lg border border-red-200 bg-red-50 px-6 py-10 text-center" role="alert">
+              <h1 className="font-display text-2xl font-medium text-red-900">Report record unavailable</h1>
               <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
                 This saved record could not be opened. Return to the review queue and try another report.
               </p>
@@ -846,25 +852,27 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
 
     case 'generating':
       return (
-        <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
-          <div className="mx-auto max-w-3xl px-6 py-16 lg:px-8">
-            <Link href="/reports" className="inline-flex items-center gap-1.5 text-sm text-zinc-500 transition-colors hover:text-zinc-800">
-              <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
-              Back to review queue
-            </Link>
-            {viewState.pollError ? (
-              <div
-                role="status"
-                className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-              >
-                Unable to refresh live status right now. Showing the last loaded stage while polling retries.
-              </div>
-            ) : null}
-            <GenerationProgress
-              toolName={viewState.report.tool_name}
-              stage={viewState.stage}
-              elapsedSeconds={elapsedSeconds}
-            />
+        <div data-surface="report-detail-record" className="overflow-x-clip bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+            <div className="mx-auto max-w-3xl">
+              <Link href="/reports" className="inline-flex items-center gap-1.5 text-sm text-zinc-500 transition-colors hover:text-zinc-800">
+                <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
+                Back to review queue
+              </Link>
+              {viewState.pollError ? (
+                <div
+                  role="status"
+                  className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+                >
+                  Unable to refresh live status right now. Showing the last loaded stage while polling retries.
+                </div>
+              ) : null}
+              <GenerationProgress
+                toolName={viewState.report.tool_name}
+                stage={viewState.stage}
+                elapsedSeconds={elapsedSeconds}
+              />
+            </div>
           </div>
         </div>
       );
@@ -877,49 +885,51 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
       );
       return (
         <>
-        <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
-          <div className="mx-auto max-w-2xl px-6 py-16 lg:px-8">
-            <section
-              data-contract="Report.GenerationFailed.v1"
-              className="rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center"
-              role="alert"
-            >
-              <p className="text-sm font-medium text-red-800">{report.tool_name}</p>
-              <h1 className="mt-2 text-2xl font-semibold text-red-900">{failurePresentation.heading}</h1>
-              <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
-                {generationFailureSentence(report.generation_failure_stage)}{' '}{failurePresentation.detail}
-              </p>
-              <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
-                <button
-                  type="button"
-                  onClick={() => router.push(`/generate?target=${encodeURIComponent(report.tool_name)}`)}
-                  className={secondaryButtonClass}
-                >
-                  {failurePresentation.retryLabel}
-                </button>
-                <button type="button" onClick={() => router.push('/reports?review_state=generation_failed')} className={secondaryButtonClass}>
-                  View failed runs
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDelete}
-                  className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-4 text-sm font-medium text-red-700 hover:bg-red-100"
-                >
-                  <TrashIcon className="h-4 w-4" aria-hidden="true" />
-                  Delete failed record
-                </button>
-              </div>
-            </section>
-            {['evidence_inadmissible', 'evidence_incomplete'].includes(report.generation_error_code ?? '')
-              && report.evidence_admissibility ? (
-              <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 text-left">
-                <SourceEvidence
-                  heading="Evidence gate audit"
-                  sources={[]}
-                  evidenceAdmissibility={report.evidence_admissibility}
-                />
-              </div>
-            ) : null}
+        <div data-surface="report-detail-record" className="overflow-x-clip bg-[var(--surface-0)]">
+          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+            <div className="mx-auto max-w-2xl">
+              <section
+                data-contract="Report.GenerationFailed.v1"
+                className="rounded-lg border border-red-200 bg-red-50 px-6 py-10 text-center"
+                role="alert"
+              >
+                <p className="text-sm font-medium text-red-800">{report.tool_name}</p>
+                <h1 className="mt-2 font-display text-2xl font-medium text-red-900">{failurePresentation.heading}</h1>
+                <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-red-700">
+                  {generationFailureSentence(report.generation_failure_stage)}{' '}{failurePresentation.detail}
+                </p>
+                <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={() => router.push(`/generate?target=${encodeURIComponent(report.tool_name)}`)}
+                    className={secondaryButtonClass}
+                  >
+                    {failurePresentation.retryLabel}
+                  </button>
+                  <button type="button" onClick={() => router.push('/reports?review_state=generation_failed')} className={secondaryButtonClass}>
+                    View failed runs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-red-300 bg-[var(--surface-1)] px-4 text-sm font-medium text-red-700 hover:bg-red-100"
+                  >
+                    <TrashIcon className="h-4 w-4" aria-hidden="true" />
+                    Delete failed record
+                  </button>
+                </div>
+              </section>
+              {['evidence_inadmissible', 'evidence_incomplete'].includes(report.generation_error_code ?? '')
+                && report.evidence_admissibility ? (
+                <div className="mt-6 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-5 text-left">
+                  <SourceEvidence
+                    heading="Evidence gate audit"
+                    sources={[]}
+                    evidenceAdmissibility={report.evidence_admissibility}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
         <DeleteReportDialog
@@ -997,7 +1007,7 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           ? 'Deterministic evidence checks blocked this record from operational reuse.'
           : 'This retained record predates deterministic evidence-admissibility checks.',
       status: report.evidence_admissibility_status === 'passed'
-        ? `Passed · schema ${report.evidence_admissibility_version ?? '1'}`
+        ? 'Passed'
         : report.evidence_admissibility_status === 'blocked'
           ? 'Blocked'
           : 'Legacy · not assessed',
@@ -1005,10 +1015,28 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
     },
   ];
 
+  const outlineGroups: ReportOutlineGroup[] = [
+    {
+      id: 'intelligence-narrative',
+      label: 'Read narrative',
+      children: sectionLinks,
+    },
+    { id: 'briefing', label: 'Briefing' },
+    { id: 'review-controls', label: 'Review and export' },
+    { id: 'source-evidence-heading', label: 'Review sources' },
+    ...(contentParts.appendices
+      ? [{
+          id: 'evaluation-appendix',
+          label: 'Inspect evaluation',
+          onSelect: () => setOpenedAppendixReportId(reportId),
+        }]
+      : []),
+  ];
+
   return (
     <>
-    <div data-surface="report-detail-record" className="overflow-x-hidden bg-[var(--surface-0)]">
-      <div className="mx-auto max-w-5xl px-5 py-6 lg:px-8">
+    <div data-surface="report-detail-record" className="overflow-x-clip bg-[var(--surface-0)]">
+      <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
         {isFixtureRecord ? (
           <span data-contract="Report.LocalVisualFixture.v1" className="sr-only">Local report detail visual fixture</span>
         ) : null}
@@ -1035,8 +1063,8 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           handoffEligible={report.eligible_for_handoff}
         />
 
-        <details className="mt-3 border-b border-zinc-200 pb-3">
-          <summary className="cursor-pointer text-sm font-medium leading-5 text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <details className="mt-3 border-b border-[var(--border)] pb-3 xl:hidden">
+          <summary className="cursor-pointer text-sm font-medium leading-5 text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]">
             {sectionLinks.length > 0 ? (
               <>Report outline · {sectionLinks.length} sections</>
             ) : 'Report outline'}
@@ -1068,224 +1096,236 @@ function ReportDetailContent({ fixtureReport }: { fixtureReport?: ReportDetail }
           ) : null}
         </details>
 
-        <section id="intelligence-narrative" tabIndex={-1} className="max-w-3xl scroll-mt-6">
-          <h2 className="sr-only">Intelligence narrative</h2>
-          {report.markdown_content ? (
-            <ReportNarrative
-              markdown={contentParts.narrative}
-              claimAttributions={report.claim_attributions}
-            />
-          ) : (
-            <div className="mt-4 rounded-lg border border-dashed border-zinc-300 px-5 py-8 text-center">
-              <p className="text-sm font-medium text-zinc-950">Narrative unavailable</p>
-              <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-zinc-500">
-                This record has no saved narrative. Use the structured extraction data and tags for review context.
-              </p>
-            </div>
-          )}
-        </section>
-
-        <ExecutiveBriefing briefing={briefing} />
-
-        <h2 id="review-controls" className="mt-8 scroll-mt-6 font-display text-2xl font-medium text-zinc-950">Review and export</h2>
-        <div className="mt-4">
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleDownload}
-              disabled={!report.markdown_content || !report.eligible_for_handoff}
-              aria-describedby={!report.eligible_for_handoff ? 'handoff-eligibility-note' : undefined}
-              className={secondaryButtonClass}
-            >
-              <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
-              Download markdown
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              disabled={isFixtureRecord || deleteMutation.isPending}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-4 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300 disabled:pointer-events-none disabled:opacity-50"
-            >
-              <TrashIcon className="h-4 w-4" aria-hidden="true" />
-              Delete record
-            </button>
-          </div>
-          {!report.eligible_for_handoff ? (
-            <p id="handoff-eligibility-note" className="mt-2 text-sm leading-5 text-amber-800">
-              Handoff stays disabled until the current evidence-safe evaluation is accepted.
-            </p>
-          ) : null}
-        </div>
-
-        {report.review_status === 'needs_attention' && attentionSummary ? (
-          <ReviewAttentionDetails attention={attentionSummary} />
-        ) : null}
-
-        <dl
-          data-contract="Report.RecordSummarySignals.v1"
-          className="mt-8 grid gap-6 border-y border-zinc-200 py-6 sm:grid-cols-2 xl:grid-cols-4"
-        >
-          {recordSummarySignals.map((signal) => (
-            <div key={signal.label} className="min-w-0">
-              <dt className="text-sm text-zinc-500">{signal.label}</dt>
-              <dd className="mt-1 truncate text-base font-semibold tabular-nums text-zinc-950">{signal.value}</dd>
-              <dd className="mt-0.5 text-sm tabular-nums text-zinc-500">{signal.detail}</dd>
-            </div>
-          ))}
-        </dl>
-
-        <RouteProvenance
-          generationRoute={report.generation_route}
-          researchRoute={report.research_route}
-          synthesisRoute={report.synthesis_route}
-          evaluationRoute={report.evaluation_route}
-        />
-
-        <AnalystDispositionPanel
-          key={`${report.evaluation_attempts}-${report.current_disposition?.id ?? 'unreviewed'}`}
-          report={report}
-          disabled={isFixtureRecord}
-          pending={dispositionMutation.isPending}
-          failed={judgmentRefused}
-          unconfirmed={!dispositionMutation.isPending && unconfirmedJudgment !== null}
-          reevaluationPending={evaluationMutation.isPending}
-          onRecord={(disposition, note) => dispositionMutation.mutate(prepareJudgmentAttempt(
-            { evaluationAttempt: report.evaluation_attempts, disposition, note },
-            unconfirmedJudgment,
-          ))}
-          onReevaluate={() => evaluationMutation.mutate()}
-        />
-
-        {!isFixtureRecord && report.eligible_for_handoff && (
-          <div className="mt-6">
-            <BriefingExports key={report.id} report={report} />
-          </div>
-        )}
-
-        {report.status === 'completed' && report.web_sources.length > 0 ? (
-          <section
-            data-contract="Report.SourceLeadsExport.v1"
-            className="mt-6 rounded-md border border-[var(--border)] bg-[var(--surface-1)] p-4"
-          >
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-zinc-950">Claims-free source leads</p>
-                <p className="mt-1 text-sm leading-6 text-zinc-600">
-                  Export canonical discovery URLs and deterministic gate-remediation guidance without unverified narrative claims. Remains available even when full report handoff is disabled.
-                </p>
-              </div>
-              <div className="flex shrink-0 flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadSourceLeads('json')}
-                  disabled={sourceLeadsPending}
-                  className={secondaryButtonClass}
-                >
-                  <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
-                  Source leads (JSON)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadSourceLeads('markdown')}
-                  disabled={sourceLeadsPending}
-                  className={secondaryButtonClass}
-                >
-                  <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
-                  Source leads (Markdown)
-                </button>
-              </div>
-            </div>
-            {sourceLeadsError ? (
-              <p className="mt-3 text-sm text-red-700" role="alert">
-                Source leads could not be exported right now. Try again shortly.
-              </p>
-            ) : null}
-          </section>
-        ) : null}
-
-        {report.search_tags && report.search_tags.length > 0 && (
-          <div className="mt-6 flex flex-wrap gap-2">
-            {report.search_tags.map((tag, index) => (
-              <span key={index} className="rounded-md bg-zinc-100 px-2 py-1 text-sm text-zinc-700">{tag}</span>
-            ))}
-          </div>
-        )}
-
-        <aside id="source-evidence" className="mt-8 min-w-0 scroll-mt-6 space-y-4">
-          <section className="border-t border-zinc-200 pt-5">
-            <SourceEvidence
-              sources={report.web_sources}
-              summaries={sourceSummaries(briefing.findings)}
-              attributionStatus={report.claim_attribution_status}
-              attributionVersion={report.claim_attribution_version}
-              evidenceAdmissibility={report.evidence_admissibility}
-            />
-          </section>
-          <section data-contract="Report.SourceReviewChecklist.v1" className="border-t border-zinc-200 pt-5">
-            <h2 className="text-base font-semibold text-zinc-950">Review readiness</h2>
-            <p className="mt-1 text-sm leading-6 text-zinc-500">
-              Use these signals to review the narrative, sources, and extraction data.
-            </p>
-            <div className="mt-4 space-y-3">
-              {sourceReviewChecklist.map((item) => (
-                <div key={item.label}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-medium text-zinc-950">{item.label}</h3>
-                    <span className={`rounded-md px-2 py-0.5 text-sm font-medium ${item.ready ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}`}>
-                      {item.status}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm leading-6 text-zinc-500">{item.description}</p>
+        <ReportInspectionSplit>
+          <ReportInspectionMain>
+            <section id="intelligence-narrative" tabIndex={-1} className="max-w-3xl scroll-mt-6">
+              <h2 className="sr-only">Intelligence narrative</h2>
+              {report.markdown_content ? (
+                <ReportNarrative
+                  markdown={contentParts.narrative}
+                  claimAttributions={report.claim_attributions}
+                />
+              ) : (
+                <div className="mt-4 rounded-lg border border-dashed border-[var(--border-strong)] px-5 py-8 text-center">
+                  <p className="text-sm font-medium text-zinc-950">Narrative unavailable</p>
+                  <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-zinc-500">
+                    This record has no saved narrative. Use the structured extraction data and tags for review context.
+                  </p>
                 </div>
-              ))}
-            </div>
-          </section>
-          <div className="flex flex-wrap gap-4 text-sm font-medium text-blue-700">
-            <a className="hover:underline" href="#intelligence-narrative">Back to narrative</a>
-            <a className="hover:underline" href="#briefing">Back to briefing</a>
-          </div>
-        </aside>
+              )}
+            </section>
 
-        {contentParts.appendices ? (
-          <details
-            id="evaluation-appendix"
-            open={appendixOpen}
-            onToggle={(event) => setOpenedAppendixReportId(event.currentTarget.open ? reportId : null)}
-            className="mt-10 scroll-mt-6 border-y border-zinc-200 py-6"
-          >
-            <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-              Evaluation details
-            </summary>
-            {appendixOpen ? (
-              <>
-                <p className="mt-2 text-sm leading-6 text-zinc-500">
-                  Inspect section check results and recommendations separately from the operational narrative.
+            <ExecutiveBriefing briefing={briefing} />
+
+            <section className="space-y-6">
+              <div>
+                <h2 id="review-controls" className="scroll-mt-6 font-display text-2xl font-medium text-zinc-950">Review and export</h2>
+                <div className="mt-4">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      disabled={!report.markdown_content || !report.eligible_for_handoff}
+                      aria-describedby={!report.eligible_for_handoff ? 'handoff-eligibility-note' : undefined}
+                      className={secondaryButtonClass}
+                    >
+                      <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                      Download markdown
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDelete}
+                      disabled={isFixtureRecord || deleteMutation.isPending}
+                      className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-red-200 bg-[var(--surface-1)] px-4 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300 disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <TrashIcon className="h-4 w-4" aria-hidden="true" />
+                      Delete record
+                    </button>
+                  </div>
+                  {!report.eligible_for_handoff ? (
+                    <p id="handoff-eligibility-note" className="mt-2 text-sm leading-5 text-amber-800">
+                      Handoff stays disabled until the current evidence-safe evaluation is accepted.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              {report.review_status === 'needs_attention' && attentionSummary ? (
+                <ReviewAttentionDetails attention={attentionSummary} />
+              ) : null}
+
+              <dl
+                data-contract="Report.RecordSummarySignals.v1"
+                className="grid gap-6 border-y border-[var(--border)] py-5 sm:grid-cols-2 xl:grid-cols-4"
+              >
+                {recordSummarySignals.map((signal) => (
+                  <div key={signal.label} className="min-w-0">
+                    <dt className="text-sm text-zinc-500">{signal.label}</dt>
+                    <dd className="mt-1 truncate text-base font-semibold tabular-nums text-zinc-950">{signal.value}</dd>
+                    <dd className="mt-0.5 text-sm tabular-nums text-zinc-500">{signal.detail}</dd>
+                  </div>
+                ))}
+              </dl>
+
+              <RouteProvenance
+                generationRoute={report.generation_route}
+                researchRoute={report.research_route}
+                synthesisRoute={report.synthesis_route}
+                evaluationRoute={report.evaluation_route}
+              />
+
+              <AnalystDispositionPanel
+                key={`${report.evaluation_attempts}-${report.current_disposition?.id ?? 'unreviewed'}`}
+                report={report}
+                disabled={isFixtureRecord}
+                pending={dispositionMutation.isPending}
+                failed={judgmentRefused}
+                unconfirmed={!dispositionMutation.isPending && unconfirmedJudgment !== null}
+                reevaluationPending={evaluationMutation.isPending}
+                onRecord={(disposition, note) => dispositionMutation.mutate(prepareJudgmentAttempt(
+                  { evaluationAttempt: report.evaluation_attempts, disposition, note },
+                  unconfirmedJudgment,
+                ))}
+                onReevaluate={() => evaluationMutation.mutate()}
+              />
+
+              {!isFixtureRecord && report.eligible_for_handoff && (
+                <div>
+                  <BriefingExports key={report.id} report={report} />
+                </div>
+              )}
+
+              {report.status === 'completed' && report.web_sources.length > 0 ? (
+                <section
+                  data-contract="Report.SourceLeadsExport.v1"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] p-4"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-950">Claims-free source leads</p>
+                      <p className="mt-1 text-sm leading-6 text-zinc-600">
+                        Export canonical discovery URLs and deterministic gate-remediation guidance without unverified narrative claims. Remains available even when full report handoff is disabled.
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadSourceLeads('json')}
+                        disabled={sourceLeadsPending}
+                        className={secondaryButtonClass}
+                      >
+                        <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                        Source leads (JSON)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadSourceLeads('markdown')}
+                        disabled={sourceLeadsPending}
+                        className={secondaryButtonClass}
+                      >
+                        <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                        Source leads (Markdown)
+                      </button>
+                    </div>
+                  </div>
+                  {sourceLeadsError ? (
+                    <p className="mt-3 text-sm text-red-700" role="alert">
+                      Source leads could not be exported right now. Try again shortly.
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {report.search_tags && report.search_tags.length > 0 && (
+                <p className="text-sm text-zinc-600">
+                  <span className="font-medium text-zinc-800">Tags</span> · {report.search_tags.join(' · ')}
                 </p>
-                <ReportNarrative markdown={contentParts.appendices} />
-              </>
-            ) : null}
-          </details>
-        ) : null}
+              )}
 
-        {report.threat_data && (
-          <details
-            open={threatDataOpen}
-            onToggle={(event) => setOpenedThreatDataReportId(event.currentTarget.open ? reportId : null)}
-            className="mt-10 border-y border-zinc-200 py-6"
-          >
-            <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-              Structured extraction data
-            </summary>
-            {threatDataOpen && formattedThreatData ? (
-              <>
-                <p className="mt-2 text-sm leading-6 text-zinc-500">Reader-safe fields used to build the saved narrative.</p>
-                <pre className="mt-4 max-h-[32rem] overflow-auto rounded-lg border border-zinc-200 bg-[var(--surface-0)] p-4 font-mono text-sm leading-6 text-zinc-800">
-                  {formattedThreatData}
-                </pre>
-              </>
-            ) : null}
-          </details>
-        )}
+              {contentParts.appendices ? (
+                <details
+                  id="evaluation-appendix"
+                  open={appendixOpen}
+                  onToggle={(event) => setOpenedAppendixReportId(event.currentTarget.open ? reportId : null)}
+                  className="scroll-mt-6 border-y border-[var(--border)] py-5"
+                >
+                  <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]">
+                    Evaluation details
+                  </summary>
+                  {appendixOpen ? (
+                    <>
+                      <p className="mt-2 text-sm leading-6 text-zinc-500">
+                        Inspect section check results and recommendations separately from the operational narrative.
+                      </p>
+                      <ReportNarrative markdown={contentParts.appendices} />
+                    </>
+                  ) : null}
+                </details>
+              ) : null}
+
+              {report.threat_data && (
+                <details
+                  open={threatDataOpen}
+                  onToggle={(event) => setOpenedThreatDataReportId(event.currentTarget.open ? reportId : null)}
+                  className="border-y border-[var(--border)] py-5"
+                >
+                  <summary className="cursor-pointer text-base font-semibold text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]">
+                    Structured extraction data
+                  </summary>
+                  {threatDataOpen && formattedThreatData ? (
+                    <>
+                      <p className="mt-2 text-sm leading-6 text-zinc-500">Reader-safe fields used to build the saved narrative.</p>
+                      <pre className="mt-4 max-h-[32rem] overflow-auto rounded-md border border-[var(--border)] bg-[var(--surface-0)] p-4 font-mono text-sm leading-6 text-zinc-800">
+                        {formattedThreatData}
+                      </pre>
+                    </>
+                  ) : null}
+                </details>
+              )}
+            </section>
+          </ReportInspectionMain>
+
+          <ReportInspectionRail id="source-evidence" outlineGroups={outlineGroups}>
+            <section>
+              <SourceEvidence
+                sources={report.web_sources}
+                summaries={sourceSummaries(briefing.findings)}
+                attributionStatus={report.claim_attribution_status}
+                attributionVersion={report.claim_attribution_version}
+                evidenceAdmissibility={report.evidence_admissibility}
+              />
+            </section>
+            <section data-contract="Report.SourceReviewChecklist.v1" className="border-t border-[var(--border)] pt-5">
+              <h2 className="text-base font-semibold text-zinc-950">Review readiness</h2>
+              <p className="mt-1 text-sm leading-6 text-zinc-500">
+                Use these signals to review the narrative, sources, and extraction data.
+              </p>
+              <div className="mt-4 space-y-3">
+                {sourceReviewChecklist.map((item) => (
+                  <div key={item.label}>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-medium text-zinc-950">{item.label}</h3>
+                      {item.ready ? (
+                        <span className="text-sm font-medium tabular-nums text-zinc-700">
+                          {item.status}
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-[var(--bg-warning)] px-2 py-0.5 text-sm font-medium text-[var(--text-warning)]">
+                          {item.status}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-sm leading-6 text-zinc-500">{item.description}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <div className="flex flex-wrap gap-4 border-t border-[var(--border)] pt-4 text-sm font-medium text-blue-700">
+              <a className="hover:underline" href="#intelligence-narrative">Back to narrative</a>
+              <a className="hover:underline" href="#briefing">Back to briefing</a>
+            </div>
+          </ReportInspectionRail>
+        </ReportInspectionSplit>
       </div>
     </div>
     <DeleteReportDialog

@@ -134,6 +134,7 @@ test('source-jump helper handles initial arrival without delayed focus stealing,
     parseSourceHash,
     canSafelyFocusOnInitialArrival,
     focusSourceTarget,
+    scrollSourceIntoViewIfClipped,
   } = await import('../src/lib/source-jump');
 
   assert.equal(parseSourceHash('#source-S3'), 'source-S3');
@@ -277,6 +278,69 @@ test('source-jump helper handles initial arrival without delayed focus stealing,
   });
   assert.equal(cleared, 'cleared');
   assert.equal(s3.dataset['data-active-source'], undefined);
+
+  // Scrollable sticky rail container: target at y=30 is within the window viewport (>=16)
+  // but clipped behind the sticky rail's 80px top edge; container scrollTop adjusts without window scrollIntoView.
+  const railS1 = makeEl('source-S1', 30, 150);
+  const rail = {
+    scrollTop: 200,
+    scrollHeight: 1600,
+    clientHeight: 700,
+    getBoundingClientRect: () => ({ top: 80, bottom: 780 }),
+  };
+  elements.set('source-S1', railS1);
+  const railResult = focusSourceTarget('#source-S1', {
+    getElementById: (id) => elements.get(id) ?? null,
+    getActiveSources: () => Array.from(elements.values()).filter((e) => e.dataset['data-active-source'] === 'true'),
+    getScrollContainer: () => rail,
+    activeElement: otherButton,
+    body,
+    documentElement: docEl,
+    viewportHeight: 800,
+    mode: 'navigate',
+  });
+  assert.equal(railResult, 'focused');
+  assert.equal(railS1.scrolled.length, 0, 'Must scroll rail container instead of calling window-bubbling scrollIntoView');
+  assert.equal(rail.scrollTop, 134, 'Expected rail.scrollTop to move by (30 - (80 + 16)) = -66px');
+
+  // Aligning #source-evidence-heading inside the sticky rail scrolls the heading to visibleTop (96px)
+  // even when it already sits within the bottom half of the rail, so sources below it become visible.
+  const railHeading = makeEl('source-evidence-heading', 560, 584);
+  rail.scrollTop = 0;
+  const headingAligned = scrollSourceIntoViewIfClipped(railHeading, 800, 16, rail, true);
+  assert.equal(headingAligned, true);
+  assert.equal(railHeading.scrolled.length, 0);
+  assert.equal(rail.scrollTop, 464, 'Expected rail.scrollTop to advance by (560 - (80 + 16)) = +464px');
+
+  // Tall-monitor non-overflowing sticky rail (scrollHeight === clientHeight): target already
+  // sits within viewport bounds, so neither scrollTop nor window-bubbling scrollIntoView runs.
+  const tallRail = {
+    scrollTop: 0,
+    scrollHeight: 900,
+    clientHeight: 900,
+    getBoundingClientRect: () => ({ top: 80, bottom: 980 }),
+  };
+  const tallHeading = makeEl('source-evidence-heading', 420, 444);
+  const tallAligned = scrollSourceIntoViewIfClipped(tallHeading, 1500, 16, tallRail, true);
+  assert.equal(tallAligned, false);
+  assert.equal(tallHeading.scrolled.length, 0);
+  assert.equal(tallRail.scrollTop, 0);
+
+  // Unpinned overflowing sticky rail at scrollY=0 (aside [356, 1260] in 1000px viewport):
+  // clamping scrollTop to maxScrollTop (456) still leaves target clipped below viewport (1212 > 984),
+  // so scrollSourceIntoViewIfClipped falls through to scrollIntoView({ block: 'nearest' }).
+  const unpinnedRail = {
+    scrollTop: 0,
+    scrollHeight: 1360,
+    clientHeight: 904,
+    getBoundingClientRect: () => ({ top: 356, bottom: 1260 }),
+  };
+  const unpinnedS3 = makeEl('source-S3', 1424, 1668);
+  const unpinnedScrolled = scrollSourceIntoViewIfClipped(unpinnedS3, 1000, 16, unpinnedRail);
+  assert.equal(unpinnedScrolled, true);
+  assert.equal(unpinnedRail.scrollTop, 456);
+  assert.equal(unpinnedS3.scrolled.length, 1);
+  assert.equal(unpinnedS3.scrolled[0].block, 'nearest');
 });
 
 test('bounded initial source visibility recheck recovers late -104px/-232px shifts without refocusing and stops on interaction, focus leave, hashchange, or unmount', async (t) => {

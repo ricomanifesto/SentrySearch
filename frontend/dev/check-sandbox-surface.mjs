@@ -118,7 +118,13 @@ const expectations = [
   {
     name: 'keeps mobile overflow guarded and flex/grid children shrinkable',
     source: sandboxPage,
-    pattern: /overflow-x-hidden[\s\S]*min-w-0/,
+    pattern: /overflow-x-clip[\s\S]*min-w-0/,
+    absentPattern: /overflow-x-hidden/,
+  },
+  {
+    name: 'keeps sandbox section micro-headers free of uppercase wide-tracking styles',
+    source: sandboxPage,
+    absentPattern: /uppercase tracking-wider/,
   },
   {
     name: 'does not use fonts below the legible minimum',

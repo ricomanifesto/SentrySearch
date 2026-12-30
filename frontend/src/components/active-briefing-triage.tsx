@@ -48,7 +48,7 @@ export function ActiveBriefingTriageView({
     <section
       data-contract="Dashboard.ActiveBriefingTriage.v1"
       aria-labelledby="active-briefing-triage-heading"
-      className="mt-10 border-t border-zinc-200 pt-6"
+      className="mt-6 border-t border-[var(--border)] pt-6"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 max-w-3xl">
@@ -98,7 +98,7 @@ export function ActiveBriefingTriageView({
               <div
                 key={index}
                 aria-hidden="true"
-                className="h-16 animate-pulse rounded-lg bg-zinc-100"
+                className="h-16 animate-pulse rounded-md bg-[var(--surface-2)]"
               />
             ))}
           </div>
@@ -106,7 +106,7 @@ export function ActiveBriefingTriageView({
           <div
             data-triage-status="unavailable"
             role="status"
-            className="rounded-lg border border-zinc-200 bg-[var(--surface-1)] px-4 py-5"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)] px-4 py-5"
           >
             <p className="text-sm font-medium text-zinc-950">
               Public briefing signals are unavailable right now
@@ -129,7 +129,7 @@ export function ActiveBriefingTriageView({
         ) : triage.status === 'empty' ? (
           <div
             data-triage-status="empty"
-            className="rounded-lg border border-dashed border-zinc-300 px-4 py-6"
+            className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-6"
           >
             <p className="text-sm font-medium text-zinc-950">
               No active going-wild or confirmed-exploited CVEs in the current public briefing
@@ -146,7 +146,7 @@ export function ActiveBriefingTriageView({
                 signals.
               </p>
             ) : null}
-            <ul className="divide-y divide-zinc-200 border-y border-zinc-200">
+            <ul className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
               {triage.items.map((item) => (
                 <li
                   key={item.cveId}
@@ -173,7 +173,7 @@ export function ActiveBriefingTriageView({
                           In workspace
                         </Link>
                       ) : (
-                        <span className="inline-flex items-center rounded-sm border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-sm font-medium text-zinc-700">
+                        <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 text-sm font-medium text-zinc-700">
                           Not yet profiled
                         </span>
                       )}
@@ -215,7 +215,7 @@ export function ActiveBriefingTriageView({
                       href={item.primaryGenerateHref}
                       prefetch={false}
                       aria-label={`Profile ${item.cveId} with technology risk methodology`}
-                      className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 text-sm font-medium text-zinc-900 transition-colors hover:bg-zinc-100 ${FOCUS_RING_CLASS}`}
+                      className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 text-sm font-medium text-zinc-900 transition-colors hover:bg-[var(--surface-2)] ${FOCUS_RING_CLASS}`}
                     >
                       Profile risk
                       <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
@@ -224,7 +224,7 @@ export function ActiveBriefingTriageView({
                       href={item.detectionGenerateHref}
                       prefetch={false}
                       aria-label={`Assess detection coverage for ${item.cveId}`}
-                      className={`inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 ${FOCUS_RING_CLASS}`}
+                      className={`inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium text-zinc-700 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-950 ${FOCUS_RING_CLASS}`}
                     >
                       Detection coverage
                     </Link>

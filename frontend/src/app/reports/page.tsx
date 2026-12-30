@@ -77,7 +77,7 @@ const selectClass =
   'mt-1 block h-11 w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 text-base text-zinc-950 outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)] sm:text-sm';
 
 const secondaryButtonClass =
-  'tactile-press inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]';
+  'tactile-press inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]';
 
 const primaryButtonClass =
   'tactile-press inline-flex h-11 items-center justify-center gap-2 rounded-md bg-zinc-950 px-5 text-sm font-medium text-[var(--surface-0)] transition-colors hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2';
@@ -96,10 +96,10 @@ export default function ReportsPage() {
 
 function ReportsLoadingState() {
   return (
-    <div className="min-h-[60vh] bg-[var(--surface-0)] px-6 py-16" role="status" aria-label="Loading review queue">
+    <div className="min-h-[60vh] bg-[var(--surface-0)] px-4 py-6 sm:px-6 sm:py-8 lg:px-8" role="status" aria-label="Loading review queue">
       <div className="mx-auto max-w-6xl space-y-4">
-        <div className="h-10 w-64 animate-pulse rounded bg-zinc-200" />
-        {[...Array(4)].map((_, index) => <div key={index} className="h-32 animate-pulse rounded-xl bg-zinc-100" />)}
+        <div className="h-10 w-64 animate-pulse rounded-md bg-[var(--surface-2)]" />
+        {[...Array(4)].map((_, index) => <div key={index} className="h-32 animate-pulse rounded-lg bg-[var(--surface-2)]" />)}
       </div>
     </div>
   );
@@ -327,7 +327,7 @@ function ReportsWorkspace() {
 
   return (
       <div data-surface="report-review-queue" className="overflow-x-hidden bg-[var(--surface-0)]">
-        <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
+        <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
             <div className="min-w-0">
               <p className="text-sm font-medium text-[var(--accent-warm)]">Saved intelligence</p>
@@ -365,7 +365,7 @@ function ReportsWorkspace() {
                     type="button"
                     onClick={handleClearSearch}
                     aria-label="Clear search"
-                    className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-sm text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+                    className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-sm text-zinc-500 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
                   >
                     <XMarkIcon className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -402,7 +402,7 @@ function ReportsWorkspace() {
                 className={`inline-flex min-h-9 items-center rounded-md px-3 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] ${
                   filters.reviewState === 'actionable'
                     ? 'border border-[var(--border-strong)] bg-[var(--surface-1)] text-zinc-950'
-                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
+                    : 'text-zinc-600 hover:bg-[var(--surface-2)] hover:text-zinc-950'
                 }`}
               >
                 Unresolved work
@@ -414,7 +414,7 @@ function ReportsWorkspace() {
                 className={`inline-flex min-h-9 items-center rounded-md px-3 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] ${
                   filters.reviewState === 'all'
                     ? 'border border-[var(--border-strong)] bg-[var(--surface-1)] text-zinc-950'
-                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
+                    : 'text-zinc-600 hover:bg-[var(--surface-2)] hover:text-zinc-950'
                 }`}
               >
                 All history
@@ -493,7 +493,7 @@ function ReportsWorkspace() {
             {isLoading ? (
               <div className="space-y-4" role="status" aria-label="Loading reports">
                 {[...Array(4)].map((_, i) => (
-                  <div key={i} className="h-28 animate-pulse rounded-md bg-zinc-100" />
+                  <div key={i} className="h-28 animate-pulse rounded-lg bg-[var(--surface-2)]" />
                 ))}
               </div>
             ) : error ? (
@@ -677,10 +677,13 @@ function ReportReviewRecord({ report }: { report: Report }) {
     },
   ];
 
+  const prioritizeDisposition =
+    report.review_status === 'reviewable' && report.eligible_for_judgment;
+
   return (
     <article
       data-contract="Card.ReportReviewRecord.v1"
-      className="py-5 transition-colors hover:bg-[var(--surface-1)]/60 sm:px-3"
+      className="py-4 transition-colors hover:bg-[var(--surface-1)]/60 sm:px-3"
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-baseline sm:justify-between">
         <div className="min-w-0">
@@ -701,24 +704,34 @@ function ReportReviewRecord({ report }: { report: Report }) {
               </span>
             ) : null}
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${evaluationGate.classes}`}>
-              {evaluationGate.value}
-            </span>
-            <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getReviewStatusClasses(report.review_status)}`}>
-              {getReviewStatusLabel(report.review_status)}
-            </span>
-            {report.eligible_for_judgment ? (
-              <span className={`rounded-sm px-2 py-0.5 text-sm font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
-                {getAnalystDispositionLabel(report.analyst_disposition)}
-              </span>
-            ) : null}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            {prioritizeDisposition ? (
+              <>
+                {report.eligible_for_judgment ? (
+                  <span className={`rounded-md px-2 py-0.5 font-medium ${getAnalystDispositionClasses(report.analyst_disposition)}`}>
+                    {getAnalystDispositionLabel(report.analyst_disposition)}
+                  </span>
+                ) : null}
+                <span className="text-zinc-600">{getReviewStatusLabel(report.review_status)}</span>
+              </>
+            ) : (
+              <>
+                <span className={`rounded-md px-2 py-0.5 font-medium ${getReviewStatusClasses(report.review_status)}`}>
+                  {getReviewStatusLabel(report.review_status)}
+                </span>
+                {report.eligible_for_judgment ? (
+                  <span className="text-zinc-600">
+                    {getAnalystDispositionLabel(report.analyst_disposition)}
+                  </span>
+                ) : null}
+              </>
+            )}
             {report.classification_status === 'reconciled' ? (
-              <span className="text-sm text-emerald-700">· Classification reconciled</span>
+              <span className="text-emerald-700">· Classification reconciled</span>
             ) : report.classification_status === 'unmapped' ? (
-              <span className="text-sm text-amber-700">· Stored classification unmapped</span>
+              <span className="text-amber-700">· Stored classification unmapped</span>
             ) : report.classification_status === 'unrecorded' ? (
-              <span className="text-sm text-zinc-500">· Legacy classification unrecorded</span>
+              <span className="text-zinc-500">· Legacy classification unrecorded</span>
             ) : null}
           </div>
         </div>
@@ -732,13 +745,13 @@ function ReportReviewRecord({ report }: { report: Report }) {
         </Link>
       </div>
 
-      <p className="mt-2.5 line-clamp-2 text-sm leading-6 text-zinc-600">
+      <p className="mt-2 line-clamp-2 text-sm leading-6 text-zinc-600">
         {report.content_preview || 'No preview was saved for this report. Open it to review the full intelligence record.'}
       </p>
 
       <dl
         data-contract="Reports.ReviewRecordSignals.v1"
-        className="mt-3 grid gap-x-6 gap-y-2 border-t border-[var(--border)] pt-3 sm:grid-cols-3"
+        className="mt-3 grid gap-x-6 gap-y-2 border-t border-[var(--border)] pt-2.5 sm:grid-cols-3"
       >
         {reportRecordSignals.map((signal) => (
           <div key={signal.label} className="min-w-0">

@@ -54,7 +54,11 @@ import { RouteProvenance } from '@/components/report/route-provenance';
 import { SourceEvidence } from '@/components/report/source-evidence';
 import { canBrief, type LibraryBriefing } from '@/lib/library-briefing';
 import { buildReportBriefing } from '@/lib/report-briefing';
-import { focusSourceTarget, type SourceTargetElement } from '@/lib/source-jump';
+import {
+  findScrollableAncestor,
+  focusSourceTarget,
+  type SourceTargetElement,
+} from '@/lib/source-jump';
 
 type ExportLayersState = {
   include_content: boolean;
@@ -261,6 +265,7 @@ export default function LocalSandboxPage() {
       getElementById: (elementId) =>
         document.getElementById(elementId) as SourceTargetElement | null,
       getActiveSources: () => Array.from(document.querySelectorAll('[data-active-source="true"]')),
+      getScrollContainer: findScrollableAncestor,
       activeElement: document.activeElement,
       body: document.body,
       documentElement: document.documentElement,
@@ -466,7 +471,7 @@ export default function LocalSandboxPage() {
   );
 
   return (
-    <div data-surface="local-sandbox" className="min-h-[calc(100dvh-var(--nav-height)-1px)] overflow-x-hidden bg-[var(--surface-0)]">
+    <div data-surface="local-sandbox" className="min-h-[calc(100dvh-var(--nav-height)-1px)] overflow-x-clip bg-[var(--surface-0)]">
       <div className="border-b border-[var(--border)] bg-[var(--surface-2)]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 py-3 lg:px-8">
           <div className="min-w-0 max-w-3xl">
@@ -672,7 +677,7 @@ export default function LocalSandboxPage() {
                           checked={checked}
                           disabled={atLimit}
                           onChange={() => toggleCompareRecord(item.id)}
-                          className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                          className="h-4 w-4 rounded border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
                         />
                         <span>{item.tool_name}</span>
                       </label>
@@ -792,7 +797,7 @@ export default function LocalSandboxPage() {
                       type="checkbox"
                       checked={exportLayers[layer.key]}
                       onChange={() => toggleLayer(layer.key)}
-                      className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                      className="h-4 w-4 rounded border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
                     />
                     <span>{layer.label}</span>
                   </label>
@@ -810,7 +815,7 @@ export default function LocalSandboxPage() {
                         type="checkbox"
                         checked={effectiveExportSelection.includes(item.id)}
                         onChange={() => toggleExportRecord(item.id)}
-                        className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                        className="h-4 w-4 rounded border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
                       />
                       <span className="min-w-0 truncate">{item.tool_name}</span>
                     </label>
@@ -839,7 +844,7 @@ export default function LocalSandboxPage() {
                 type="button"
                 disabled={!exportScope.canPrepare}
                 onClick={handleLocalExport}
-                className="tactile-press mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] disabled:pointer-events-none disabled:opacity-50"
+                className="tactile-press mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 text-sm font-medium text-[var(--surface-0)] hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] disabled:pointer-events-none disabled:opacity-50"
               >
                 <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
                 {exportScope.actionLabel}
@@ -934,7 +939,7 @@ export default function LocalSandboxPage() {
 
                 <div className="mt-8 grid gap-8 border-t border-[var(--border)] pt-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
                   <section className="min-w-0">
-                    <h3 className="text-sm font-medium uppercase tracking-wider text-zinc-500">
+                    <h3 className="text-sm font-medium text-zinc-500">
                       Intelligence narrative
                     </h3>
                     {selectedReport.markdown_content ? (

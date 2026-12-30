@@ -10,12 +10,9 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/contexts/auth-context';
 import {
-  DocumentTextIcon,
-  ChartBarIcon,
   PlusIcon,
   Bars3Icon,
   XMarkIcon,
-  ArrowDownTrayIcon,
   UserIcon,
   ArrowRightOnRectangleIcon,
   Cog6ToothIcon,
@@ -24,12 +21,29 @@ import { cn } from '@/lib/utils';
 import { ThemeToggle } from '@/components/theme-toggle';
 
 const navigation = [
-  { name: 'Briefing', href: '/dashboard', icon: ChartBarIcon },
-  { name: 'Reports', href: '/reports', icon: DocumentTextIcon },
-  { name: 'Analytics', href: '/analytics', icon: ChartBarIcon },
-  { name: 'Export', href: '/export', icon: ArrowDownTrayIcon },
-  { name: 'Generate', href: '/generate', icon: PlusIcon },
+  { name: 'Briefing', href: '/dashboard' },
+  { name: 'Reports', href: '/reports' },
+  { name: 'Analytics', href: '/analytics' },
+  { name: 'Export', href: '/export' },
 ];
+
+function navLinkClass(isActive: boolean, mobile = false): string {
+  return cn(
+    mobile
+      ? 'flex min-h-11 items-center rounded-md border px-3 text-base font-medium transition-colors'
+      : 'tactile-press inline-flex shrink-0 items-center rounded-md border px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]',
+    isActive
+      ? 'border-[var(--border-strong)] bg-[var(--surface-2)] text-zinc-950'
+      : 'border-transparent text-zinc-600 hover:bg-[var(--surface-2)]/70 hover:text-zinc-950',
+  );
+}
+
+function isRouteActive(pathname: string | null | undefined, href: string): boolean {
+  if (!pathname) {
+    return false;
+  }
+  return pathname === href || (href === '/reports' && pathname.startsWith('/reports/'));
+}
 
 export function isPublicEntryRoute(pathname?: string | null): boolean {
   if (!pathname) {
@@ -58,7 +72,7 @@ export function NavigationSessionActions({
     if (!publicEntry) {
       return (
         <div
-          className="h-9 w-36 animate-pulse rounded-lg bg-zinc-100"
+          className="h-9 w-36 animate-pulse rounded-md bg-[var(--surface-2)]"
           role="status"
           aria-label="Resolving account session"
         />
@@ -70,13 +84,13 @@ export function NavigationSessionActions({
       <div className="flex items-center gap-2">
         <Link
           href="/auth/signin"
-          className="rounded-md px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+          className="rounded-md px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
         >
           Sign in
         </Link>
         <Link
           href="/auth/signup"
-          className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-1.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+          className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-1.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-[var(--surface-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
         >
           Sign up
         </Link>
@@ -88,7 +102,7 @@ export function NavigationSessionActions({
       <Link
         href="/settings"
         aria-label="Account access"
-        className="rounded-md p-2 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+        className="rounded-md p-2 text-zinc-500 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
         title="Account access"
       >
         <Cog6ToothIcon className="h-5 w-5" />
@@ -101,7 +115,7 @@ export function NavigationSessionActions({
         <button
           onClick={onSignOut}
           aria-label="Sign out"
-          className="rounded-md p-2 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+          className="rounded-md p-2 text-zinc-500 transition-colors hover:bg-[var(--surface-2)] hover:text-zinc-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
           title="Sign out"
         >
           <ArrowRightOnRectangleIcon className="h-5 w-5" />
@@ -171,7 +185,8 @@ export function Navigation({
   const showSessionLoading = loading && !isPublicRoute;
 
   // App navigation is only meaningful once signed in.
-  const allNavigation = !loading && user ? navigation : [];
+  const showWorkspaceActions = !loading && Boolean(user);
+  const allNavigation = showWorkspaceActions ? navigation : [];
   const homeHref = user
     ? '/dashboard'
     : showSessionLoading
@@ -180,10 +195,10 @@ export function Navigation({
 
   return (
     <nav className="border-b border-[var(--border)] bg-[var(--surface-1)]">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <div className="flex h-14 justify-between gap-4">
           {/* Logo and main navigation */}
-          <div className="flex min-w-0">
+          <div className="flex min-w-0 items-center">
             {/* Logo */}
             <div className="flex flex-shrink-0 items-center">
               <Link
@@ -205,24 +220,17 @@ export function Navigation({
             </div>
 
             {/* Desktop navigation */}
-            <div className="hidden lg:ml-6 lg:flex lg:space-x-5">
+            <div className="hidden lg:ml-6 lg:flex lg:items-center lg:gap-1">
               {allNavigation.map((item) => {
-                const Icon = item.icon;
-                const isActive = pathname === item.href;
-
+                const isActive = isRouteActive(pathname, item.href);
                 return (
                   <Link
                     key={item.name}
                     href={item.href}
-                    className={cn(
-                      'inline-flex shrink-0 items-center space-x-1.5 border-b-2 px-1 pt-1 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]',
-                      isActive
-                        ? 'border-[var(--accent-warm)] text-zinc-950'
-                        : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-800'
-                    )}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={navLinkClass(isActive)}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.name}</span>
+                    {item.name}
                   </Link>
                 );
               })}
@@ -237,7 +245,7 @@ export function Navigation({
               type="button"
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-navigation"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 hover:bg-[var(--surface-2)] hover:text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             >
               <span className="sr-only">{mobileMenuOpen ? 'Close main menu' : 'Open main menu'}</span>
@@ -251,6 +259,21 @@ export function Navigation({
 
           {/* Desktop right side */}
           <div className="hidden shrink-0 lg:flex lg:items-center lg:space-x-2.5">
+            {showWorkspaceActions && (
+              <Link
+                href="/generate"
+                aria-current={pathname === '/generate' ? 'page' : undefined}
+                className={cn(
+                  'tactile-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2',
+                  pathname === '/generate'
+                    ? 'border-[var(--accent-warm)] bg-zinc-950 text-[var(--surface-0)]'
+                    : 'border-transparent bg-zinc-950 text-[var(--surface-0)] hover:bg-zinc-800'
+                )}
+              >
+                <PlusIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Generate</span>
+              </Link>
+            )}
             <ThemeToggle />
             <NavigationSessionActions
               loading={loading}
@@ -265,25 +288,35 @@ export function Navigation({
       {/* Mobile & tablet menu */}
       {mobileMenuOpen && (
         <div id="mobile-navigation" className="border-t border-[var(--border)] bg-[var(--surface-1)] lg:hidden">
-          <div className="space-y-1 px-3 py-2.5">
-            {allNavigation.map((item) => {
-              const Icon = item.icon;
-              const isActive = pathname === item.href;
+          <div className="space-y-1 px-4 py-3 sm:px-6">
+            {showWorkspaceActions && (
+              <Link
+                href="/generate"
+                aria-current={pathname === '/generate' ? 'page' : undefined}
+                className={cn(
+                  'tactile-press mb-2 flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 text-base font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]',
+                  pathname === '/generate'
+                    ? 'border-[var(--accent-warm)] bg-zinc-950 text-[var(--surface-0)] ring-1 ring-[var(--accent-warm)]'
+                    : 'border-transparent bg-zinc-950 text-[var(--surface-0)] hover:bg-zinc-800'
+                )}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                <PlusIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Generate</span>
+              </Link>
+            )}
 
+            {allNavigation.map((item) => {
+              const isActive = isRouteActive(pathname, item.href);
               return (
                 <Link
                   key={item.name}
                   href={item.href}
-                  className={cn(
-                    'flex min-h-11 items-center space-x-3 border-l-2 py-2 pl-3 pr-4 text-base font-medium transition-colors',
-                    isActive
-                      ? 'border-[var(--accent-warm)] bg-zinc-100 text-zinc-950'
-                      : 'border-transparent text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-950'
-                  )}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={navLinkClass(isActive, true)}
                   onClick={() => setMobileMenuOpen(false)}
                 >
-                  <Icon className="h-5 w-5" />
-                  <span>{item.name}</span>
+                  {item.name}
                 </Link>
               );
             })}
@@ -292,7 +325,7 @@ export function Navigation({
               <div className="mt-2 space-y-1 border-t border-[var(--border)] pt-2">
                 <Link
                   href="/settings"
-                  className="flex min-h-11 items-center gap-3 rounded-md px-3 text-base font-medium text-zinc-700 hover:bg-zinc-50"
+                  className="flex min-h-11 items-center gap-3 rounded-md px-3 text-base font-medium text-zinc-700 hover:bg-[var(--surface-2)]/70"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   <Cog6ToothIcon className="h-5 w-5" aria-hidden="true" />
@@ -300,7 +333,7 @@ export function Navigation({
                 </Link>
                 <button
                   type="button"
-                  className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-left text-base font-medium text-zinc-700 hover:bg-zinc-50"
+                  className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-left text-base font-medium text-zinc-700 hover:bg-[var(--surface-2)]/70"
                   onClick={() => {
                     setMobileMenuOpen(false);
                     signOut();
@@ -316,14 +349,14 @@ export function Navigation({
               <div className="flex items-center gap-2 pt-1">
                 <Link
                   href="/auth/signin"
-                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] px-3 text-sm font-medium text-zinc-800 hover:bg-zinc-100"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] px-3 text-sm font-medium text-zinc-800 hover:bg-[var(--surface-2)]"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   Sign in
                 </Link>
                 <Link
                   href="/auth/signup"
-                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 text-sm font-medium text-zinc-950 hover:bg-zinc-100"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 text-sm font-medium text-zinc-950 hover:bg-[var(--surface-2)]/80"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   Sign up
@@ -332,7 +365,7 @@ export function Navigation({
             )}
             {showSessionLoading && (
               <div className="pt-2" role="status" aria-label="Resolving account session">
-                <div className="h-11 animate-pulse rounded-md bg-zinc-100" />
+                <div className="h-11 animate-pulse rounded-md bg-[var(--surface-2)]" />
               </div>
             )}
           </div>

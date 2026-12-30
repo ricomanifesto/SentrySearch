@@ -176,7 +176,7 @@ export function AnalystDispositionPanel({
   return (
     <section
       data-contract="Report.AnalystDisposition.v1"
-      className="mt-8 border-t border-zinc-200 pt-6"
+      className="mt-6 border-t border-[var(--border)] pt-6"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
@@ -193,12 +193,12 @@ export function AnalystDispositionPanel({
         </span>
       </div>
 
-      <fieldset className="mt-5 divide-y divide-zinc-200 border-y border-zinc-200" disabled={controlsLocked}>
+      <fieldset className="mt-5 divide-y divide-[var(--border)] border-y border-[var(--border)]" disabled={controlsLocked}>
         <legend className="sr-only">Disposition for evaluation {report.evaluation_attempts}</legend>
         {choices.map((choice) => (
           <label
             key={choice.value}
-            className={`block border-l-4 py-4 pl-4 pr-3 ${choice.value === 'accepted' && acceptanceBlocked ? 'cursor-not-allowed border-transparent bg-zinc-50 opacity-60' : 'cursor-pointer'} ${formState.selected === choice.value ? 'border-blue-600 bg-blue-50' : 'border-transparent'}`}
+            className={`block border-l-4 py-4 pl-4 pr-3 ${choice.value === 'accepted' && acceptanceBlocked ? 'cursor-not-allowed border-transparent bg-[var(--surface-2)]/60 opacity-60' : 'cursor-pointer'} ${formState.selected === choice.value ? 'border-blue-600 bg-blue-50' : 'border-transparent'}`}
           >
             <span className="flex items-start gap-3">
               <input
@@ -212,7 +212,7 @@ export function AnalystDispositionPanel({
                   acceptanceBlocked,
                 })}
                 disabled={choice.value === 'accepted' && acceptanceBlocked}
-                className="mt-1 h-4 w-4 border-zinc-300 text-blue-600 focus:ring-blue-500"
+                className="mt-1 h-4 w-4 border-[var(--field-border)] text-blue-600 focus:ring-blue-500"
               />
               <span>
                 <span className="block text-sm font-medium text-zinc-950">{choice.label}</span>
@@ -238,7 +238,7 @@ export function AnalystDispositionPanel({
           disabled={controlsLocked}
           rows={3}
           placeholder="Name the evidence checked, remaining uncertainty, or required revision."
-          className="mt-2 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-950 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-zinc-50"
+          className="mt-2 block w-full rounded-md border border-[var(--field-border)] bg-[var(--surface-1)] px-3 py-2 text-sm text-zinc-950 outline-none placeholder:text-[var(--field-placeholder)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--bg-accent)] disabled:bg-[var(--surface-2)]"
         />
       </label>
 
@@ -252,7 +252,7 @@ export function AnalystDispositionPanel({
             onRecord(gate.selected, gate.note);
             triggerHitstopBeat(hitstopTimersRef.current, setHitstopPhase);
           }}
-          className="tactile-press hitstop-commit inline-flex h-10 items-center justify-center rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          className="tactile-press hitstop-commit inline-flex h-10 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-[var(--surface-0)] hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
           {gate.status === 'submitting' ? 'Recording judgment…' : 'Record judgment'}
         </button>
@@ -261,7 +261,7 @@ export function AnalystDispositionPanel({
             type="button"
             disabled={disabled || reevaluationPending}
             onClick={onReevaluate}
-            className="tactile-press inline-flex h-10 items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:pointer-events-none disabled:opacity-50"
+            className="tactile-press inline-flex h-10 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-sm font-medium text-zinc-800 hover:bg-[var(--surface-2)] disabled:pointer-events-none disabled:opacity-50"
           >
             {reevaluationPending ? 'Starting re-evaluation…' : 'Re-run evaluation'}
           </button>
@@ -290,11 +290,11 @@ export function AnalystDispositionPanel({
       ) : null}
 
       {report.disposition_history.length > 0 ? (
-        <details className="mt-5 border-t border-zinc-200 pt-4">
+        <details className="mt-5 border-t border-[var(--border)] pt-4">
           <summary className="cursor-pointer text-sm font-medium text-zinc-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
             Judgment history · {report.disposition_history.length}
           </summary>
-          <ol className="mt-3 divide-y divide-zinc-200 border-y border-zinc-200">
+          <ol className="mt-3 divide-y divide-[var(--border)] border-y border-[var(--border)]">
             {[...report.disposition_history].reverse().map((event) => (
               <li key={event.id} className="py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
