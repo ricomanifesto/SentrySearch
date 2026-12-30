@@ -187,5 +187,3 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
     </section>
   );
 }
-
-export default ActivityFeed;

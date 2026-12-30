@@ -825,6 +825,3 @@ export class SentrySearchAPI {
 
 // Create singleton instance
 export const api = new SentrySearchAPI();
-
-// Export for use in React Query
-export default api;
