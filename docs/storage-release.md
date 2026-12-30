@@ -271,12 +271,7 @@ uv run python dev/check_runtime_consistency.py --runtime-repo ../sentryruntime
 uv run python dev/check_runtime_consistency.py --runtime-repo ../sentryruntime --tls
 ```
 
-`tests/storage_postgres.py` includes the revision 2 proofs: an empty database
-migrates to `[1, 2]`; a revision-1 database upgrades in place and backfills rows,
-reader state, and `unknown` artifact policy from retained JSONB; missing, future,
-or changed revisions and dropped revision 2 objects fail readiness; and the
-writers dual-write rows and reader state, including handoff withdrawal when a new
-evaluation vintage begins.
+`tests/storage_postgres.py` holds the migration, backfill, and dual-write proofs.
 
 The consistency runner requires PostgreSQL 16 installed through Homebrew and the
 companion runtime checkout. It creates disposable databases. The TLS variant also

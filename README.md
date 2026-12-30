@@ -122,49 +122,21 @@ read-only via `GET /api/reports/idempotency/{idempotency_key}` (`Cache-Control: 
 Keyed reservations are account-scoped, serialized under the per-user admission lock,
 replay the retained report without a second quota charge or worker, and reject payload
 mismatches with `409`; unkeyed `POST /api/reports` requests remain supported and never
-deduplicate by target name. The worker retries runtime submission using the
-report ID as its idempotency key, claims only `sentrysearch/generate_report/v1`,
-heartbeats the lease while generation runs, and keeps report artifacts in
-SentrySearch storage. Each attempt registers a product-side write fence; uploads
-use content-addressed keys and only the current writer can publish references.
-Evaluation remains a product-owned follow-up with its existing retry endpoint.
-The worker also reconciles terminal runs and reclaims interrupted evaluations.
-Use `--once` for one reconciliation, dispatch, claim, and recovery cycle.
-The supervisor serves loopback-only `/healthz`, `/readyz`, and `/status` probes.
-SIGTERM/SIGINT drain current work; phase or drain deadlines terminate the owned
-worker process and leave durable leases for recovery. Generation and evaluation
-default to 30-minute and 10-minute budgets. Runtime-managed manual evaluation
-retries queue for this worker instead of bypassing it through the API process.
+deduplicate by target name. The worker fences product writes,
+recovers interrupted runs and picks up pending evaluations. Use `--once` for one
+reconciliation, dispatch, claim, and recovery cycle. See
+[runtime consistency and recovery](docs/runtime-consistency.md) for ownership,
+probes, drain, deadlines, the proof command, and remaining limitations.
 
-For a runtime started in token mode, set both `SENTRYRUNTIME_PRODUCER_TOKEN` and
-`SENTRYRUNTIME_WORKER_TOKEN` in the worker environment. Configure matching token
-digests in SentryRuntime with separate `producer` and `worker` roles, each scoped
-to `sentrysearch/generate_report/v1`. The dispatcher uses the producer token; the
-execution worker uses the worker token. A 401/403 during dispatch, claim, or final
-acknowledgment stops the process for operator correction; it is not retried as an
-outage. Leave both unset for the unauthenticated loopback demo.
+For a runtime started in token mode, configure matching token digests in
+SentryRuntime with separate `producer` and `worker` roles, each scoped to
+`sentrysearch/generate_report/v1`. See
+[admission and transport configuration](docs/runtime-admission.md) for the worker's
+tokens and HTTPS trust settings.
 
-For explicit HTTPS transport, set `SENTRYRUNTIME_URL` instead of
-`SENTRYRUNTIME_LOCAL_URL`. The worker requires both distinct scoped tokens and
-verifies the server CA and hostname. Set `SENTRYRUNTIME_CA_FILE` for a custom PEM
-trust bundle; otherwise HTTPX uses its default CA bundle. Environment proxies
-and ambient trust overrides are ignored, and redirects are rejected. These are
-locally tested capabilities, not authorization or evidence of deployed cutover.
-See [admission and transport configuration](docs/runtime-admission.md).
-
-The API, worker, and product release job can also run as separate services from
-one non-root backend image. See [backend service images](docs/service-images.md)
-for build inputs, role commands, credential separation, probes, signal behavior,
-and the local container proof. The image is not published or deployed by this
-repository, and the existing Railway build is unchanged.
-
-Local PostgreSQL/HTTP and HTTPS tests cover overlapping
-writers, immutable artifact references, terminal-state reconciliation, and
-bounded evaluation recovery. Local process tests cover probes, drain, deadlines,
-and supervisor loss. Protected deployed transport, target-platform lifecycle and
-monitoring, migration/drain planning, and a controlled canary remain
-release gates. See [runtime consistency and recovery](docs/runtime-consistency.md)
-for the proof command, exact ownership boundary, and remaining limitations.
+The API, worker, and product release job can also run from one non-root image. See
+[backend service images](docs/service-images.md). All of this is tested locally only;
+deployed cutover is unproven and stays behind the documented release gates.
 
 ## Validation Without Live Services
 
@@ -256,8 +228,6 @@ the [private reporting instructions](SECURITY.md).
 - **Storage:** PostgreSQL holds report metadata, search fields, source records, and lifecycle state. S3 holds Markdown reports and trace files.
 - **Durable execution:** An opt-in local adapter records transactional dispatch intents and delegates generation leases, retries, and recovery to the runtime while SentrySearch retains report ownership.
 - **Model access:** A small OpenRouter client handles generation, web search, evaluation, retry rules, error mapping, and route records.
-
-The legacy experimental retrieval modules have been removed. Search in the current product means authenticated search over saved PostgreSQL report records.
 
 ## Related Projects
 
