@@ -258,10 +258,6 @@ def _is_populated(value: Any) -> bool:
         return False
     if isinstance(value, str):
         return bool(value.strip())
-    if isinstance(value, bool):
-        return True
-    if isinstance(value, (int, float)):
-        return True
     if isinstance(value, list):
         return len(value) > 0 and any(_is_populated(item) for item in value)
     if isinstance(value, Mapping):
@@ -316,7 +312,6 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         monotonic_clock=time.monotonic,
         sleep=time.sleep,
     ):
-        """Initialize validator with model client"""
         self.client = client
         self.web_search_sources = []
         self.profile_source_context: dict[str, Any] = {}
@@ -378,7 +373,6 @@ class SectionValidator(RetryingModelRequests, SectionSources):
             request,
             operation=type(self).__name__,
             sleep=wait,
-            clock=self._monotonic_clock,
             on_retryable_error=on_retryable,
         )
 
@@ -726,11 +720,7 @@ class SectionValidator(RetryingModelRequests, SectionSources):
             for include_claim_evidence in needed_variants
         }
 
-    def _resolve_serialized_source_context(
-        self, section_name: str, serialized_source_context: str | None = None
-    ) -> str:
-        if serialized_source_context is not None:
-            return serialized_source_context
+    def _resolve_serialized_source_context(self, section_name: str) -> str:
         include_claim_evidence = section_name in CLAIM_EVIDENCE_SECTIONS
         cached = self._serialized_source_contexts
         if cached is not None and include_claim_evidence in cached:
@@ -738,40 +728,19 @@ class SectionValidator(RetryingModelRequests, SectionSources):
         return self._build_serialized_source_context(include_claim_evidence=include_claim_evidence)
 
     def validate_section(self, section_name: str, content: dict) -> dict:
-        """
-        Validate a specific section using deterministic step checks and binary LLM criteria.
-
-        Args:
-            section_name: Name of the section to validate
-            content: Section content to validate
-        Returns:
-            Binary validation result with deterministic and judge checks
-        """
-        return self.validate_section_with_context(section_name, content)
-
-    def validate_section_with_context(
-        self,
-        section_name: str,
-        content: dict,
-        *,
-        serialized_source_context: str | None = None,
-    ) -> dict:
-        """Validate a section, optionally reusing a pre-serialized profile source context."""
+        """Validate a specific section using deterministic step checks and binary LLM criteria."""
         criteria = SECTION_CRITERIA.get(section_name)
         if criteria is None:
             raise ValueError(f"No evaluation rubric is defined for {section_name!r}")
 
         deterministic_checks = self._run_deterministic_step_checks(section_name, content, criteria)
-        resolved_source_context = self._resolve_serialized_source_context(
-            section_name, serialized_source_context
-        )
 
         prompt = _render_section_evaluation_prompt(
             section_name,
             content,
             criteria,
             current_date=datetime.now(timezone.utc).date().isoformat(),
-            serialized_source_context=resolved_source_context,
+            serialized_source_context=self._resolve_serialized_source_context(section_name),
         )
 
         try:

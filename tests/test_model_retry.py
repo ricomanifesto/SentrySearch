@@ -136,32 +136,6 @@ def test_retry_after_parses_numeric_and_http_date_headers():
     assert _retry_after_seconds(date_err, now=past_ref) == pytest.approx(0.0)
 
 
-def test_call_with_model_retry_stops_before_sleeping_when_deadline_exhausted():
-    clock = [100.0]
-    sleeps: list[float] = []
-    attempts = 0
-
-    def request():
-        nonlocal attempts
-        attempts += 1
-        clock[0] += 9.5
-        raise ModelRetryableError("transient")
-
-    with pytest.raises(ModelRetryableError, match="transient"):
-        call_with_model_retry(
-            request,
-            operation="deadline-check",
-            policy=RetryPolicy(max_attempts=3, base_delay_seconds=5, max_delay_seconds=60),
-            sleep=sleeps.append,
-            jitter=lambda _lo, _hi: 0.0,
-            deadline=110.0,
-            clock=lambda: clock[0],
-        )
-
-    assert attempts == 1
-    assert sleeps == []
-
-
 def test_section_validator_shares_429_cooldown_and_logs_constant_summary(monkeypatch):
     import src.core.section_sources as section_sources
     from src.core.section_validator import SectionValidator

@@ -909,7 +909,7 @@ def test_parallel_metrics_and_unavailable_state_when_zero_sections_evaluated():
 
     validator = UnavailableParallelValidator(client=None)
 
-    result = validator.validate_complete_profile_parallel(
+    result = validator.validate_complete_profile(
         {"threatIntelligence": {"entities": {}, "riskAssessment": {}}}
     )
 

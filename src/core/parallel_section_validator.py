@@ -38,18 +38,8 @@ class SectionEnhancement:
 class ParallelSectionValidator(SectionValidator):
     """Evaluate independent sections with separate validation and enhancement limits."""
 
-    def __init__(
-        self,
-        client,
-        max_concurrent_validations: int = 3,
-        max_concurrent_enhancements: int = 2,
-    ) -> None:
-        super().__init__(client)
-        if max_concurrent_validations < 1 or max_concurrent_enhancements < 1:
-            raise ValueError("Concurrency limits must be positive")
-
-        self.max_concurrent_validations = max_concurrent_validations
-        self.max_concurrent_enhancements = max_concurrent_enhancements
+    max_concurrent_validations = 3
+    max_concurrent_enhancements = 2
 
     def unavailable_assessment(self) -> dict[str, Any]:
         """Record a preflight stop without inventing section attempts or scores."""
@@ -58,19 +48,6 @@ class ParallelSectionValidator(SectionValidator):
         )
 
     def validate_complete_profile(
-        self,
-        profile: dict,
-        progress_callback: Optional[ProgressCallback] = None,
-        tool_name: str | None = None,
-        evidence_text: str | None = None,
-    ) -> dict:
-        """Use bounded concurrency through the validator's existing public surface."""
-
-        return self.validate_complete_profile_parallel(
-            profile, progress_callback, tool_name, evidence_text
-        )
-
-    def validate_complete_profile_parallel(
         self,
         profile: dict,
         progress_callback: Optional[ProgressCallback] = None,
@@ -173,9 +150,6 @@ class ParallelSectionValidator(SectionValidator):
         progress_callback: Optional[ProgressCallback] = None,
     ) -> dict:
         """Evaluate sections with a bounded worker pool and deterministic output order."""
-
-        if not sections:
-            return {}
 
         def validate_section(section_name: str, section_content: dict) -> tuple[str, dict]:
             try:

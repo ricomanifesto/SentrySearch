@@ -44,8 +44,6 @@ def call_with_model_retry(
     policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
     jitter: Callable[[float, float], float] = random.uniform,
-    deadline: float | None = None,
-    clock: Callable[[], float] = time.monotonic,
     on_retryable_error: Callable[[ModelRetryableError, float], None] | None = None,
 ) -> Result:
     """Run a request, retrying only explicitly transient provider failures."""
@@ -68,11 +66,6 @@ def call_with_model_retry(
 
             if attempt + 1 == policy.max_attempts:
                 raise
-
-            if deadline is not None:
-                remaining = deadline - clock()
-                if remaining <= 0 or remaining <= delay:
-                    raise
 
             logger.warning(
                 "%s hit a retryable provider error; retrying in %.1f seconds (%d/%d)",
@@ -112,13 +105,7 @@ def _retry_after_seconds(
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    else:
-        parsed = parsed.astimezone(timezone.utc)
     reference = now if now is not None else datetime.now(timezone.utc)
-    if reference.tzinfo is None:
-        reference = reference.replace(tzinfo=timezone.utc)
-    else:
-        reference = reference.astimezone(timezone.utc)
     return max(0.0, (parsed - reference).total_seconds())
 
 
