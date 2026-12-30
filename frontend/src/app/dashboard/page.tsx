@@ -12,7 +12,7 @@ import {
 
 import { api, DASHBOARD_ANALYTICS_QUERY_KEY } from '@/lib/api';
 import { AuthContext } from '@/contexts/auth-context';
-import { reportDetailQuery } from '@/lib/report-cache';
+import { isListUnavailable, listRefreshInterval, reportDetailQuery } from '@/lib/report-cache';
 import { formatRelativeTime } from '@/lib/utils';
 import { ActivityFeed } from '@/components/activity-feed';
 import { ActiveBriefingTriage } from '@/components/active-briefing-triage';
@@ -85,6 +85,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
       requires_action: true,
     }, { signal }),
     enabled: isAuthenticated,
+    refetchInterval: listRefreshInterval,
   });
 
   const { data: workspaceReports } = useQuery({
@@ -167,6 +168,9 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                 </Link>
               </div>
               <p className="mt-1 text-sm text-zinc-500">Continue failed runs, evaluation recovery, and unresolved analyst judgments.</p>
+              {reportsError && !isListUnavailable(reportsError, recentReports) && (
+                <p role="status" className="mt-1 text-sm text-zinc-500">The last refresh failed, so this list may be out of date.</p>
+              )}
               <div className="mt-4">
                 {reportsLoading ? (
                   <div className="space-y-3" role="status" aria-label="Loading recent reports">
@@ -174,7 +178,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                       <div key={i} className="h-10 animate-pulse rounded-md bg-[var(--surface-2)]" />
                     ))}
                   </div>
-                ) : reportsError ? (
+                ) : isListUnavailable(reportsError, recentReports) ? (
                   <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-5" role="alert">
                     <p className="text-sm font-medium text-red-900">Couldn&apos;t load your reports</p>
                     <p className="mt-1 text-sm leading-6 text-red-700">

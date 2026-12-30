@@ -6,12 +6,12 @@
  */
 
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import { api, getHttpErrorStatus } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
 
 /** How often lists and unopened reports check on a run. The open report page checks more often. */
 const RUN_CHECK_MS = 10_000;
-/** The server counts a run as abandoned after this time, but can leave it open until its owner starts another. */
+/** A run whose process died can stay open on the server for good, so nothing is checked for longer than this. */
 const RUN_LIMIT_MS = 60 * 60 * 1000;
 
 /** Shared by report links and the report page, so the page joins a read that a link started. */
@@ -34,16 +34,41 @@ export function runCheckInterval(
   return isRunning(report) && Date.now() - startedAt < RUN_LIMIT_MS ? RUN_CHECK_MS : false;
 }
 
-/** Keeps a list current while it shows a recent run, including one from another tab or an earlier visit. */
+/** The server answered that this reader may not see the data. Asking again cannot help. */
+export function isRefused(error: unknown): boolean {
+  return [401, 403, 404].includes(getHttpErrorStatus(error) ?? 0);
+}
+
+/** A failed refresh does not make the last answer wrong, only older. A refusal does withdraw it. */
+export function isListUnavailable(error: unknown, data: PaginatedResponse<Report> | undefined): boolean {
+  return Boolean(error) && (!data || isRefused(error));
+}
+
+/** Keeps a list current while it shows a recent run, and repeats a refresh that failed. */
 export function listRefreshInterval(
-  { state }: { state: { data?: PaginatedResponse<Report> } },
+  { state }: { state: { data?: PaginatedResponse<Report>; error: Error | null; dataUpdatedAt: number } },
 ): number | false {
-  return state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
+  if (isRefused(state.error)) return false;
+  const isBehind = state.error && Date.now() - state.dataUpdatedAt < RUN_LIMIT_MS;
+  return isBehind || state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
 }
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ['reports'] });
   void queryClient.invalidateQueries({ queryKey: ['analytics'] });
+}
+
+/**
+ * After a step of a run. Only the lists that show runs are read again at once; the other views,
+ * such as a package that is being prepared, stay as they are until their next visit.
+ */
+export function refreshRunLists(queryClient: QueryClient): void {
+  for (const scope of ['reports', 'analytics']) {
+    void queryClient.invalidateQueries({ queryKey: [scope], refetchType: 'none' });
+  }
+  for (const list of ['list', 'recent']) {
+    void queryClient.refetchQueries({ queryKey: ['reports', list], type: 'active' });
+  }
 }
 
 const emptyEvaluation = {

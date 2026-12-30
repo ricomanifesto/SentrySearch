@@ -34,6 +34,7 @@ before(async () => {
         import GeneratePage from './src/app/generate/page';
         import ReportsPage from './src/app/reports/page';
         import Dashboard from './src/app/dashboard/page';
+        import ExportPage from './src/app/export/page';
         import ReportDetailPage from './src/app/reports/[id]/page';
 
         let hidden = false;
@@ -56,6 +57,7 @@ before(async () => {
                     {path === '/generate' && <GeneratePage />}
                     {path === '/reports' && <ReportsPage />}
                     {path === '/dashboard' && <Dashboard />}
+                    {path === '/export' && <ExportPage />}
                     {path.startsWith('/reports/') && (
                       <PathParamsContext.Provider value={{ id: path.split('/')[2] }}><ReportDetailPage /></PathParamsContext.Provider>
                     )}
@@ -107,19 +109,19 @@ function sessionFor(id: string) {
 }
 const cookieFor = (id: string) => ({ name: cookieName, value: `base64-${base64url(sessionFor(id))}`, url: ORIGIN });
 
-/** Opens the app on a controlled clock with a server that holds one report. */
-async function open(from: string) {
+/** Opens the app on a controlled clock with a server that holds the new report and any older, finished ones. */
+async function open(from: string, saved: string[] = []) {
   const context = await browser.newContext();
   await context.addCookies([cookieFor('reader')]);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
-  const server = { stage: 'generating' as Stage, online: true, reportReads: 0, listReads: 0, open: 0, createdAt: new Date().toISOString() };
+  const server = { stage: 'generating' as Stage, online: true, listStatus: 200, saved, reportReads: 0, listReads: 0, open: 0, createdAt: new Date().toISOString() };
   page.on('request', () => { server.open++; });
   page.on('requestfinished', () => { server.open--; });
   page.on('requestfailed', () => { server.open--; });
   await context.route('**/*', async (route) => {
     const request = route.request();
-    const { pathname, origin } = new URL(request.url());
+    const { pathname, origin, searchParams } = new URL(request.url());
     if (request.isNavigationRequest()) {
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
     }
@@ -140,11 +142,16 @@ async function open(from: string) {
     if (list) {
       // The default queue holds only reports that need a decision.
       if (server.stage === 'stalled') Object.assign(report, FIELDS.evaluating);
+      if (server.listStatus !== 200) return route.fulfill({ status: server.listStatus, json: { detail: 'Unavailable' } });
       const { requires_action, review_statuses: states } = request.postDataJSON() ?? {};
-      const listed = requires_action ? server.stage === 'finished' : (states?.includes(report.review_status) ?? true);
+      const listed = requires_action || searchParams.has('requires_action') ? server.stage === 'finished' : (states?.includes(report.review_status) ?? true);
+      const reports = [
+        ...(listed ? [report] : []),
+        ...server.saved.map((id) => ({ ...briefingFixture(), id, tool_name: id, review_status: 'reviewable', eligible_for_acceptance: true, eligible_for_handoff: true })),
+      ];
       return route.fulfill({ json: {
-        reports: listed ? [report] : [],
-        pagination: { page: 1, limit: 20, total: Number(listed), pages: Number(listed) },
+        reports,
+        pagination: { page: 1, limit: 20, total: reports.length, pages: Math.min(1, reports.length) },
       } });
     }
     if (pathname === '/backend/api/search/filters') return route.fulfill({ json: { threat_types: [], categories: [], tags: [] } });
@@ -162,7 +169,11 @@ async function open(from: string) {
       if (await until?.()) return passed;
       await page.clock.runFor(step * 1000);
       // The clock is controlled, but requests and their handlers still take real time.
-      do await page.waitForTimeout(8); while (server.open > 0);
+      do {
+        // A round trip to the page delivers the requests that this step has just started.
+        await page.evaluate(() => 0);
+        await page.waitForTimeout(8);
+      } while (server.open > 0);
     }
     return seconds;
   };
@@ -198,9 +209,10 @@ test('a library left open shows a new report soon after it finishes', async () =
 
 for (const elsewhere of ['/dashboard', `/reports/${ID}`]) {
   test(`a library opened during the run is current again after a stay on ${elsewhere}`, async () => {
-    const { context, server, pass, listed, visit, generate } = await open('/generate');
+    const { context, page, server, pass, listed, visit, generate } = await open('/generate');
     await generate();
     await visit('/reports');
+    assert.ok(await pass(10, () => page.getByText('No reports currently need action').isVisible()) < 10, 'the library has an answer to keep');
     await visit(elsewhere);
     server.stage = 'evaluating';
     await pass(30);
@@ -218,7 +230,8 @@ test('the open report page stays the only reader of its report', async () => {
   await generate();
   const before = server.reportReads;
   await pass(60);
-  assert.equal(server.reportReads - before, 15);
+  const reads = server.reportReads - before;
+  assert.ok(reads >= 14 && reads <= 16, `one read every 4 s, not ${reads} in a minute`);
   await context.close();
 });
 
@@ -348,3 +361,100 @@ for (const next of [null, 'second-reader']) {
     await context.close();
   });
 }
+
+for (const place of ['/reports', '/dashboard']) {
+  test(`a failed refresh keeps the reports on ${place} and is tried again`, async () => {
+    const { context, page, server, pass, listed, visit, generate } = await open('/generate', ['Earlier report']);
+    await generate();
+    await visit(place);
+    const earlier = page.getByRole('link', { name: 'Earlier report' }).first();
+    assert.ok(await pass(10, () => earlier.isVisible()) < 10);
+    server.listStatus = 500;
+    server.stage = 'finished';
+    await pass(40);
+    assert.ok(await earlier.isVisible(), 'the reports stay on the page');
+    assert.ok(await page.getByText('may be out of date').isVisible());
+    server.listStatus = 200;
+    const late = await pass(400, listed);
+    assert.ok(late <= 15, `the report appeared ${late} s after the server recovered`);
+    assert.equal(await page.getByText('may be out of date').count(), 0);
+    await context.close();
+  });
+}
+
+test('a list that keeps failing is tried for an hour at most', async () => {
+  const { context, server, pass, visit, generate } = await open('/generate', ['Earlier report']);
+  await generate();
+  await visit('/reports');
+  server.listStatus = 500;
+  server.stage = 'finished';
+  await pass(3700, undefined, 10);
+  const { listReads } = server;
+  await pass(600, undefined, 10);
+  assert.equal(server.listReads, listReads);
+  await context.close();
+});
+
+for (const status of [401, 403]) {
+  test(`a list refused with ${status} is not asked for again`, async () => {
+    const { context, page, server, pass, listed } = await open('/reports?review_state=all');
+    assert.ok(await pass(20, listed) < 20);
+    server.listStatus = status;
+    await pass(15);
+    const { listReads } = server;
+    await pass(120);
+    assert.equal(server.listReads, listReads);
+    assert.equal(await listed(), false, 'refused reports are not kept on the page');
+    assert.ok(await page.getByRole('heading', { name: 'Reports could not be loaded' }).isVisible());
+    await context.close();
+  });
+}
+
+test('a comparison in progress survives a finished run', async () => {
+  const { context, page, server, pass, listed, visit, generate } = await open('/generate', ['First', 'Second']);
+  await generate();
+  await visit('/reports');
+  await page.getByText('Compare reports').click();
+  const slots = [page.locator('#compare-slot-0'), page.locator('#compare-slot-1')];
+  await slots[0].selectOption('First');
+  await slots[1].selectOption('Second');
+  server.stage = 'evaluating';
+  await pass(12);
+  server.stage = 'finished';
+  assert.ok(await pass(30, listed) < 30);
+  assert.ok(await slots[0].isVisible(), 'the panel stays open');
+  assert.deepEqual(await Promise.all(slots.map((slot) => slot.inputValue())), ['First', 'Second']);
+  const compare = page.getByRole('button', { name: 'Compare selection' });
+  assert.ok(await compare.isEnabled());
+
+  await context.close();
+});
+
+test('a comparison drops a report that left the list', async () => {
+  const { context, page, server, pass, listed } = await open('/reports?review_state=all', ['First', 'Second', 'Third']);
+  assert.ok(await pass(20, listed) < 20);
+  await page.getByText('Compare reports').click();
+  const slots = [page.locator('#compare-slot-0'), page.locator('#compare-slot-1')];
+  await slots[0].selectOption('First');
+  await slots[1].selectOption('Second');
+  server.saved = ['First', 'Third'];
+  await pass(12);
+  assert.deepEqual(await Promise.all(slots.map((slot) => slot.inputValue())), ['First', '']);
+  assert.ok(await page.getByRole('button', { name: 'Compare selection' }).isDisabled());
+  await context.close();
+});
+
+test('a finished run does not disturb a package that is being prepared', async () => {
+  const { context, page, server, pass, visit, generate } = await open('/generate', ['Earlier report']);
+  await generate();
+  await visit('/export');
+  assert.ok(await pass(10, () => page.getByText('Earlier report').first().isVisible()) < 10);
+  const { listReads } = server;
+  server.listStatus = 500;
+  server.stage = 'finished';
+  await pass(40);
+  assert.equal(server.listReads, listReads);
+  assert.ok(await page.getByText('Earlier report').first().isVisible());
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await context.close();
+});

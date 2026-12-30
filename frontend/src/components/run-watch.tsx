@@ -2,13 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { useQueries, useQueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
-import { getHttpErrorStatus } from '@/lib/api';
 import type { ReportDetail } from '@/lib/api-contracts';
-import { invalidateReportSummaryQueries, isRunning, reportDetailQuery, runCheckInterval } from '@/lib/report-cache';
+import { isRefused, isRunning, refreshRunLists, reportDetailQuery, runCheckInterval } from '@/lib/report-cache';
 
 type Run = { step: string; startedAt: number };
-
-const REFUSALS = new Set([401, 403, 404]);
 
 /**
  * Follows the runs this tab knows about after the reader leaves their page.
@@ -35,7 +32,7 @@ export function RunWatch() {
         known.delete(id);
       }
       setRuns([...known]);
-      if (before && report) invalidateReportSummaryQueries(queryClient);
+      if (before && report) refreshRunLists(queryClient);
     };
     const cache = queryClient.getQueryCache();
     for (const query of cache.getAll()) follow({ type: 'added', query });
@@ -47,7 +44,7 @@ export function RunWatch() {
       ...reportDetailQuery(id),
       // Every answer restarts this wait, so an open report page, which asks more often, stays the only reader.
       refetchInterval: ({ state }: { state: { data?: ReportDetail; error: Error | null } }) => (
-        state.data && !REFUSALS.has(getHttpErrorStatus(state.error) ?? 0)
+        state.data && !isRefused(state.error)
           ? runCheckInterval(state.data, startedAt)
           : false
       ),

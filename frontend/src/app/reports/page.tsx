@@ -13,7 +13,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 import { api, type Report } from '@/lib/api';
-import { listRefreshInterval, reportDetailQuery } from '@/lib/report-cache';
+import { isListUnavailable, listRefreshInterval, reportDetailQuery } from '@/lib/report-cache';
 import {
   countActiveReportFilters,
   dateRangeFilterOptions,
@@ -228,6 +228,8 @@ function ReportsWorkspace() {
     refetchInterval: listRefreshInterval,
   });
 
+  const isUnavailable = isListUnavailable(error, reportsData);
+
   const { data: filterOptions } = useQuery({
     queryKey: ['search', 'filters'],
     queryFn: ({ signal }) => api.getSearchFilters({ signal }),
@@ -320,10 +322,6 @@ function ReportsWorkspace() {
   const completedRecords = useMemo(
     () => reportsData?.reports.filter((report) => report.status !== 'failed') ?? [],
     [reportsData?.reports],
-  );
-  const comparisonKey = useMemo(
-    () => JSON.stringify([searchParams.toString(), completedRecords.map((report) => report.id)]),
-    [searchParams, completedRecords],
   );
 
   return (
@@ -462,9 +460,9 @@ function ReportsWorkspace() {
             )}
           </section>
 
-          {reportsData && !error && (
+          {reportsData && !isUnavailable && (
             <ReportComparison
-              key={comparisonKey}
+              key={searchParams.toString()}
               reports={completedRecords}
               disabled={isPlaceholderData || isFetching}
             />
@@ -484,6 +482,9 @@ function ReportsWorkspace() {
               {isFetching && !isLoading && (
                 <span className="ml-2 text-zinc-500" aria-live="polite">Updating…</span>
               )}
+              {error && !isUnavailable && (
+                <span className="block" role="status">The last refresh failed, so this list may be out of date.</span>
+              )}
             </p>
           )}
 
@@ -497,7 +498,7 @@ function ReportsWorkspace() {
                   <div key={i} className="h-28 animate-pulse rounded-lg bg-[var(--surface-2)]" />
                 ))}
               </div>
-            ) : error ? (
+            ) : isUnavailable ? (
               <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-6 text-center">
                 <h2 className="text-base font-semibold text-red-900">Reports could not be loaded</h2>
                 <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-red-700">
@@ -582,7 +583,7 @@ function ReportsWorkspace() {
                 ) : null}
               </>
             )}
-            {!isLoading && !error && reportsData && reportsData.pagination.pages > 1 && (
+            {!isLoading && !isUnavailable && reportsData && reportsData.pagination.pages > 1 && (
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <span className="text-sm tabular-nums text-zinc-600">
                   Page {reportsData.pagination.page} of {reportsData.pagination.pages}
