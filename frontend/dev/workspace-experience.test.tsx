@@ -837,15 +837,11 @@ test('activity trail names every review status in visible text', async () => {
   }
 });
 
-test('activity API preserves scan completeness alongside real events', async () => {
-  const original = api.getDashboardAnalytics;
-  api.getDashboardAnalytics = async () => ({ recent_activity: [], recent_activity_scan_limited: true } as unknown as AnalyticsDashboard);
-  try {
-    const result = await api.getActivities();
-    assert.deepEqual(result, { events: [], scanLimited: true });
-  } finally {
-    api.getDashboardAnalytics = original;
-  }
+test('activity mapping preserves scan completeness alongside real events', () => {
+  const result = mapDashboardAnalyticsToActivities({
+    recent_activity: [], recent_activity_scan_limited: true,
+  } as unknown as AnalyticsDashboard);
+  assert.deepEqual(result, { events: [], scanLimited: true });
 });
 
 const routeQualityLabels = {

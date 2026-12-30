@@ -468,9 +468,9 @@ test('SentrySearchAPI coalesces concurrent session reads and refreshes on subseq
 
     // Three concurrent requests in the same tick coalesce into one getSession() call
     await Promise.all([
-      client.healthCheck(),
-      client.healthCheck(),
-      client.healthCheck(),
+      client.getSearchFilters(),
+      client.getSearchFilters(),
+      client.getSearchFilters(),
     ]);
     assert.equal(sessionCalls, 1);
     assert.deepEqual(seenAuthHeaders, [
@@ -481,13 +481,13 @@ test('SentrySearchAPI coalesces concurrent session reads and refreshes on subseq
 
     // Subsequent request after settlement observes refreshed session
     currentToken = 'token-refreshed';
-    await client.healthCheck();
+    await client.getSearchFilters();
     assert.equal(sessionCalls, 2);
     assert.equal(seenAuthHeaders[3], 'Bearer token-refreshed');
 
     // Subsequent request after sign-out observes null session without stale token
     currentToken = null;
-    await client.healthCheck();
+    await client.getSearchFilters();
     assert.equal(sessionCalls, 3);
     assert.equal(seenAuthHeaders[4], undefined);
   } finally {

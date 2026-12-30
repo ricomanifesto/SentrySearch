@@ -595,9 +595,9 @@ test('createClient caches a singleton browser client and SentrySearchAPI reuses 
       }),
     });
 
-    await testApi.healthCheck();
-    await testApi.healthCheck();
-    await testApi.healthCheck();
+    await testApi.getSearchFilters();
+    await testApi.getSearchFilters();
+    await testApi.getSearchFilters();
 
     assert.equal(factoryCalls, 1, 'SentrySearchAPI must instantiate Supabase at most once');
     assert.equal(sessionReads, 3, 'Each request still attaches the active session token');

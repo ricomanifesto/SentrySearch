@@ -426,12 +426,6 @@ export class SentrySearchAPI {
     return data;
   }
 
-  // Health Check
-  async healthCheck(): Promise<{ status: string; database: string }> {
-    const response = await this.client.get('/api/health');
-    return response.data;
-  }
-
   private linkSignal(callerSignal?: AbortSignal): AbortSignal {
     return callerSignal ? AbortSignal.any([this.session.signal, callerSignal]) : this.session.signal;
   }
@@ -815,11 +809,6 @@ export class SentrySearchAPI {
 
     signal.throwIfAborted();
     return buildReportExport(reports, config);
-  }
-
-  async getActivities(): Promise<{ events: ActivityEvent[]; scanLimited: boolean }> {
-    const analytics = await this.getDashboardAnalytics();
-    return mapDashboardAnalyticsToActivities(analytics);
   }
 }
 
