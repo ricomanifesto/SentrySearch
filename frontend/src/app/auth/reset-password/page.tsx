@@ -23,6 +23,7 @@ import {
 export default function ResetPassword() {
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [submittedFor, setSubmittedFor] = useState<string>()
   const [formState, dispatch] = useReducer(
     authFormReducer,
     { requiresCaptcha: false },
@@ -47,6 +48,8 @@ export default function ResetPassword() {
       return
     }
 
+    // Another tab can change the account before the confirmation shows.
+    setSubmittedFor(user?.email)
     dispatch({ type: "SUBMIT_START" })
 
     try {
@@ -101,7 +104,7 @@ export default function ResetPassword() {
         title="Password updated"
         actionHref="/dashboard"
         actionLabel="Continue to dashboard"
-        notice="Your password was changed for this account."
+        notice={`The password was changed for ${submittedFor || "this account"}.`}
         primaryAction
       />
     )
@@ -112,6 +115,7 @@ export default function ResetPassword() {
   return (
     <AuthFrame
       title="Choose a new password"
+      description={user?.email ? `This changes the password for ${user.email}.` : undefined}
       footer={
         <Link href="/auth/signin" className={authLinkClass}>
           Return to sign in
