@@ -136,7 +136,7 @@ function ExportWorkspace() {
 
   const {
     data: reportsData,
-    isLoading,
+    isPending: isLoading,
     isFetching,
     isPlaceholderData,
     error: reportsError,

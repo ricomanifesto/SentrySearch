@@ -98,7 +98,7 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
     userId,
     limit,
   ]);
-  const { data: queriedFeed, isLoading: queryLoading, error: queryError } = useQuery({
+  const { data: queriedFeed, isPending: queryPending, error: queryError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
     select: mapDashboardAnalyticsToActivities,
@@ -107,7 +107,7 @@ export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = 
   });
 
   const feed = preloadedFeed ?? queriedFeed;
-  const isLoading = preloadedFeed === undefined && queryLoading;
+  const isLoading = preloadedFeed === undefined && queryPending;
   const error = preloadedFeed === undefined ? queryError : null;
 
   // Only ever render real activity. Never fall back to fabricated events.

@@ -68,7 +68,7 @@ export default function Dashboard() {
 function DashboardWorkspace({ userId }: { userId: string | null }) {
   const queryClient = useQueryClient();
   const isAuthenticated = Boolean(userId);
-  const { data: analytics, isLoading: analyticsLoading, error: analyticsError } = useQuery({
+  const { data: analytics, isPending: analyticsPending, error: analyticsError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: ({ signal }) => api.getDashboardAnalytics({ signal }),
     enabled: isAuthenticated,
@@ -76,7 +76,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
 
   const {
     data: recentReports,
-    isLoading: reportsLoading,
+    isPending: reportsPending,
     error: reportsError,
     refetch: refetchReports,
   } = useQuery({
@@ -113,6 +113,10 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
     () => buildThreatCoverageRows(analytics?.threat_distribution),
     [analytics?.threat_distribution],
   );
+
+  // Only a loaded total can say that the library is empty.
+  const totalReports = analytics?.summary.total_reports;
+  const checkingEmptyQueue = recentReports?.reports.length === 0 && analyticsPending;
 
   return (
       <div data-surface="dashboard-workspace" className="overflow-x-hidden bg-[var(--surface-0)]">
@@ -154,7 +158,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
             </Link>
           </section>
 
-          <DashboardBriefingSignals analytics={analytics} isLoading={analyticsLoading} />
+          <DashboardBriefingSignals analytics={analytics} isLoading={analyticsPending} />
 
           <ActiveBriefingTriage workspaceReports={workspaceMatchCandidates} />
 
@@ -171,7 +175,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                 <p role="status" className="mt-1 text-sm text-zinc-500">The last refresh failed, so this list may be out of date.</p>
               )}
               <div className="mt-4">
-                {reportsLoading ? (
+                {reportsPending || checkingEmptyQueue ? (
                   <div className="space-y-3" role="status" aria-label="Loading recent reports">
                     {[...Array(3)].map((_, i) => (
                       <div key={i} className="h-10 animate-pulse rounded-md bg-[var(--surface-2)]" />
@@ -240,18 +244,20 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                 ) : (
                   <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-8 text-center">
                     <p className="text-sm font-medium text-zinc-950">
-                      {(analytics?.summary.total_reports ?? 0) > 0 ? 'No reports need action' : 'No reports yet'}
+                      {totalReports === 0 ? 'No reports yet' : 'No reports need action'}
                     </p>
                     <p className="mt-1 text-sm text-zinc-500">
-                      {(analytics?.summary.total_reports ?? 0) > 0
-                        ? 'Your saved archive remains available; no runs currently need retry, evaluation, revision, or analyst judgment.'
-                        : 'Generate your first report to start the review queue.'}
+                      {totalReports === 0
+                        ? 'Generate your first report to start the review queue.'
+                        : totalReports === undefined
+                          ? 'No runs currently need retry, evaluation, revision, or analyst judgment. Open all reports to check your saved archive.'
+                          : 'Your saved archive remains available; no runs currently need retry, evaluation, revision, or analyst judgment.'}
                     </p>
                     <Link
-                      href={(analytics?.summary.total_reports ?? 0) > 0 ? '/reports?review_state=all' : '/generate'}
+                      href={totalReports === 0 ? '/generate' : '/reports?review_state=all'}
                       className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-blue-700 hover:underline"
                     >
-                      {(analytics?.summary.total_reports ?? 0) > 0 ? 'Open all reports' : 'Generate intelligence'}
+                      {totalReports === 0 ? 'Generate intelligence' : 'Open all reports'}
                       <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
                     </Link>
                   </div>
@@ -263,7 +269,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
               <h2 className="text-base font-semibold text-zinc-950">Coverage map</h2>
               <p className="mt-1 text-sm text-zinc-500">Threat patterns represented in saved reports.</p>
               <div className="mt-4">
-                {analyticsLoading ? (
+                {analyticsPending ? (
                   <div className="space-y-3" role="status" aria-label="Loading coverage map">
                     {[...Array(4)].map((_, i) => (
                       <div key={i} className="h-4 animate-pulse rounded bg-[var(--surface-2)]" />
@@ -285,7 +291,11 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
                   </div>
                 ) : (
                   <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-8 text-center">
-                    <p className="text-sm text-zinc-500">Coverage appears once reports classify threat patterns.</p>
+                    <p className="text-sm text-zinc-500">
+                      {analytics
+                        ? 'Coverage appears once reports classify threat patterns.'
+                        : 'Coverage is unavailable right now.'}
+                    </p>
                   </div>
                 )}
               </div>

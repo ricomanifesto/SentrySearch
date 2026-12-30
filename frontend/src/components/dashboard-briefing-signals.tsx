@@ -113,9 +113,7 @@ export function DashboardBriefingSignals({
     {
       label: 'Completed this week',
       value: completedThisWeek,
-      detail: analytics
-        ? `${runsThisWeek} runs started · ${failedThisWeek} failed`
-        : 'Completed report records',
+      detail: `${runsThisWeek} runs started · ${failedThisWeek} failed`,
       strip: weeklySegments.length > 0
         ? {
             ariaLabel: `${completedThisWeek} completed, ${failedThisWeek} failed out of ${runsThisWeek} runs started this week`,
@@ -144,7 +142,7 @@ export function DashboardBriefingSignals({
       {signals.map((signal) => (
         <div key={signal.label} className="min-w-0">
           <dt className="text-sm text-zinc-500">{signal.label}</dt>
-          <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950">{signal.value}</dd>
+          <dd className="mt-1 text-2xl font-semibold tabular-nums text-zinc-950">{analytics ? signal.value : '—'}</dd>
           {signal.strip ? (
             <dd className="mt-2">
               <div
@@ -163,7 +161,9 @@ export function DashboardBriefingSignals({
               </div>
             </dd>
           ) : null}
-          <dd className="mt-1 text-sm tabular-nums text-zinc-500">{signal.detail}</dd>
+          <dd className="mt-1 text-sm tabular-nums text-zinc-500">
+            {analytics ? signal.detail : 'Unavailable right now'}
+          </dd>
         </div>
       ))}
     </dl>

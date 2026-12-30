@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
@@ -14,7 +14,11 @@ import {
 import { getGenerationErrorMessage } from '../src/lib/generation-errors';
 import { reportQueryFromSearchParams } from '../src/lib/report-query';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import type { AnalyticsDashboard } from '../src/lib/api-contracts';
+import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import { ActivityFeed } from '../src/components/activity-feed';
+import Dashboard from '../src/app/dashboard/page';
+import ExportPage from '../src/app/export/page';
 import ReportsPage from '../src/app/reports/page';
 
 const noopRouter = {
@@ -171,5 +175,123 @@ test('transient http_500 degrades workspace views cleanly and preserves navigati
     assert.doesNotMatch(feedHtml, /Activity appears after a report is generated/);
   } finally {
     queryClient.clear();
+  }
+});
+
+const analyst = { user: { id: 'analyst-1' }, loading: false } as AuthContextType;
+
+function dashboardAnalytics(totalReports: number): AnalyticsDashboard {
+  return {
+    summary: {
+      total_reports: totalReports,
+      runs_this_week: 0,
+      completed_reports_this_week: 0,
+      failed_reports_this_week: 0,
+      avg_quality_score: null,
+      scored_reports: 0,
+      needs_attention_reports: 0,
+      unresolved_reports: 0,
+    },
+    threat_distribution: {},
+    quality_distribution: [],
+    recent_activity: [],
+  };
+}
+
+async function renderDashboard(
+  analytics: AnalyticsDashboard | 'pending' | 'failed',
+  reviewQueue: 'empty' | 'pending' = 'empty',
+) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { staleTime: Infinity, retry: false, retryOnMount: false, refetchOnMount: false },
+    },
+  });
+  if (reviewQueue === 'empty') {
+    client.setQueryData(['reports', 'recent', 'analyst-1'], {
+      reports: [],
+      pagination: { page: 1, limit: 5, total: 0, pages: 0 },
+    });
+  }
+  if (analytics === 'failed') {
+    await client
+      .fetchQuery({
+        queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
+        queryFn: () => Promise.reject(new Error('unavailable')),
+      })
+      .catch(() => undefined);
+  } else if (analytics !== 'pending') {
+    client.setQueryData([...DASHBOARD_ANALYTICS_QUERY_KEY], analytics);
+  }
+  try {
+    const html = renderWithAppShell(
+      '/dashboard',
+      new URLSearchParams(),
+      client,
+      <AuthContext.Provider value={analyst}><Dashboard /></AuthContext.Provider>,
+    );
+    const start = html.indexOf('>Review queue<');
+    const end = html.indexOf('>Coverage map<');
+    assert.ok(start > 0 && end > start);
+    return { html, queue: html.slice(start, end) };
+  } finally {
+    client.clear();
+  }
+}
+
+const claimsEmptyLibrary =
+  /No reports yet|Generate your first report|>0<|No evaluated reports yet|Coverage appears once|Activity appears after/;
+
+test('an empty review queue waits for the saved report total before offering a first report', async () => {
+  const { html, queue } = await renderDashboard('pending');
+  assert.match(queue, /role="status"/);
+  assert.doesNotMatch(queue, /No reports need action/);
+  assert.doesNotMatch(html, claimsEmptyLibrary);
+});
+
+test('the dashboard never presents an unavailable total as an empty library', async () => {
+  const { html, queue } = await renderDashboard('failed');
+  assert.match(queue, /No reports need action/);
+  assert.match(queue, /href="\/reports\?review_state=all"[^>]*>Open all reports/);
+  assert.doesNotMatch(queue, /role="status"|href="\/generate"|Your saved archive remains available/);
+  assert.doesNotMatch(html, claimsEmptyLibrary);
+  assert.match(html, /The briefing could not refresh/);
+});
+
+test('a known total decides between a first report and a clear review queue', async () => {
+  const empty = await renderDashboard(dashboardAnalytics(0));
+  assert.match(empty.queue, /No reports yet/);
+  assert.match(empty.queue, /href="\/generate"/);
+  assert.match(empty.html, /Coverage appears once/);
+
+  const saved = await renderDashboard(dashboardAnalytics(4));
+  assert.match(saved.queue, /No reports need action/);
+  assert.match(saved.queue, /Your saved archive remains available/);
+  assert.doesNotMatch(saved.queue, /href="\/generate"/);
+});
+
+test('reads paused while offline are not presented as empty results', async (t) => {
+  onlineManager.setOnline(false);
+  t.after(() => onlineManager.setOnline(true));
+
+  const { html, queue } = await renderDashboard('pending', 'pending');
+  assert.match(queue, /role="status"/);
+  assert.doesNotMatch(queue, /No reports need action/);
+  assert.match(html, /Loading workspace briefing/);
+  assert.match(html, /Loading coverage map/);
+  assert.doesNotMatch(html, claimsEmptyLibrary);
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const exportHtml = renderWithAppShell(
+      '/export',
+      new URLSearchParams(),
+      client,
+      <AuthContext.Provider value={analyst}><ExportPage /></AuthContext.Provider>,
+    );
+    assert.match(exportHtml, /Checking scope/);
+    assert.doesNotMatch(exportHtml, /No accepted reports match|No report records match|>0 records</);
+  } finally {
+    client.clear();
   }
 });
