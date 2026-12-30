@@ -25,6 +25,8 @@
   --text-primary: #121821;
   --text-secondary: #4a5565;
   --text-muted: #667080;
+  /* The stock zinc-500 falls short of 4.5:1 on the canvas and on tinted rows. */
+  --color-zinc-500: #6a6a74;
 
   --border: #dfddd5;
   --border-strong: #c8c4b9;
@@ -153,6 +155,7 @@
   --color-red-700: #fca5a5;
   --color-red-800: #fecaca;
   --color-red-900: #fee2e2;
+  --color-red-950: #fef2f2;
 
   /* Status — success */
   --color-green-50: #14321f;
@@ -160,8 +163,11 @@
   --color-green-700: #86efac;
   --color-green-800: #86efac;
   --color-emerald-50: #112e21;
+  --color-emerald-100: #173f2e;
+  --color-emerald-200: #1e5a41;
   --color-emerald-700: #6ee7b7;
   --color-emerald-800: #a7f3d0;
+  --color-emerald-900: #d1fae5;
 
   /* Status — warning */
   --color-amber-50: #271c06;
