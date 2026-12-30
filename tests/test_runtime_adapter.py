@@ -280,9 +280,8 @@ def test_worker_acknowledges_completed_report_replay_without_regeneration():
             raise AssertionError("completed replay must not fail")
 
     class Reports(SubmittedDispatch):
-        def get_report(self, report_id: str, include_content: bool = False, **_scope):
+        def get_report(self, report_id: str, *, owner_user_id: object):
             assert report_id == "report-1"
-            assert include_content is False
             return {
                 "id": report_id,
                 "status": "completed",

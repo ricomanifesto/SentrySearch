@@ -71,7 +71,7 @@ class Reports:
         assert report_id == "report-1"
         return RuntimeDispatchSnapshot(DispatchState.SUBMITTED, RUN.run_id)
 
-    def get_report(self, report_id: str, include_content: bool = False, **_scope):
+    def get_report(self, report_id: str, *, owner_user_id: object):
         return {"status": "generating", "tool_name": "Example", "user_id": "owner"}
 
     def begin_runtime_attempt(self, report_id: str, lease: GenerationLease) -> bool:

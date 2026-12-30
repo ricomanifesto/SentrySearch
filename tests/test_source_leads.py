@@ -361,9 +361,7 @@ def test_source_leads_endpoint_serves_failed_gate_report_without_weakening_hando
     monkeypatch.setattr(
         api_main.report_service,
         "get_report",
-        lambda rid, include_content=False, owner_user_id=None: (
-            report if rid == "rep-failed-1" else None
-        ),
+        lambda rid, owner_user_id=None: (report if rid == "rep-failed-1" else None),
     )
 
     response = _run_request("GET", "/api/reports/rep-failed-1/source-leads", user=owner)
@@ -454,7 +452,7 @@ def test_source_leads_endpoint_enforces_auth_ownership_status_and_content_policy
     monkeypatch.setattr(
         api_main.report_service,
         "get_report",
-        lambda rid, include_content=False, owner_user_id=None: records.get(rid),
+        lambda rid, owner_user_id=None: records.get(rid),
     )
 
     monkeypatch.setattr(

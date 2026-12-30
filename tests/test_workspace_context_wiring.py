@@ -541,7 +541,7 @@ def test_create_report_persists_admitted_seed_context_and_feeds_legacy_and_worke
 
     reports.create_pending_report.side_effect = create_pending_report
     reports.list_reports.return_value = []
-    reports.get_report.side_effect = lambda rid, include_content=False, owner_user_id=None: (
+    reports.get_report.side_effect = lambda rid, owner_user_id=None: (
         deepcopy(pending_store.get(rid))
     )
     reports.begin_runtime_attempt.return_value = True
@@ -713,7 +713,7 @@ def test_exploitation_signal_contract_and_end_to_end_worker_hunting_orientation(
 
     reports.create_pending_report.side_effect = create_pending_report
     reports.list_reports.return_value = []
-    reports.get_report.side_effect = lambda rid, include_content=False, owner_user_id=None: (
+    reports.get_report.side_effect = lambda rid, owner_user_id=None: (
         deepcopy(pending_store.get(rid))
     )
     reports.begin_runtime_attempt.return_value = True
