@@ -52,8 +52,6 @@ def test_runtime_client_auth_does_not_enable_remote_execution():
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_runtime_access_errors_are_not_transient_outages(status: int):
-    from src.execution.runtime_client import RuntimeAccessDenied
-
     with httpx.Client(
         transport=httpx.MockTransport(lambda _request: httpx.Response(status))
     ) as http_client:
@@ -108,7 +106,6 @@ def test_local_worker_rejects_partial_credentials(monkeypatch, missing: str):
 @pytest.mark.parametrize("rejection", [None, "dispatch", "claim"])
 def test_local_worker_wires_roles_and_stops_on_access_denial(monkeypatch, rejection):
     from dev import run_runtime_worker
-    from src.execution.runtime_client import RuntimeAccessDenied
     from src.execution.supervisor import WorkerSettings
 
     class Client:

@@ -22,7 +22,12 @@ from src.execution.supervisor import WorkerSettings
 from src.execution.worker import DurableGenerationWorker
 from src.storage.models import Report, ReportDispositionEvent
 from src.storage.report_service import ReportStorageService
-from tests.test_virtual_event_promotions import MARKERS, collection_report
+from src.storage.retained_content import (
+    MAX_CONTENT_READS,
+    RetainedContentReader,
+    RetainedContentUnavailable,
+)
+from tests.test_virtual_event_promotions import MARKERS, collection_report, retained_storage
 
 
 @pytest.mark.parametrize("field", ["blockingFindings", "value", "reason", "claimField"])
@@ -147,8 +152,6 @@ def run_with_skips(scenario: Callable[[SkippingLoop], Any]) -> None:
 
 
 def test_object_reader_deadline_does_not_release_running_capacity():
-    from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
-
     release = Event()
     entered = Event()
     calls = []
@@ -184,8 +187,6 @@ def test_object_reader_deadline_does_not_release_running_capacity():
 
 
 def test_object_reader_is_concurrent_global_and_nonblocking():
-    from src.storage.retained_content import RetainedContentReader
-
     active = peak = 0
     lock = Lock()
     release = Event()
@@ -221,8 +222,6 @@ def test_object_reader_is_concurrent_global_and_nonblocking():
 
 
 def test_maximum_page_of_healthy_retained_reads_completes():
-    from src.storage.retained_content import MAX_CONTENT_READS, RetainedContentReader
-
     reader = RetainedContentReader()
     keys = [f"{index}.md" for index in range(100)]
     active = peak = 0
@@ -249,8 +248,6 @@ def test_maximum_page_of_healthy_retained_reads_completes():
 
 
 def test_a_hundred_readers_at_once_all_get_their_report():
-    from src.storage.retained_content import MAX_CONTENT_READS, RetainedContentReader
-
     reader = RetainedContentReader()
     active = peak = 0
     lock = Lock()
@@ -281,7 +278,6 @@ def test_a_hundred_readers_at_once_all_get_their_report():
 
 def test_each_content_read_keeps_its_own_storage_connection(monkeypatch):
     from botocore.credentials import Credentials
-    from src.storage.retained_content import MAX_CONTENT_READS
     from src.storage.s3_manager import S3StorageManager
 
     monkeypatch.setenv("AWS_S3_BUCKET", "reports")
@@ -297,8 +293,6 @@ def test_each_content_read_keeps_its_own_storage_connection(monkeypatch):
 
 @pytest.mark.parametrize("occupied", [False, True])
 def test_large_batch_keeps_individual_read_and_admission_timeouts(occupied):
-    from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
-
     reader = RetainedContentReader(max_workers=1, timeout_seconds=60)
     release = Event()
     entered = Event()
@@ -355,8 +349,6 @@ def test_private_trace_access_preserves_the_original_audit():
 
 
 def test_expired_request_never_submits_even_when_capacity_is_free(monkeypatch):
-    from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
-
     reader = RetainedContentReader(max_workers=1, timeout_seconds=0.01)
     submit = Mock(wraps=reader._executor.submit)
     monkeypatch.setattr(reader._executor, "submit", submit)
@@ -557,8 +549,6 @@ def test_disposition_note_check_preserves_owner_boundary(monkeypatch):
 
 
 def test_markdown_download_checks_historical_dispositions_before_signing(monkeypatch):
-    from tests.test_virtual_event_promotions import retained_storage
-
     service, session, reports = retained_storage(monkeypatch)
     reports[1].evaluation_attempts = 2
     service.s3_manager.download_content.side_effect = None
@@ -580,8 +570,6 @@ def test_markdown_download_checks_historical_dispositions_before_signing(monkeyp
 
 
 def test_waiting_request_gets_next_slot_before_a_large_batch_continues():
-    from src.storage.retained_content import RetainedContentReader
-
     reader = RetainedContentReader(max_workers=1, timeout_seconds=1)
     release = Event()
     entered = Event()
@@ -617,8 +605,6 @@ def test_waiting_request_gets_next_slot_before_a_large_batch_continues():
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
-    from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
-
     reader = RetainedContentReader(max_workers=1, timeout_seconds=60)
     release = Event()
     entered = Event()
@@ -660,8 +646,6 @@ def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
 
 
 def test_event_driven_slot_wakeup_avoids_polling_and_preserves_fifo(monkeypatch):
-    from src.storage.retained_content import RetainedContentReader
-
     reader = RetainedContentReader(max_workers=1, timeout_seconds=2.0)
     sleep_calls = 0
     real_sleep = asyncio.sleep

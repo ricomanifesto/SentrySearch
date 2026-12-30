@@ -807,8 +807,6 @@ def test_reserve_report_creation_uses_bulk_delete_for_expired_admissions():
 
 
 def test_runtime_backlog_uses_a_single_statement_and_stable_clock():
-    from types import SimpleNamespace
-
     statements = []
 
     class Session:

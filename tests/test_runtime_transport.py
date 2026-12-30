@@ -9,7 +9,7 @@ import threading
 import httpx
 import pytest
 
-from src.execution.runtime_client import RuntimeClient
+from src.execution.runtime_client import RuntimeAccessDenied, RuntimeClient, RuntimeUnavailable
 from dev.tls_fixtures import create_certificates
 
 
@@ -80,8 +80,6 @@ def test_tls_context_requires_certificates_and_hostname(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("status", [302, 400, 409, 500])
 def test_transport_rejections_never_expose_private_authority(status):
-    from src.execution.runtime_client import RuntimeAccessDenied, RuntimeUnavailable
-
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status))) as transport:
         client = RuntimeClient("http://localhost:45678", http_client=transport)
         with pytest.raises((RuntimeAccessDenied, RuntimeUnavailable)) as error:
@@ -90,8 +88,6 @@ def test_transport_rejections_never_expose_private_authority(status):
 
 
 def test_network_failure_does_not_chain_private_url_or_headers():
-    from src.execution.runtime_client import RuntimeUnavailable
-
     def unavailable(request):
         raise httpx.ConnectError("private-server-sentinel", request=request)
 
@@ -154,8 +150,6 @@ def tls_server(tmp_path):
 
 
 def test_real_verified_tls_ignores_proxy_and_ambient_trust(monkeypatch, tls_server, tmp_path):
-    from src.execution.runtime_client import RuntimeUnavailable
-
     url, cert, requests = tls_server()
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://127.0.0.1:1")
@@ -179,8 +173,6 @@ def test_real_verified_tls_ignores_proxy_and_ambient_trust(monkeypatch, tls_serv
 
 @pytest.mark.parametrize("case", ["wrong-ca", "wrong-host", "expired", "redirect"])
 def test_real_tls_rejects_untrusted_identity_and_redirects(tls_server, tmp_path, case):
-    from src.execution.runtime_client import RuntimeAccessDenied, RuntimeUnavailable
-
     url, cert, requests = tls_server(
         hostname="wrong.example" if case == "wrong-host" else "localhost",
         expired=case == "expired",
