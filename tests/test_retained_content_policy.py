@@ -207,6 +207,7 @@ def test_object_reader_is_concurrent_global_and_nonblocking():
             for _ in range(2)
         ]
         await loop.until(lambda: peak >= 3)
+        await asyncio.sleep(0.03)  # Leaves a fourth read the time to start.
         release.set()
         results = await asyncio.gather(*jobs)
         assert all(list(result) == [str(i) for i in range(10)] for result in results)
