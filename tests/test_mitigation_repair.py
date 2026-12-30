@@ -128,7 +128,7 @@ def test_guided_mitigation_survives_one_bounded_correction(missing, defect):
             assert caught.value.assessment["summary"]["droppedReplacements"] == 1
             assert any("responseActions[0]" in finding for finding in caught.value.findings)
     else:
-        _, result, _ = synthesize()
+        _, result = synthesize()
         assert result["evidenceAdmissibility"]["status"] == "passed"
         assert result["forensicArtifacts"] == fixture["forensicArtifacts"]
         retained = [

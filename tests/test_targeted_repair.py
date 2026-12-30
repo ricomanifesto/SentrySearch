@@ -264,7 +264,7 @@ def test_full_revalidation_cannot_hide_a_failed_patch_behind_a_sibling(defect, m
             "src.core.threat_profile_generator._materialize_and_validate_evidence", remove_append
         )
     if defect == "valid":
-        _, result, _ = synthesize()
+        _, result = synthesize()
         assert result["detectionAndMitigation"]["iocs"]["domains"] == [
             "ok.org",
             "fixed.org",
@@ -483,7 +483,7 @@ def test_detection_first_suggestion_keeps_observation_and_its_source(rejected, c
         assert summary["otherDroppedItems"] == 0
         assert "material detail or qualification changed" in " ".join(caught.value.findings)
     else:
-        _, result, _ = synthesize()
+        _, result = synthesize()
         claims = result["claimAttribution"]["claims"]
         [repair] = [row for row in claims if row["claimClass"] == "detection_indicator"]
         assert repair["claim"] == observed
@@ -720,7 +720,7 @@ def test_correction_limit_counts_only_distinct_destinations(rejected, missing_ar
 
     required = rejected + int(missing_artifacts)
     if required == 12:
-        _, result, _ = synthesize()
+        _, result = synthesize()
         assert calls == [ThreatProfile, TargetedEvidenceCorrection]
         assert result["evidenceAdmissibility"]["status"] == "passed"
         return

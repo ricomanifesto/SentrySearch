@@ -1215,8 +1215,14 @@ def test_valid_synthesis_above_repair_capacity_keeps_every_item():
         "Example Threat", research_text="", source_catalog=catalog, withheld_source_count=0
     )
     generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
-    generator._request_model = lambda **kwargs: _response(profile)
-    _, result, responses = generator._synthesize_validated_profile(
+    requests = []
+
+    def request(**kwargs):
+        requests.append(kwargs)
+        return _response(profile)
+
+    generator._request_model = request
+    _, result = generator._synthesize_validated_profile(
         tool_name="Example Threat",
         prompt=prompt,
         source_catalog=catalog,
@@ -1225,7 +1231,7 @@ def test_valid_synthesis_above_repair_capacity_keeps_every_item():
         source_observations=[],
         emit_progress=lambda *_: None,
     )
-    assert len(responses) == 1
+    assert len(requests) == 1
     assert result["forensicArtifacts"]["logArtifacts"] == events
     assert len(result["claimAttribution"]["claims"]) == len(flatten(profile).claims)
 

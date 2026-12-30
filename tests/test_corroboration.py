@@ -86,7 +86,7 @@ def test_pair_reaches_one_rendered_claim_with_both_sources(observation, second):
 
     generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
     generator._request_model = scripted
-    _, result, _ = generator._synthesize_validated_profile(
+    _, result = generator._synthesize_validated_profile(
         tool_name=target,
         prompt=prompt,
         source_catalog=catalog,

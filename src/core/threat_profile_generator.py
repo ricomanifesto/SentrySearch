@@ -1,13 +1,9 @@
 """Threat profile generator backed by OpenRouter's native HTTP API."""
 
-import os
-import errno
 import json
 import logging
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from pathlib import Path
-import re
 from copy import deepcopy
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,7 +17,6 @@ from src.core.openrouter_client import (
     evaluation_request_options,
     evidence_correction_options,
     research_request_options,
-    resolve_model_name,
     resolve_synthesis_model_name,
     synthesis_request_options,
 )
@@ -29,7 +24,7 @@ from src.core.defender_reports import clear_generated_commands
 from src.core.model_retry import RetryPolicy, RetryingModelRequests
 from src.core.prompt_boundaries import TARGET_DATA_BOUNDARY
 from src.core.synthesis_prompt import synthesis_prompt as synthesis_prompt
-from typing import Dict, Any, Callable
+from typing import Any, Callable
 from datetime import datetime, timezone
 from pydantic import ValidationError
 from src.core.parallel_section_validator import ParallelSectionValidator
@@ -37,7 +32,7 @@ from src.core.section_validator import apply_recommendation_integrity_gate
 from src.core.generation_run import GenerationRun
 from src.core.trace_exporter import get_trace_exporter, project_trace
 from src.core.performance_metrics import PerformanceTracker, project_metrics
-from src.domain.model_calls import ModelCall, USAGE_FIELDS
+from src.domain.model_calls import ModelCall
 from src.core.threat_profile_schema import (
     EmbeddedEvidenceCorrection,
     InvalidPassageSelection,
@@ -162,7 +157,6 @@ class SynthesisGateState:
     phase: SynthesisGatePhase = SynthesisGatePhase.AWAITING_SYNTHESIS
     attempt: int = 0
     max_correction_attempts: int = SYNTHESIS_CORRECTION_ATTEMPTS
-    last_failure: SynthesisFailureKind | None = None
     embedded_repair_used: bool = False
 
     @property
@@ -179,7 +173,6 @@ class SynthesisTransition:
     """Result of advancing the synthesis gate state machine on one outcome."""
 
     state: SynthesisGateState
-    failure_kind: SynthesisFailureKind | None
     action: SynthesisRepairAction | None
     progress_message: str | None = None
 
@@ -220,7 +213,6 @@ def advance_synthesis_attempt(
     if failure is None:
         return SynthesisTransition(
             state=replace(state, phase=SynthesisGatePhase.VALIDATED),
-            failure_kind=None,
             action=None,
             progress_message=None,
         )
@@ -232,15 +224,12 @@ def advance_synthesis_attempt(
                     state,
                     phase=SynthesisGatePhase.RETRYING_SCHEMA_CORRECTION,
                     attempt=state.attempt + 1,
-                    last_failure=failure,
                 ),
-                failure_kind=failure,
                 action=SynthesisRepairAction.RETRY_FULL_SCHEMA_CORRECTION,
                 progress_message="Repairing the structured report contract...",
             )
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
-            failure_kind=failure,
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
             action=SynthesisRepairAction.TERMINATE,
         )
 
@@ -259,16 +248,13 @@ def advance_synthesis_attempt(
                 state=replace(
                     state,
                     phase=SynthesisGatePhase.REPAIRING_EMBEDDED_EVIDENCE,
-                    last_failure=failure,
                     embedded_repair_used=True,
                 ),
-                failure_kind=failure,
                 action=SynthesisRepairAction.REPAIR_EMBEDDED_EVIDENCE,
                 progress_message=progress_message,
             )
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
-            failure_kind=failure,
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
             action=SynthesisRepairAction.TERMINATE,
         )
 
@@ -279,21 +265,17 @@ def advance_synthesis_attempt(
                     state,
                     phase=SynthesisGatePhase.RETRYING_CLAIM_LEDGER,
                     attempt=state.attempt + 1,
-                    last_failure=failure,
                 ),
-                failure_kind=failure,
                 action=SynthesisRepairAction.RETRY_CLAIM_LEDGER_CORRECTION,
                 progress_message="Reconciling claim evidence with the source ledger...",
             )
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
-            failure_kind=failure,
+            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
             action=SynthesisRepairAction.TERMINATE,
         )
 
     return SynthesisTransition(
-        state=replace(state, phase=SynthesisGatePhase.EXHAUSTED, last_failure=failure),
-        failure_kind=failure,
+        state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
         action=SynthesisRepairAction.TERMINATE,
     )
 
@@ -789,13 +771,6 @@ class ThreatProfileGenerator(RetryingModelRequests):
         if callable(close_client):
             close_client()
 
-    def __enter__(self) -> "ThreatProfileGenerator":
-        return self
-
-    # The context manager protocol supplies all three arguments even on success.
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:  # noqa: V107
-        self.close()
-
     def _begin_call_log(self) -> list[ModelCall]:
         """Give this run its own call log on the shared client."""
 
@@ -805,9 +780,7 @@ class ThreatProfileGenerator(RetryingModelRequests):
             bind(self.calls)
         return self.calls
 
-    def _export_observability(
-        self, run: GenerationRun, calls: list[ModelCall]
-    ) -> dict[str, object] | None:
+    def _export_observability(self, run: GenerationRun, calls: list[ModelCall]) -> None:
         """Project the finished run into the optional metrics and trace sinks."""
 
         tracker = getattr(self, "performance_tracker", None)
@@ -821,17 +794,14 @@ class ThreatProfileGenerator(RetryingModelRequests):
             )
         exporter = getattr(self, "trace_exporter", None)
         if not getattr(self, "enable_tracing", False) or exporter is None:
-            return None
+            return
         try:
             trace_file = exporter.export(project_trace(run))
         except Exception as trace_error:
             # Trace export never fails the main process.
             logger.warning("Trace export failed: %s", trace_error)
-            return None
+            return
         logger.debug("Trace exported to %s", trace_file)
-        if not run.completed_profile:
-            return None
-        return {"trace_id": run.run_id, "trace_file": trace_file, "export_enabled": True}
 
     def _route_provenance(
         self,
@@ -944,11 +914,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
         if not responses:
             raise rejected[0]
-        ordered = [responses[index] for index in sorted(responses)]
         content = []
         sources_by_url: dict[str, dict] = {}
         tool_events = []
-        usage_totals = {field: 0 for field in USAGE_FIELDS}
 
         for index, response in sorted(responses.items()):
             response_text = "\n".join(
@@ -975,22 +943,12 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     record = previous if contains_virtual_event_promotion(previous) else source
                     sources_by_url[url] = {**record, "focusIndexes": indexes}
             tool_events.extend(list(getattr(response, "tool_events", None) or []))
-            for field in USAGE_FIELDS:
-                usage_totals[field] += int(getattr(response.usage, field, 0) or 0)
 
         return SimpleNamespace(
             content=content,
             rejected=rejected,
-            parsed=None,
             web_search_sources=list(sources_by_url.values()),
             tool_events=tool_events,
-            response_id=",".join(str(getattr(response, "response_id", "")) for response in ordered),
-            model=str(getattr(ordered[0], "model", resolve_model_name())),
-            provider=",".join(
-                dict.fromkeys(str(getattr(response, "provider", "")) for response in ordered)
-            ),
-            router_metadata={},
-            usage=SimpleNamespace(**usage_totals),
         )
 
     def _select_recovery_passages(
@@ -1015,12 +973,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         selected = response.parsed.citations
         if len(set(selected)) != len(selected) or not set(selected) <= offered.keys():
             raise EvidenceUnavailableError("Invalid recovery passage selection")
-        for field in USAGE_FIELDS:
-            setattr(
-                research.usage,
-                field,
-                getattr(research.usage, field) + getattr(response.usage, field),
-            )
         return "\n\nSelected captured passages (no additional searches):\n" + "\n".join(
             f"{key} {offered[key]}" for key in selected
         )
@@ -1035,11 +987,10 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         research_sources: list[dict[str, Any]],
         source_observations: list[dict[str, Any]],
         emit_progress: Callable[[float, GenerationStage, str], None],
-    ) -> tuple[SimpleNamespace, dict[str, Any], list[SimpleNamespace]]:
+    ) -> tuple[SimpleNamespace, dict[str, Any]]:
         """Drive structured synthesis and bounded evidence-gate repair via explicit transitions."""
 
         state = SynthesisGateState()
-        synthesis_responses: list[SimpleNamespace] = []
         response: SimpleNamespace | None = None
         json_data: dict[str, Any] | None = None
         cached_prompt_block: dict[str, Any] = {
@@ -1077,8 +1028,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             )
             response.web_search_sources = research_sources
             response.tool_events = list(getattr(research_response, "tool_events", None) or [])
-            response.research_response_id = str(getattr(research_response, "response_id", "") or "")
-            synthesis_responses.append(response)
 
             emit_progress(
                 0.75,
@@ -1224,7 +1173,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                         TargetedEvidenceCorrection if targets else EmbeddedEvidenceCorrection
                     ),
                 )
-                synthesis_responses.append(correction_response)
                 destinations: set[tuple[str, int]] = set()
                 try:
                     if targets:
@@ -1313,7 +1261,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 "Removed %d unattested technical claim(s) before persistence",
                 len(grounding_report.removed_technical_claims),
             )
-        return response, json_data, synthesis_responses
+        return response, json_data
 
     def get_threat_intelligence(
         self,
@@ -1532,7 +1480,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             emit_progress(0.7, GenerationStage.SYNTHESIZING, "Synthesizing report narrative...")
 
-            response, json_data, synthesis_responses = self._synthesize_validated_profile(
+            response, json_data = self._synthesize_validated_profile(
                 tool_name=tool_name,
                 prompt=prompt,
                 source_catalog=source_catalog,
@@ -1541,17 +1489,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 source_observations=source_observations,
                 emit_progress=emit_progress,
             )
-
-            for usage_field in USAGE_FIELDS:
-                setattr(
-                    response.usage,
-                    usage_field,
-                    int(getattr(research_response.usage, usage_field, 0) or 0)
-                    + sum(
-                        int(getattr(item.usage, usage_field, 0) or 0)
-                        for item in synthesis_responses
-                    ),
-                )
 
             run.api_ended_clock = run.monotonic_clock()
             run.source_count = len(response.web_search_sources or [])
@@ -1643,9 +1580,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             run.final_guidance = json_data.get("final_guidance", "")
             run.validator_sources = list(getattr(self.validator, "web_search_sources", None) or [])
             run.complete(profile=True)
-            trace_metadata = self._export_observability(run, calls)
-            if trace_metadata is not None:
-                json_data["_trace_metadata"] = trace_metadata
+            self._export_observability(run, calls)
 
             cited = {
                 source["sourceId"] for source in json_data["webSearchSources"]["primarySources"]
@@ -1684,35 +1619,3 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             emit_progress(1.0, GenerationStage.FAILED, "Analysis failed")
             raise
-
-    def save_to_file(self, data: Dict[str, Any], filename: str | None = None) -> str:
-        """Save the threat intelligence data to a JSON file."""
-        generated_filename = filename is None
-        if filename is None:
-            tool_name = data.get("coreMetadata", {}).get("name", "threat_intel")
-            stem = re.sub(r"[^a-z0-9]+", "_", str(tool_name).lower()).strip("_")[:80]
-            filename = f"{stem or 'threat_intel'}_threat_intel.json"
-            if Path(filename).resolve().parent != Path.cwd().resolve():
-                raise ValueError("Generated artifact must remain in the output directory")
-
-        def open_generated(path: str, flags: int) -> int:
-            # Containment is enforced at open time too, if the name is replaced
-            # with a symlink after the resolved-path check.
-            try:
-                return os.open(path, flags | os.O_NOFOLLOW, 0o666)
-            except OSError as error:
-                if error.errno == errno.ELOOP:
-                    raise ValueError(
-                        "Generated artifact must remain in the output directory"
-                    ) from None
-                raise
-
-        with open(
-            filename,
-            "w",
-            encoding="utf-8",
-            opener=open_generated if generated_filename else None,
-        ) as f:
-            json.dump(data, f, indent=2)
-
-        return filename

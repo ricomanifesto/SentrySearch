@@ -354,7 +354,7 @@ def test_synthesize_validated_profile_handles_claim_ledger_retry_and_exhaustion(
 
     progress: list[GenerationProgress] = []
     research_response = SimpleNamespace(tool_events=[], response_id="res-1")
-    response, data, synth_responses = generator._synthesize_validated_profile(
+    response, data = generator._synthesize_validated_profile(
         tool_name="Example Threat",
         prompt="Base synthesis prompt",
         source_catalog=_catalog(synthesis_sources),
@@ -367,7 +367,6 @@ def test_synthesize_validated_profile_handles_claim_ledger_retry_and_exhaustion(
     )
 
     assert len(requests) == 2
-    assert len(synth_responses) == 2
     assert response.response_id == "synth-2"
     assert isinstance(data, dict)
     assert "CORRECTION ATTEMPT AFTER A FAILED EVIDENCE CONTRACT" in (
@@ -1135,7 +1134,7 @@ def test_compiled_regex_helpers_in_markdown_and_section_validator():
 # ---------------------------------------------------------------------------
 
 
-def test_threat_profile_generator_close_and_context_manager_close_client(monkeypatch):
+def test_threat_profile_generator_close_closes_client(monkeypatch):
     closed = 0
 
     class CloseableClient:
@@ -1148,10 +1147,11 @@ def test_threat_profile_generator_close_and_context_manager_close_client(monkeyp
         lambda: CloseableClient(),
     )
 
-    with ThreatProfileGenerator(enable_tracing=False, enable_metrics=False) as gen:
-        assert closed == 0
-        assert gen.client is not None
+    gen = ThreatProfileGenerator(enable_tracing=False, enable_metrics=False)
+    assert closed == 0
+    assert gen.client is not None
 
+    gen.close()
     assert closed == 1
 
     # Client without close() is handled safely

@@ -1,8 +1,7 @@
-"""Offline guards for report inputs, local artifacts and storage cleanup."""
+"""Offline guards for report inputs and storage cleanup."""
 
 import json
 from contextlib import contextmanager
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock
@@ -72,30 +71,6 @@ def test_section_enhancement_keeps_target_data_under_the_same_boundary(monkeypat
     prompt = requests[0]["messages"][0]["content"]
     assert f"tool_name: {json.dumps(target)}" in prompt
     assert target not in prompt
-
-
-@pytest.mark.parametrize("name", ["Example / Edition", "..."])
-def test_default_artifact_name_stays_in_output_directory(monkeypatch, tmp_path, name):
-    monkeypatch.chdir(tmp_path)
-    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
-    data = {"coreMetadata": {"name": name}}
-    filename = generator.save_to_file(data)
-    assert Path(filename).name == filename
-    assert Path(filename).resolve().parent == tmp_path.resolve()
-    assert json.loads(Path(filename).read_text()) == data
-
-
-def test_default_artifact_name_does_not_follow_an_existing_symlink(monkeypatch, tmp_path):
-    output = tmp_path / "output"
-    output.mkdir()
-    other = tmp_path / "other.json"
-    other.write_text("original")
-    (output / "example_threat_intel.json").symlink_to(other)
-    monkeypatch.chdir(output)
-    generator = ThreatProfileGenerator.__new__(ThreatProfileGenerator)
-    with pytest.raises(ValueError, match="output directory"):
-        generator.save_to_file({"coreMetadata": {"name": "Example"}})
-    assert other.read_text() == "original"
 
 
 def test_existing_report_intent_rejects_a_different_run_before_generation(monkeypatch):

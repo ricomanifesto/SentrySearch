@@ -647,7 +647,6 @@ def test_generation_separates_web_research_from_structured_synthesis(
     class Messages:
         def __init__(self):
             self.requests: list[dict] = []
-            self.responses: list[SimpleNamespace] = []
             self.research_barrier = Barrier(3)
 
         def create(self, **kwargs):
@@ -716,7 +715,6 @@ def test_generation_separates_web_research_from_structured_synthesis(
                         total_tokens=70,
                     ),
                 )
-            self.responses.append(response)
             return response
 
     messages = Messages()
@@ -828,11 +826,6 @@ def test_generation_separates_web_research_from_structured_synthesis(
     assert "reuse at least one exact nontrivial token" in synthesis_prompt
     assert "at least one verified item in each high-risk claim class" in synthesis_prompt
     assert "BEGIN ATTESTED OPERATIONAL SOURCE CATALOG" in synthesis_prompt
-    synthesis_response = next(response for response in messages.responses if response.parsed)
-    assert synthesis_response.usage.input_tokens == 60
-    assert synthesis_response.usage.output_tokens == 100
-    assert synthesis_response.usage.web_search_calls == 3
-    assert synthesis_response.usage.total_tokens == 160
     assert all(isinstance(update, GenerationProgress) for update in progress_updates)
     assert [update.stage for update in progress_updates] == [
         GenerationStage.QUEUED,
@@ -937,7 +930,6 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
     profiles = [invalid_profile, valid_profile]
     offered = []
     requests: list[dict] = []
-    synthesis_responses: list[SimpleNamespace] = []
     profile_request_count = 0
 
     def request_model(**kwargs):
@@ -988,7 +980,7 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
                 risk["supportingEvidence"] = support
                 risk["value"] += " was confirmed in 2034"
             parsed = None
-        response = SimpleNamespace(
+        return SimpleNamespace(
             content=[SimpleNamespace(type="text", text=json.dumps(payload))],
             parsed=parsed,
             web_search_sources=[],
@@ -1006,8 +998,6 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
                 total_tokens=30,
             ),
         )
-        synthesis_responses.append(response)
-        return response
 
     monkeypatch.setattr(generator, "_request_model", request_model)
     progress_updates: list[GenerationProgress] = []
@@ -1090,13 +1080,6 @@ def test_generation_retries_one_invalid_embedded_item_without_weakening_attestat
         assert "claimField chosen from the schema enum" in correction_text
     assert requests[0]["retry_policy"].max_attempts == 1
     assert requests[1]["retry_policy"].max_attempts == 1
-    aggregate_response = (
-        synthesis_responses[-1] if invalid_evidence == "schema_shape" else synthesis_responses[0]
-    )
-    assert aggregate_response.usage.input_tokens == 23
-    assert aggregate_response.usage.output_tokens == 44
-    assert aggregate_response.usage.web_search_calls == 1
-    assert aggregate_response.usage.total_tokens == 67
 
 
 @pytest.mark.parametrize(

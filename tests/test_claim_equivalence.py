@@ -384,7 +384,7 @@ def _check_correction(field, qualified, replacement, *, accepted):
         )
 
     if accepted:
-        _, result, _ = synthesize()
+        _, result = synthesize()
         [row] = [r for r in result["claimAttribution"]["claims"] if r["claimField"] == field]
         assert row["claim"] == replacement and row["sourceIds"] == ["S3"]
         [entry] = row["supportingEvidence"]
