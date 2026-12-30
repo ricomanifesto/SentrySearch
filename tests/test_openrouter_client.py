@@ -2089,8 +2089,10 @@ def test_a_padded_refusal_keeps_its_meaning():
     )
     with client, pytest.raises(ModelRateLimitError) as error:
         ask(client)
-    assert error.value.response.headers["retry-after"] == "7"
-    assert error.value.response.json() == {"error": {"code": 429}}
+    response = error.value.response
+    assert response is not None
+    assert response.headers["retry-after"] == "7"
+    assert response.json() == {"error": {"code": 429}}
     assert bodies[0].closed
 
 
