@@ -4,6 +4,8 @@ import test from 'node:test';
 
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 import LocalSandboxPage from '../src/app/sandbox/page';
 import { Comparison } from '../src/components/report/report-comparison';
@@ -20,6 +22,7 @@ import {
 } from '../src/lib/local-sandbox-store';
 import { portableCitations } from '../src/lib/portable-markdown';
 import { buildReportBriefing } from '../src/lib/report-briefing';
+import { buildReportExport } from '../src/lib/report-export';
 
 // The smallest IndexedDB stand-in that lets the store read one saved record.
 function storeHolding(record: unknown): IDBFactory {
@@ -178,6 +181,38 @@ test('a narrative exported on its own marks its citations as examples and links 
     ]),
     'Loader seen [S1](<https://vendor.example.org/advisory>).',
   );
+});
+
+test('a full Markdown export shows no links for examples and keeps them for real sources', () => {
+  const config = {
+    format: 'markdown' as const,
+    include_content: true,
+    include_metadata: true,
+    include_sources: true,
+    include_tags: true,
+  };
+  const linksIn = (markdown: string) =>
+    renderToStaticMarkup(<ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>).match(
+      /href="https?:[^"]*"/g,
+    ) ?? [];
+  const accepted = createSandboxSeedReports()
+    .filter((report) => report.eligible_for_acceptance)
+    .map((report) =>
+      applySandboxDisposition(report, 'accepted', 'Reviewed.', '2026-09-14T17:00:00.000Z'),
+    );
+  assert.equal(accepted.length, 4);
+  // A backtick inside the value must not end the code span early.
+  accepted[0].web_sources[0].key_findings = 'Runs a ` b.';
+  const exported = exportSandboxPackage(accepted, config);
+  assert.match(exported, /example-gov-advisory\.invalid/);
+  assert.deepEqual(linksIn(exported), []);
+
+  const real = JSON.parse(
+    JSON.stringify(accepted[0]).replaceAll('.invalid', '.example.org'),
+  ) as ReportDetail;
+  const realExport = buildReportExport([real], config);
+  assert.ok(linksIn(realExport).length > 0);
+  assert.ok(realExport.includes(`- **web sources:** ${JSON.stringify(real.web_sources)}\n`));
 });
 
 test('a judgment stored before the examples were relabelled shows the current seed note', async () => {

@@ -1,4 +1,5 @@
 import type { ExportConfig, ReportDetail } from './api-contracts';
+import { isExampleSourceUrl } from '../components/report/report-links';
 import { portableCitations } from './portable-markdown';
 
 type ExportRecord = Record<string, unknown>;
@@ -87,11 +88,22 @@ function asCsv(records: ExportRecord[]): string {
   ].join('\n');
 }
 
+// Markdown viewers turn a bare address into a link. Example sources have no page to
+// open, so a value that holds one is written as code.
+function markdownValue(value: unknown): string {
+  if (typeof value !== 'object' || value === null) return String(value ?? '');
+  const json = JSON.stringify(value);
+  if (!json.match(/https?:\/\/[^\s"\\]+/g)?.some(isExampleSourceUrl)) return json;
+  const longestRun = Math.max(0, ...(json.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longestRun + 1);
+  return `${fence} ${json} ${fence}`;
+}
+
 function asMarkdown(records: ExportRecord[], generatedAt: string): string {
   const sections = records.map((record) => {
     const metadata = Object.entries(record)
       .filter(([key]) => !['tool_name', 'markdown_content'].includes(key))
-      .map(([key, value]) => `- **${key.replaceAll('_', ' ')}:** ${typeof value === 'object' && value !== null ? JSON.stringify(value) : value ?? ''}`)
+      .map(([key, value]) => `- **${key.replaceAll('_', ' ')}:** ${markdownValue(value)}`)
       .join('\n');
     const content = typeof record.markdown_content === 'string' ? record.markdown_content : '';
     const title = content.split(/\r?\n/, 1)[0];
