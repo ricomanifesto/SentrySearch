@@ -334,6 +334,10 @@ def test_url_hosts_that_only_resemble_an_address_stay_rejected(host):
         ("http://192.168.10.20/99", "contextIndicators"),
         ("http://192.168.10.20./99", "contextIndicators"),
         ("http://[2606:4700::192.168.10.20]/99", "contextIndicators"),
+        ("http://user:p@45.77.10.20/99", "admittedIndicators"),
+        ("http://a@b@45.77.10.20/99", "admittedIndicators"),
+        ("http://user@192.168.10.20/99", "contextIndicators"),
+        ("http://45.77.10.20/scan/45.77.10.20/99", "admittedIndicators"),
     ],
 )
 def test_a_url_with_an_ip_host_is_assessed_once(threat_profile_data, url, counted):
@@ -371,6 +375,8 @@ def test_an_embedded_address_decides_whether_a_destination_is_public(address, pu
     "url",
     [
         "http://198.51.100.87/99",
+        "http://user:p@198.51.100.87/99",
+        "http://evil.net/scan/198.51.100.87/99",
     ],
 )
 def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_data, url):
@@ -389,6 +395,11 @@ def test_documentation_address_in_a_prose_url_still_fails_closed(threat_profile_
     [
         "45.77.10.20/1",
         "198.51.100.0/24",
+        "ops@45.77.10.20/1",
+        "http://evil.net/a and 45.77.10.20/1",
+        "http://evil.net/?net=45.77.10.20/1",
+        "http://evil.net/?net=/45.77.10.20/1",
+        "http://evil.net/a,45.77.10.20/1",
     ],
 )
 def test_a_network_in_prose_is_still_judged_by_its_whole_range(threat_profile_data, network):

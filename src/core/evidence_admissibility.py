@@ -166,6 +166,8 @@ _EMBEDDED_IPV4_PREFIXES: tuple[IPv6Network, ...] = (
     IPv6Network("64:ff9b::/96"),
 )
 _IPV4_TOKEN = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2})?")
+# The part of a URL that can stand before an address: userinfo or earlier path segments.
+_URL_BEFORE_ADDRESS = re.compile(r"://(?:[^\s/?#]*@|[^\s?#]*/)?\Z")
 _DOMAIN_TOKEN = re.compile(
     r"(?<![A-Za-z0-9-])(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
 )
@@ -420,11 +422,12 @@ def _network_candidates(value: str) -> list[IPv4Network | IPv6Network]:
 
 
 def _prose_ipv4_tokens(text: str) -> Iterable[str]:
-    """Yield each IPv4 address or network, reading ``http://<address>/24`` as a path."""
+    """Yield each IPv4 address or network, reading ``/24`` inside a URL as a path."""
 
     for match in _IPV4_TOKEN.finditer(text):
         value = match[0]
-        yield value.partition("/")[0] if text.endswith("://", 0, match.start()) else value
+        in_url = _URL_BEFORE_ADDRESS.search(text, 0, match.start())
+        yield value.partition("/")[0] if in_url else value
 
 
 def _embedded_ipv4(candidate: IPv4Network | IPv6Network) -> IPv4Network | IPv6Network:
