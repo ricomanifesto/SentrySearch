@@ -162,8 +162,8 @@ async function openAs(
       return route.fulfill({ json: session(email ? email.split('@')[0] : token.replace('refresh-', '')) });
     }
     if (url.pathname === '/auth/v1/recover') return route.fulfill({ json: {} });
-    if (url.pathname.startsWith('/auth/v1/')) return route.fulfill({ status: 204 });
     const user = (request.headers().authorization ?? '').replace('Bearer token-', '');
+    if (url.pathname.startsWith('/auth/v1/')) return route.fulfill({ status: 204 });
     reads.push(user);
     return reply(route, user);
   });
@@ -346,5 +346,46 @@ test('a working recovery link still opens the form when its address comes back b
   await page.waitForTimeout(300);
   assert.ok(await page.getByRole('heading', { name: 'Choose a new password' }).isVisible());
   assert.equal(new URL(page.url()).search, '?code=unused');
+  await context.close();
+});
+
+test('the password form and its confirmation name the account they apply to', async () => {
+  const changedFor: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { context, page, otherTab } = await openAs(RESET, () => {}, { address: `${RESET}?code=unused`, requestedHere: true });
+  await context.route('**/auth/v1/user', async (route) => {
+    const user = (route.request().headers().authorization ?? '').replace('Bearer token-', '');
+    changedFor.push(user);
+    await held;
+    await route.fulfill({ json: session(user).user });
+  });
+  const signIn = async (user: string) => {
+    await page.evaluate(() => { window.workspace.accounts.length = 0; });
+    await otherTab.evaluate((name) => window.workspace.signIn(name), user);
+    await page.waitForFunction((entry) => window.workspace.accounts.includes(entry), `SIGNED_IN:${user}`);
+  };
+  const form = (user: string) => page.getByText(`This changes the password for ${user}@example.test.`);
+  await form('reader-b').waitFor();
+  await signIn('reader-a');
+  await form('reader-a').waitFor();
+  await signIn('reader-b');
+  await form('reader-b').waitFor();
+
+  await page.getByLabel('New password', { exact: true }).fill('Correct-Horse-9-Battery');
+  await page.getByLabel('Confirm new password').fill('Correct-Horse-9-Battery');
+  await page.getByRole('button', { name: 'Update password' }).click();
+  await page.getByRole('button', { name: 'Updating password…' }).waitFor();
+  await signIn('reader-a');
+  await page.waitForTimeout(300);
+  assert.ok(await form('reader-b').isVisible(), 'The form names another account while the password is changing');
+
+  release();
+  const confirmation = page.getByText('Your password was changed for reader-b@example.test.');
+  await confirmation.waitFor();
+  await signIn('reader-a');
+  await page.waitForTimeout(300);
+  assert.ok(await confirmation.isVisible());
+  assert.deepEqual(changedFor, ['reader-b']);
   await context.close();
 });

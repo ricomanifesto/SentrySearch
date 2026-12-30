@@ -42,7 +42,12 @@ export function AuthFrame({
             {title}
           </h1>
           {description ? (
-            <p className="mt-1 text-sm leading-6 text-zinc-700 sm:text-zinc-600">{description}</p>
+            <p
+              aria-live="polite"
+              className="mt-1 text-sm leading-6 break-words text-zinc-700 sm:text-zinc-600"
+            >
+              {description}
+            </p>
           ) : null}
 
           {children ? (
@@ -78,7 +83,7 @@ export function AuthNotice({
   primaryAction = false,
 }: AuthNoticeProps) {
   const body = (
-    <div className="space-y-2 text-sm leading-6 text-zinc-600">
+    <div className="space-y-2 text-sm leading-6 break-words text-zinc-600">
       {description ? <p>{description}</p> : null}
       {notice ? <p>{notice}</p> : null}
     </div>

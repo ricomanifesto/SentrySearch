@@ -88,7 +88,7 @@ const expectations = [
   {
     name: 'uses recovery-specific password-update guidance',
     source: resetPassword,
-    pattern: /notice="Your password was changed/,
+    pattern: /notice=\{`Your password was changed for \$\{submittedEmail/,
   },
   {
     name: 'keeps sign-in routed through the auth API boundary',

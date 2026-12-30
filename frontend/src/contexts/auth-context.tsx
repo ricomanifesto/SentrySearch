@@ -25,7 +25,8 @@ export type AuthContextType = {
     email: string,
     captchaToken: string
   ) => Promise<{ error: Error | null }>
-  updatePassword: (password: string) => Promise<{ error: Error | null }>
+  // `email` is the account whose password was changed
+  updatePassword: (password: string) => Promise<{ error: Error | null; email?: string }>
   signOut: () => Promise<{ error: Error | null }>
 }
 
@@ -262,8 +263,8 @@ export function AuthProvider({
     }
 
     try {
-      const { error } = await supabase.auth.updateUser({ password })
-      return { error }
+      const { data, error } = await supabase.auth.updateUser({ password })
+      return { error, email: data.user?.email }
     } catch (error) {
       return { error: error as Error }
     }

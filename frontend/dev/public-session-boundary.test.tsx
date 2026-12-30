@@ -541,6 +541,7 @@ test('ready reset-password renders a direct recovery heading and persistently li
 
   assert.match(html, /data-surface="auth-entry"/);
   assertSingleTaskHeading(html, 'Choose a new password');
+  assert.match(html, /This changes the password for analyst@example\.com\./);
 
   assertLinkedPasswordPolicy(html);
   assert.match(html, /<input\b[^>]*\bid="confirmPassword"[^>]*\btype="password"[^>]*\brequired(?:\s|=|>|\/)/);
