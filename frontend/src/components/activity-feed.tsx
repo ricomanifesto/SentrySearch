@@ -17,9 +17,7 @@ import {
   DASHBOARD_ANALYTICS_QUERY_KEY,
   mapDashboardAnalyticsToActivities,
   type ActivityEvent,
-  type EvaluationVerdict,
 } from '@/lib/api';
-import { getEvaluationGatePresentation } from '@/lib/report-query';
 import { getReviewStatusClasses, getReviewStatusLabel } from '@/lib/report-status';
 import { formatRelativeTime } from '@/lib/utils';
 import { RecentActivityNotice } from '@/components/recent-activity-notice';
@@ -31,7 +29,6 @@ type ActivityTrailRow = {
   timestamp: string;
   reviewStatus: ActivityEvent['review_status'];
   Icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
-  metadataSummary?: string;
 };
 
 const getActivityIcon = (type: string) => {
@@ -46,32 +43,6 @@ const getActivityIcon = (type: string) => {
   }
 };
 
-function summarizeActivityMetadata(metadata?: Record<string, unknown>) {
-  if (!metadata) {
-    return undefined;
-  }
-  if (typeof metadata.tool_name === 'string') {
-    if (typeof metadata.evaluation_verdict === 'string') {
-      const gate = getEvaluationGatePresentation({
-        evaluation_verdict: metadata.evaluation_verdict as EvaluationVerdict,
-        checks_passed: typeof metadata.checks_passed === 'number' ? metadata.checks_passed : null,
-        checks_total: typeof metadata.checks_total === 'number' ? metadata.checks_total : null,
-        blocking_failures: typeof metadata.blocking_failures === 'number' ? metadata.blocking_failures : null,
-        quality_score: typeof metadata.quality_score === 'number' ? metadata.quality_score : null,
-      });
-      return `${metadata.tool_name} · ${gate.value}`;
-    }
-    return metadata.tool_name;
-  }
-  if (typeof metadata.format === 'string' && typeof metadata.count === 'number') {
-    return `${metadata.count} ${metadata.format.toUpperCase()} records`;
-  }
-  if (typeof metadata.source === 'string') {
-    return `${metadata.source} source`;
-  }
-  return undefined;
-}
-
 function buildActivityTrailRows(activities: ActivityEvent[]): ActivityTrailRow[] {
   return activities.map((activity) => ({
     id: activity.id,
@@ -80,17 +51,14 @@ function buildActivityTrailRows(activities: ActivityEvent[]): ActivityTrailRow[]
     timestamp: formatRelativeTime(activity.created_at),
     reviewStatus: activity.review_status,
     Icon: getActivityIcon(activity.type),
-    metadataSummary: summarizeActivityMetadata(activity.metadata),
   }));
 }
 
 interface ActivityFeedProps {
   limit?: number;
-  showHeader?: boolean;
-  compact?: boolean;
 }
 
-export function ActivityFeed({ limit = 10, showHeader = true, compact = false }: ActivityFeedProps) {
+export function ActivityFeed({ limit = 10 }: ActivityFeedProps) {
   const { data: feed, isFetched: queryFetched, error: queryError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
@@ -121,16 +89,14 @@ export function ActivityFeed({ limit = 10, showHeader = true, compact = false }:
 
   return (
     <section data-contract="Dashboard.ActivityTrail.v1" className="min-w-0 border-t border-[var(--border)] pt-6">
-      {showHeader && (
-        <div>
-          <h2 className="text-base font-semibold text-zinc-950">Activity trail</h2>
-          <p className="mt-1 text-sm leading-6 text-zinc-500">
-            Recently generated reports in this workspace.
-          </p>
-        </div>
-      )}
+      <div>
+        <h2 className="text-base font-semibold text-zinc-950">Activity trail</h2>
+        <p className="mt-1 text-sm leading-6 text-zinc-500">
+          Recently generated reports in this workspace.
+        </p>
+      </div>
       {!isLoading && feed?.scanLimited ? <RecentActivityNotice /> : null}
-      <div className={showHeader ? 'mt-4' : ''}>
+      <div className="mt-4">
         {isLoading ? (
           <div className="space-y-3" role="status" aria-label="Loading activity trail">
             {[...Array(5)].map((_, i) => (
@@ -153,7 +119,7 @@ export function ActivityFeed({ limit = 10, showHeader = true, compact = false }:
                     <Icon aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className={`text-sm font-medium text-zinc-950 ${compact ? 'truncate' : ''}`}>{activity.label}</p>
+                    <p className="text-sm font-medium text-zinc-950 truncate">{activity.label}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-zinc-500">
                       <span className={`rounded-sm px-2 py-0.5 font-medium ${getReviewStatusClasses(activity.reviewStatus)}`}>
                         {getReviewStatusLabel(activity.reviewStatus)}
@@ -161,12 +127,6 @@ export function ActivityFeed({ limit = 10, showHeader = true, compact = false }:
                       <span>{activity.detail}</span>
                       <span aria-hidden="true">&middot;</span>
                       <span>{activity.timestamp}</span>
-                      {!compact && activity.metadataSummary ? (
-                        <>
-                          <span aria-hidden="true">&middot;</span>
-                          <span className="font-medium text-zinc-600">{activity.metadataSummary}</span>
-                        </>
-                      ) : null}
                     </div>
                   </div>
                 </div>

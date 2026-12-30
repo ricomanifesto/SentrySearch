@@ -306,7 +306,7 @@ function DashboardWorkspace({ userId }: { userId: string | null }) {
               </div>
             </section>
 
-            <ActivityFeed limit={6} compact={true} />
+            <ActivityFeed limit={6} />
           </div>
 
           {analyticsUnavailable && (

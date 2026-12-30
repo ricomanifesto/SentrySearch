@@ -818,20 +818,18 @@ test('activity trail names every review status in visible text', async () => {
       ...SAMPLE_REPORT, id: review_status, tool_name: 'Example', status: 'completed', review_status,
     })),
   };
-  for (const compact of [true, false]) {
-    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-    client.setQueryData([...DASHBOARD_ANALYTICS_QUERY_KEY], analytics);
-    try {
-      const html = renderToStaticMarkup(<QueryClientProvider client={client}><ActivityFeed compact={compact} /></QueryClientProvider>);
-      const rows = html.split('Completed Example').slice(1).map((row) => row.replace(/<[^>]*>/g, '|').split('|'));
-      assert.equal(rows.length, statuses.length);
-      statuses.forEach((status, index) => assert.ok(
-        rows[index].includes(labels[status]),
-        `${status} is not named in visible text: ${rows[index].filter(Boolean).join(', ')}`,
-      ));
-    } finally {
-      client.clear();
-    }
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData([...DASHBOARD_ANALYTICS_QUERY_KEY], analytics);
+  try {
+    const html = renderToStaticMarkup(<QueryClientProvider client={client}><ActivityFeed /></QueryClientProvider>);
+    const rows = html.split('Completed Example').slice(1).map((row) => row.replace(/<[^>]*>/g, '|').split('|'));
+    assert.equal(rows.length, statuses.length);
+    statuses.forEach((status, index) => assert.ok(
+      rows[index].includes(labels[status]),
+      `${status} is not named in visible text: ${rows[index].filter(Boolean).join(', ')}`,
+    ));
+  } finally {
+    client.clear();
   }
 });
 

@@ -168,7 +168,7 @@ test('transient http_500 degrades workspace views cleanly and preserves navigati
 
     const feedHtml = renderToStaticMarkup(
       <QueryClientProvider client={queryClient}>
-        <ActivityFeed limit={6} compact={true} />
+        <ActivityFeed limit={6} />
       </QueryClientProvider>,
     );
     assert.match(feedHtml, /data-contract="Dashboard\.ActivityTrail\.v1"/);

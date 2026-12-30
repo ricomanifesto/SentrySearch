@@ -528,7 +528,7 @@ test('dashboard and ActivityFeed share one getDashboardAnalytics network call vi
     // Rendering ActivityFeed against the same populated cache reads straight from ['analytics', 'dashboard']
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <ActivityFeed limit={6} compact={true} />
+        <ActivityFeed limit={6} />
       </QueryClientProvider>,
     );
     assert.match(html, /Completed Cobalt Strike/);
