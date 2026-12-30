@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 import socket
 
 import httpx
+import pytest
 
 from src.core import source_snapshot
 from src.core.source_snapshot import (
@@ -227,6 +228,25 @@ def test_source_snapshot_revalidates_each_redirect_target(monkeypatch):
 
     assert snapshot["status"] == "unavailable"
     assert "non-public" in snapshot["reason"]
+
+
+@pytest.mark.parametrize("location", ["http://[bad", "https://evil[.]com/x", "//[bad/x"])
+def test_source_snapshot_keeps_its_record_after_a_malformed_redirect(monkeypatch, location):
+    monkeypatch.setattr("src.core.source_snapshot.socket.getaddrinfo", _public_dns)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": location}, request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        snapshot = capture_source_snapshot(
+            {"url": "https://security.example.test/report", "page_age": "2026-01-02"},
+            client=client,
+        )
+
+    assert snapshot["status"] == "unavailable"
+    assert snapshot["finalUrl"] == "https://security.example.test/report"
+    assert snapshot["pageAge"] == "2026-01-02"
+    assert "malformed" in snapshot["reason"]
 
 
 def test_source_snapshot_rejects_binary_and_oversized_responses(monkeypatch):

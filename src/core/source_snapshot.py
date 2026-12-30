@@ -319,7 +319,12 @@ def capture_source_snapshot(
                     location = streamed.headers.get("location")
                     if not location:
                         raise SourceSnapshotError("Source redirect did not provide a location")
-                    current_url = urljoin(destination.canonical_url, location)
+                    try:
+                        current_url = urljoin(destination.canonical_url, location)
+                    except ValueError as error:
+                        raise SourceSnapshotError(
+                            "Source redirect location is malformed"
+                        ) from error
                     continue
                 streamed.raise_for_status()
                 chunks: list[bytes] = []
