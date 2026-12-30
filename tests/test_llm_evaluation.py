@@ -545,11 +545,19 @@ def test_profile_rewrite_preserves_each_blocking_criterion(validator_type, outco
         return content
 
     monkeypatch.setattr(validator, "_enhance_section_with_web_search", rewrite)
+    validations = []
+    validate_section = validator.validate_section
+
+    def record_validation(*args, **kwargs):
+        validations.append(validate_section(*args, **kwargs))
+        return validations[-1]
+
+    monkeypatch.setattr(validator, "validate_section", record_validation)
     result = validator.validate_complete_profile(profile, tool_name="Example")
-    assert len(validator.validation_history) == 2
+    assert len(validations) == 2
     accepted = outcome == "improved"
     assert profile[section] == (revised if accepted else original)
-    assert result["section_validations"][section] == validator.validation_history[int(accepted)]
+    assert result["section_validations"][section] == validations[int(accepted)]
     assert "judge_checks_complete" not in result["section_validations"][section]
     assert result["validation_attempts"][section] == (2 if accepted else 1)
     assert result["verdict"] == ("pass" if accepted else "fail")

@@ -46,7 +46,6 @@ from src.domain.state_machines import (
     EVALUATION_RECOVERY_EXHAUSTED_CODE,
     MAX_EVALUATION_RECOVERIES,
     EvaluationClaimStatus,
-    EvaluationLeasePhase,
     EvaluationLifecycleState,
 )
 from src.execution.supervisor import (
@@ -515,13 +514,13 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
         evaluation_attempts=0,
         evaluation_recoveries=0,
     )
-    assert state.phase(t0) is EvaluationLeasePhase.UNRECORDED
 
     # Begin advances vintage to 1 and queues evaluation.
     begun = state.begin(now=t0)
     assert begun.applied is True
     state = begun.state
-    assert state.phase(t0) is EvaluationLeasePhase.QUEUED
+    assert state.evaluation_status is EvaluationStatus.PENDING
+    assert state.evaluation_lease_id is None
     assert state.evaluation_attempts == 1
     assert state.evaluation_recoveries == 0
 
@@ -531,7 +530,7 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     assert claim_1.status is EvaluationClaimStatus.CLAIMED
     assert claim_1.lease_token == token_1
     state = claim_1.state
-    assert state.phase(t0 + timedelta(seconds=30)) is EvaluationLeasePhase.LEASED
+    assert state.has_active_lease(t0 + timedelta(seconds=30)) is True
     assert state.evaluation_attempts == 1
     assert state.evaluation_recoveries == 0
 
@@ -543,23 +542,13 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     assert conflict_claim.lease_token is None
     assert state.begin(now=t0 + timedelta(seconds=30)).applied is False
 
-    # Wrong lease token cannot complete or fail.
-    assert (
-        state.complete(lease_token=str(uuid.uuid4()), now=t0 + timedelta(seconds=30)).applied
-        is False
-    )
-    assert (
-        state.fail(
-            lease_token=str(uuid.uuid4()),
-            error_code="judge_error",
-            now=t0 + timedelta(seconds=30),
-        ).applied
-        is False
-    )
+    # Only the current lease token matches.
+    assert state.matches_lease(str(uuid.uuid4())) is False
+    assert state.matches_lease(token_1) is True
 
     # Expired lease recovers up to MAX_EVALUATION_RECOVERIES (2) times.
     t = t0 + timedelta(seconds=61)
-    assert state.phase(t) is EvaluationLeasePhase.EXPIRED
+    assert state.has_active_lease(t) is False
     for expected_recovery in range(1, MAX_EVALUATION_RECOVERIES + 1):
         new_token = str(uuid.uuid4())
         recovered = state.claim(now=t, lease_token=new_token, lease_seconds=60)
@@ -575,7 +564,6 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     assert exhausted.status is EvaluationClaimStatus.EXHAUSTED
     assert exhausted.lease_token is None
     state = exhausted.state
-    assert state.phase(t) is EvaluationLeasePhase.FAILED
     assert state.evaluation_status is EvaluationStatus.FAILED
     assert state.evaluation_error_code == EVALUATION_RECOVERY_EXHAUSTED_CODE
     assert state.evaluation_lease_id is None
@@ -589,15 +577,15 @@ def test_evaluation_lifecycle_begin_claim_recover_exhaust_and_retry():
     assert retried.state.evaluation_attempts == 2 + MAX_EVALUATION_RECOVERIES
     assert retried.state.evaluation_error_code is None
 
-    # Claim then complete with matching lease succeeds.
+    # A claim with a matching lease completes and clears the lease.
     final_token = str(uuid.uuid4())
     claimed_again = retried.state.claim(now=t, lease_token=final_token, lease_seconds=60)
     assert claimed_again.status is EvaluationClaimStatus.CLAIMED
-    completed = claimed_again.state.complete(lease_token=final_token, now=t + timedelta(seconds=5))
-    assert completed.applied is True
-    assert completed.state.evaluation_status is EvaluationStatus.COMPLETED
-    assert completed.state.evaluation_lease_id is None
-    assert completed.state.evaluated_at == t + timedelta(seconds=5)
+    assert claimed_again.state.matches_lease(final_token) is True
+    completed = claimed_again.state.complete_leased(now=t + timedelta(seconds=5))
+    assert completed.evaluation_status is EvaluationStatus.COMPLETED
+    assert completed.evaluation_lease_id is None
+    assert completed.evaluated_at == t + timedelta(seconds=5)
 
 
 def test_evaluation_lifecycle_rejects_non_completed_report_and_invalid_lease_duration():
@@ -781,7 +769,6 @@ def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_
     )
     state = EvaluationLifecycleState.from_persisted(v2_report)
     assert state.evaluation_status is EvaluationStatus.COMPLETED
-    assert state.phase() is EvaluationLeasePhase.COMPLETED
 
     unavailable_v2 = Report(
         id="ad0a93e1-4d27-4388-83f0-c1c8fa688a32",
@@ -798,7 +785,6 @@ def test_evaluation_lifecycle_from_persisted_recognizes_v2_assessment_with_null_
     )
     unavail_state = EvaluationLifecycleState.from_persisted(unavailable_v2)
     assert unavail_state.evaluation_status is EvaluationStatus.UNRECORDED
-    assert unavail_state.phase() is EvaluationLeasePhase.UNRECORDED
 
 
 # ---------------------------------------------------------------------------

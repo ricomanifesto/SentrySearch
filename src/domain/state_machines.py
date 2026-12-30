@@ -8,50 +8,11 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from src.domain.execution import (
-    EVALUATION_LEASE_SECONDS,
-    DispatchErrorCode,
-    DispatchState,
-    GenerationLease,
-    GenerationLeaseLost,
-    RuntimeDispatchSnapshot,
-    RuntimeRunState,
-    RuntimeWorkerErrorCode,
-    begin_runtime_attempt_transition,
-    reconcile_runtime_observation,
-    record_dispatch_check_error,
-    record_dispatch_failure,
-    submit_runtime_dispatch,
-    validate_generation_fence,
-)
-from src.domain.reports import (
-    ACTIVE_GENERATION_STAGES,
-    GENERATION_STAGE_ORDER,
-    EvaluationStatus,
-    GenerationLifecycleState,
-    GenerationStage,
-    GenerationStageTransition,
-    InvalidStateTransition,
-    ReportStatus,
-    advance_generation_stage,
-    coerce_evaluation_status,
-    complete_generation,
-    fail_generation,
-)
+from src.domain.execution import EVALUATION_LEASE_SECONDS
+from src.domain.reports import EvaluationStatus, ReportStatus, coerce_evaluation_status
 
 MAX_EVALUATION_RECOVERIES = 2
 EVALUATION_RECOVERY_EXHAUSTED_CODE = "evaluation_recovery_exhausted"
-
-
-class EvaluationLeasePhase(StrEnum):
-    """Explicit coordination phase derived from persisted evaluation fields."""
-
-    UNRECORDED = "unrecorded"
-    QUEUED = "queued"
-    LEASED = "leased"
-    EXPIRED = "expired"
-    COMPLETED = "completed"
-    FAILED = "failed"
 
 
 class EvaluationClaimStatus(StrEnum):
@@ -66,7 +27,7 @@ class EvaluationClaimStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EvaluationTransition:
-    """Result of an evaluation begin, complete, or fail transition."""
+    """Result of an evaluation begin transition."""
 
     state: "EvaluationLifecycleState"
     applied: bool
@@ -162,19 +123,6 @@ class EvaluationLifecycleState:
             and self.evaluation_status is EvaluationStatus.PENDING
             and self.evaluation_lease_id is not None
         )
-
-    def phase(self, now: datetime | None = None) -> EvaluationLeasePhase:
-        if self.evaluation_status is EvaluationStatus.UNRECORDED:
-            return EvaluationLeasePhase.UNRECORDED
-        if self.evaluation_status is EvaluationStatus.COMPLETED:
-            return EvaluationLeasePhase.COMPLETED
-        if self.evaluation_status is EvaluationStatus.FAILED:
-            return EvaluationLeasePhase.FAILED
-        if self.evaluation_lease_id is None:
-            return EvaluationLeasePhase.QUEUED
-        if now is not None and not self.has_active_lease(now):
-            return EvaluationLeasePhase.EXPIRED
-        return EvaluationLeasePhase.LEASED
 
     def begin(self, *, now: datetime | None = None) -> EvaluationTransition:
         """Start or manually retry evaluation, advancing the vintage and resetting recoveries."""
@@ -303,15 +251,6 @@ class EvaluationLifecycleState:
             evaluation_lease_expires_at=None,
         )
 
-    def complete(self, *, lease_token: str, now: datetime) -> EvaluationTransition:
-        """Complete a leased evaluation if the caller still holds the active lease token."""
-
-        if not self.matches_lease(lease_token):
-            return EvaluationTransition(
-                state=self, applied=False, reason="evaluation_lease_mismatch"
-            )
-        return EvaluationTransition(state=self.complete_leased(now=now), applied=True)
-
     def fail_leased(self, *, error_code: str, now: datetime) -> "EvaluationLifecycleState":
         """Transition an already-fenced evaluation row to failed."""
 
@@ -323,54 +262,3 @@ class EvaluationLifecycleState:
             evaluation_lease_id=None,
             evaluation_lease_expires_at=None,
         )
-
-    def fail(
-        self,
-        *,
-        lease_token: str,
-        error_code: str,
-        now: datetime,
-    ) -> EvaluationTransition:
-        """Fail a leased evaluation if the caller still holds the active lease token."""
-
-        if not self.matches_lease(lease_token):
-            return EvaluationTransition(
-                state=self, applied=False, reason="evaluation_lease_mismatch"
-            )
-        return EvaluationTransition(
-            state=self.fail_leased(error_code=error_code, now=now), applied=True
-        )
-
-
-__all__ = [
-    "ACTIVE_GENERATION_STAGES",
-    "DispatchErrorCode",
-    "DispatchState",
-    "EVALUATION_LEASE_SECONDS",
-    "EVALUATION_RECOVERY_EXHAUSTED_CODE",
-    "EvaluationClaimStatus",
-    "EvaluationClaimTransition",
-    "EvaluationLeasePhase",
-    "EvaluationLifecycleState",
-    "EvaluationTransition",
-    "GENERATION_STAGE_ORDER",
-    "GenerationLease",
-    "GenerationLeaseLost",
-    "GenerationLifecycleState",
-    "GenerationStage",
-    "GenerationStageTransition",
-    "InvalidStateTransition",
-    "MAX_EVALUATION_RECOVERIES",
-    "RuntimeDispatchSnapshot",
-    "RuntimeRunState",
-    "RuntimeWorkerErrorCode",
-    "advance_generation_stage",
-    "begin_runtime_attempt_transition",
-    "complete_generation",
-    "fail_generation",
-    "reconcile_runtime_observation",
-    "record_dispatch_check_error",
-    "record_dispatch_failure",
-    "submit_runtime_dispatch",
-    "validate_generation_fence",
-]

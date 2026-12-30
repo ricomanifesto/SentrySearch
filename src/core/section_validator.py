@@ -318,7 +318,6 @@ class SectionValidator(RetryingModelRequests, SectionSources):
     ):
         """Initialize validator with model client"""
         self.client = client
-        self.validation_history = []
         self.web_search_sources = []
         self.profile_source_context: dict[str, Any] = {}
         self.profile_claim_attribution: dict[str, Any] = {}
@@ -790,9 +789,6 @@ class SectionValidator(RetryingModelRequests, SectionSources):
                 deterministic_checks=deterministic_checks,
             )
             validation_result["timestamp"] = datetime.now(timezone.utc).isoformat()
-
-            with self._state_lock:
-                self.validation_history.append(validation_result)
 
             return validation_result
 
