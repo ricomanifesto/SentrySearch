@@ -381,7 +381,6 @@ def capture_source_snapshots(
     *,
     fetcher: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
     batch_timeout_seconds: float = MAX_SNAPSHOT_BATCH_SECONDS,
-    monotonic_clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
     """Enrich a bounded source catalog concurrently while preserving source order."""
 
@@ -408,12 +407,12 @@ def capture_source_snapshots(
         executor: ThreadPoolExecutor,
         submit_source: Callable[[Mapping[str, Any]], Any],
     ) -> None:
-        batch_deadline = monotonic_clock() + batch_timeout_seconds
+        batch_deadline = time.monotonic() + batch_timeout_seconds
         futures = {
             executor.submit(submit_source, source): index for index, source in enumerate(batch)
         }
         try:
-            remaining = max(0.0, batch_deadline - monotonic_clock())
+            remaining = max(0.0, batch_deadline - time.monotonic())
             for future in as_completed(futures, timeout=remaining):
                 index = futures[future]
                 try:
@@ -451,7 +450,6 @@ def capture_source_snapshots(
                     lambda source: capture_source_snapshot(
                         source,
                         client=shared_client,
-                        monotonic_clock=monotonic_clock,
                     ),
                 )
             finally:

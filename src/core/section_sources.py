@@ -18,17 +18,7 @@ class SectionSources:
     def _extract_web_search_sources_from_response(
         self, response, section_name: str, tool_name: str
     ) -> List[dict]:
-        """
-        Extract web search sources from model's response based on official API format
-
-        Args:
-            response: model API response object
-            section_name: Name of section being enhanced
-            tool_name: Name of the threat/tool
-
-        Returns:
-            List of source dictionaries with metadata
-        """
+        """Extract web search sources from a model response."""
         sources = []
         accessed_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -63,7 +53,6 @@ class SectionSources:
         return sources
 
     def _extract_domain(self, url: str) -> str:
-        """Extract domain from URL"""
         import urllib.parse
 
         try:
@@ -92,11 +81,9 @@ class SectionSources:
             return page_age
 
     def _classify_content_type(self, url: str, title: str) -> str:
-        """Classify the type of content based on URL and title"""
         url_lower = url.lower()
         title_lower = title.lower()
 
-        # Check domain patterns
         if any(domain in url_lower for domain in ["cve.mitre.org", "nvd.nist.gov"]):
             return "CVE/Vulnerability Database"
         elif any(domain in url_lower for domain in ["attack.mitre.org"]):
@@ -115,7 +102,6 @@ class SectionSources:
         ):
             return "Security Vendor Report"
 
-        # Check title patterns
         if any(term in title_lower for term in ["advisory", "alert", "bulletin"]):
             return "Security Advisory"
         elif any(term in title_lower for term in ["cve-", "vulnerability"]):

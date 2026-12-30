@@ -33,7 +33,6 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-# Supabase client setup
 supabase_url = os.getenv("NEXT_PUBLIC_SUPABASE_URL")
 service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
@@ -371,12 +370,6 @@ async def verify_jwt_token_with_outcome(
 async def verify_jwt_token(authorization: Optional[str] = Header(None)) -> AuthenticatedUser:
     """
     Verify Supabase JWT token and return authenticated user.
-
-    Args:
-        authorization: Bearer token from Authorization header
-
-    Returns:
-        AuthenticatedUser: Verified user information
 
     Raises:
         HTTPException: If token is invalid, expired, missing, or service is unconfigured

@@ -563,8 +563,8 @@ def _extract_evidence_admissibility(report: Mapping[str, Any]) -> Mapping[str, A
 def build_failed_check_remediations(  # noqa: C901 - existing per-check remedies
     report: Mapping[str, Any],
     *,
-    evaluation_status: str | None = None,
-    evaluation_verdict: str | None = None,
+    evaluation_status: str,
+    evaluation_verdict: str | None,
 ) -> list[FailedCheckRemediation]:
     """Build deterministic remediation guidance from failed evaluation and evidence checks."""
 
@@ -672,16 +672,10 @@ def build_failed_check_remediations(  # noqa: C901 - existing per-check remedies
     elif evidence_status == "unassessed":
         _add("evidence.admissibility_unassessed", "evidenceAdmissibility", "blocking")
 
-    resolved_eval_status = (
-        str(evaluation_status or report.get("evaluation_status") or "").strip().lower()
-    )
-    resolved_verdict = (
-        str(evaluation_verdict or report.get("evaluation_verdict") or "").strip().lower()
-    )
-    if resolved_verdict == "legacy_likert":
+    if evaluation_verdict == "legacy_likert":
         _add("evaluation.legacy_likert", "evaluation", "advisory")
-    elif resolved_eval_status in {"failed", "unrecorded", "pending"}:
-        _add(f"evaluation.{resolved_eval_status}", "evaluation", "blocking")
+    elif evaluation_status in {"failed", "unrecorded", "pending"}:
+        _add(f"evaluation.{evaluation_status}", "evaluation", "blocking")
 
     blocking = [item for item in remediations if item.severity == "blocking"]
     advisory = [item for item in remediations if item.severity != "blocking"]
@@ -699,47 +693,21 @@ def _format_created_at(value: object) -> str:
 def build_source_leads_package(
     report: Mapping[str, Any],
     *,
-    evaluation_status: str | None = None,
-    evaluation_verdict: str | None = None,
-    review_status: str | None = None,
-    eligible_for_handoff: bool | None = None,
+    evaluation_status: str,
+    evaluation_verdict: str | None,
+    review_status: str,
+    eligible_for_handoff: bool,
 ) -> SourceLeadsPackage:
     """Assemble a canonical claims-free source-leads package for a completed report."""
-
-    resolved_eval_status = str(
-        evaluation_status
-        if evaluation_status is not None
-        else (report.get("evaluation_status") or "unrecorded")
-    )
-    resolved_verdict_raw = (
-        evaluation_verdict if evaluation_verdict is not None else report.get("evaluation_verdict")
-    )
-    resolved_verdict = (
-        str(resolved_verdict_raw).strip()
-        if resolved_verdict_raw is not None and str(resolved_verdict_raw).strip()
-        else None
-    )
-    resolved_review_status = str(
-        review_status
-        if review_status is not None
-        else (report.get("review_status") or "needs_evaluation")
-    )
-    resolved_handoff = (
-        bool(eligible_for_handoff)
-        if eligible_for_handoff is not None
-        else bool(report.get("eligible_for_handoff", False))
-    )
 
     sources = extract_claims_free_sources(report)
     failed_checks = build_failed_check_remediations(
         report,
-        evaluation_status=resolved_eval_status,
-        evaluation_verdict=resolved_verdict,
+        evaluation_status=evaluation_status,
+        evaluation_verdict=evaluation_verdict,
     )
 
     return SourceLeadsPackage(
-        schema=SCHEMA_NAME,
-        schema_version=SCHEMA_VERSION,
         report_id=str(report.get("id") or ""),
         target=_clean_plain_text(
             report.get("tool_name") or report.get("target") or "Unknown target",
@@ -747,11 +715,10 @@ def build_source_leads_package(
         )
         or "Unknown target",
         created_at=_format_created_at(report.get("created_at")),
-        evaluation_status=resolved_eval_status,
-        evaluation_verdict=resolved_verdict,
-        review_status=resolved_review_status,
-        eligible_for_handoff=resolved_handoff,
-        epistemic_notice=EPISTEMIC_NOTICE,
+        evaluation_status=evaluation_status,
+        evaluation_verdict=evaluation_verdict,
+        review_status=review_status,
+        eligible_for_handoff=eligible_for_handoff,
         failed_checks=failed_checks,
         sources=sources,
     )
