@@ -330,3 +330,60 @@ def test_offline_cli_json_markdown_fail_on_fp_and_malformed_schema(tmp_path: Pat
     )
     assert bad_proc.returncode == 2
     assert "Error:" in bad_proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("leaf", "message"),
+    [
+        ({"op": "contains", "field": "command_line"}, "requires a string 'value'"),
+        ({"op": "contains", "field": "command_line", "val": "RCE:"}, "requires a string 'value'"),
+        ({"op": "equals", "field": "command_line", "value": None}, "requires a string 'value'"),
+        ({"op": "startswith", "field": "command_line", "value": 7}, "requires a string 'value'"),
+        ({"op": "regex", "field": "command_line", "value": ["RCE:"]}, "requires a string 'value'"),
+        ({"op": "contains", "field": None, "value": "RCE:"}, "requires a string 'field'"),
+        ({"op": "contains", "field": ["image"], "value": "RCE:"}, "requires a string 'field'"),
+        ({"op": "contains", "field": "command_line", "value": ""}, "requires a non-empty value"),
+        ({"op": "startswith", "field": "command_line", "value": ""}, "requires a non-empty value"),
+        ({"op": "endswith", "field": "command_line", "value": ""}, "requires a non-empty value"),
+        ({"op": "regex", "field": "command_line", "value": ""}, "requires a non-empty value"),
+    ],
+)
+def test_a_leaf_that_would_match_every_event_is_rejected(leaf, message):
+    for predicate in (leaf, {"op": "all_of", "children": [leaf]}):
+        with pytest.raises(ValueError, match=message):
+            DetectionPredicate.from_dict(predicate)
+
+
+def test_equals_can_still_test_for_an_empty_field():
+    predicate = DetectionPredicate.from_dict({"op": "equals", "field": "command_line", "value": ""})
+
+    assert predicate.matches({"image": "a.exe"}) is True
+    assert predicate.matches({"command_line": "a.exe"}) is False
+
+
+@pytest.mark.parametrize("parents", [[""], ["w3wp.exe", "  "], [None], [7]])
+def test_a_blank_required_parent_never_leaves_a_rule_unscoped(parents):
+    rule = {**_hardened_rce_rule().to_dict(), "required_parent_images": parents}
+
+    with pytest.raises(ValueError, match="required_parent_images"):
+        DetectionRule.from_dict(rule)
+
+
+def test_offline_cli_reports_a_leaf_without_a_value(tmp_path: Path):
+    rule = _naive_rce_rule().to_dict()
+    del rule["predicate"]["value"]
+    rules_path = tmp_path / "rules.json"
+    rules_path.write_text(json.dumps({"rules": [rule]}), encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(CLI_SCRIPT), "--rules", str(rules_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        "Error: Leaf operator 'contains' on 'command_line' requires a string 'value'\n"
+    )

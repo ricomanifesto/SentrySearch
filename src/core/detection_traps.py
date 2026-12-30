@@ -56,6 +56,10 @@ class DetectionPredicate:
                 raise ValueError(f"Leaf operator {self.op!r} requires a non-empty field name")
             if not isinstance(self.value, str):
                 raise ValueError(f"Leaf operator {self.op!r} requires a string value")
+            # An empty field can be tested with equals. Every other operator would
+            # match any event when its value is empty.
+            if not self.value and self.op != "equals":
+                raise ValueError(f"Leaf operator {self.op!r} requires a non-empty value")
             if self.op == "regex":
                 flags = 0 if self.case_sensitive else re.IGNORECASE
                 try:
@@ -87,14 +91,18 @@ class DetectionPredicate:
         if op not in LEAF_OPERATORS:
             raise ValueError(f"Unsupported predicate operator: {op!r}")
         field_name = data.get("field", "command_line")
-        value = data.get("value", "")
+        if not isinstance(field_name, str):
+            raise ValueError(f"Leaf operator {op!r} requires a string 'field'")
+        value = data.get("value")
+        if not isinstance(value, str):
+            raise ValueError(f"Leaf operator {op!r} on {field_name!r} requires a string 'value'")
         case_sensitive = data.get("case_sensitive", False)
         if not isinstance(case_sensitive, bool):
             raise ValueError("'case_sensitive' must be a boolean")
         return cls(
             op=op,
-            field=field_name if isinstance(field_name, str) else "",
-            value=value if isinstance(value, str) else "",
+            field=field_name,
+            value=value,
             case_sensitive=case_sensitive,
         )
 
@@ -188,14 +196,13 @@ class DetectionRule:
         if not isinstance(self.predicate, DetectionPredicate):
             raise ValueError("DetectionRule requires a DetectionPredicate")
         object.__setattr__(self, "provenance", _coerce_provenance(self.provenance))
+        # Dropping a blank name could leave the rule open to every parent process.
+        if not all(isinstance(item, str) and item.strip() for item in self.required_parent_images):
+            raise ValueError("'required_parent_images' must contain only non-empty strings")
         object.__setattr__(
             self,
             "required_parent_images",
-            tuple(
-                str(item).strip()
-                for item in self.required_parent_images
-                if isinstance(item, str) and item.strip()
-            ),
+            tuple(item.strip() for item in self.required_parent_images),
         )
 
     @classmethod
@@ -214,7 +221,7 @@ class DetectionRule:
         raw_parents = data.get("required_parent_images", ())
         if isinstance(raw_parents, (str, bytes)) or not isinstance(raw_parents, Sequence):
             raise ValueError("'required_parent_images' must be a list of image names or paths")
-        parents = tuple(str(item) for item in raw_parents)
+        parents = tuple(raw_parents)
         raw_provenance = data.get("provenance", ObservableProvenance.QUOTED_VERBATIM.value)
         description = data.get("description", "")
         if not isinstance(description, str):
