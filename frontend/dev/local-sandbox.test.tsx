@@ -247,18 +247,12 @@ test('querySandboxReports filters by query, reviewState, evaluationGate, and sor
   assert.equal(byVerdictAsc[0].evaluation_verdict, 'fail');
   assert.equal(byVerdictAsc[byVerdictAsc.length - 1].evaluation_verdict, 'unrecorded');
 
-  // Sorting: processing_time_ms and quality_score (null-safe)
+  // Sorting: processing_time_ms
   const byTimeDesc = querySandboxReports(reports, {
     sortBy: 'processing_time_ms',
     sortOrder: 'desc',
   });
   assert.ok(byTimeDesc[0].processing_time_ms >= byTimeDesc[byTimeDesc.length - 1].processing_time_ms);
-
-  const byQuality = querySandboxReports(reports, {
-    sortBy: 'quality_score',
-    sortOrder: 'desc',
-  });
-  assert.equal(byQuality.length, reports.length);
 
   // Selected report fallback resolution
   assert.equal(resolveSelectedSandboxReport(reports, byTarget, byTarget[0].id)?.id, byTarget[0].id);

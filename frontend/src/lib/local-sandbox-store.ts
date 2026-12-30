@@ -87,8 +87,6 @@ interface SandboxDispositionOverlay {
   analyst_disposition: StoredAnalystDisposition;
   current_disposition: AnalystDispositionEvent;
   disposition_history: AnalystDispositionEvent[];
-  eligible_for_handoff: boolean;
-  updated_at: string;
 }
 
 function isValidDispositionEvent(value: unknown): value is AnalystDispositionEvent {
@@ -1244,9 +1242,6 @@ export function querySandboxReports(
           direction,
         );
         break;
-      case 'quality_score':
-        comparison = compareNullableNumbers(left.quality_score, right.quality_score, direction);
-        break;
       case 'created_at':
       default:
         comparison = (Date.parse(left.created_at) - Date.parse(right.created_at)) * direction;
@@ -1411,8 +1406,6 @@ export async function recordSandboxDisposition(
     analyst_disposition: disposition,
     current_disposition: updated.current_disposition!,
     disposition_history: updated.disposition_history,
-    eligible_for_handoff: updated.eligible_for_handoff,
-    updated_at: updated.current_disposition!.created_at,
   };
 
   let storageMode: SandboxStorageMode = 'memory';
