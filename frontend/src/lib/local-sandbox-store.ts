@@ -454,8 +454,6 @@ function makeExampleEvidence(
 const OKTOS_CLAIMS = [
   {
     claim_class: 'threat_activity' as const,
-    claim_field: 'riskFactors',
-    claim_index: 0,
     claim:
       'Oktos operators tasked autonomous LLM implants to adapt post-exploitation steps and relay command output through encrypted HTTPS calls to commercial model-provider APIs.',
     source_ids: ['S1', 'S2'],
@@ -466,8 +464,6 @@ const OKTOS_CLAIMS = [
   },
   {
     claim_class: 'forensic_artifact' as const,
-    claim_field: 'logArtifacts',
-    claim_index: 0,
     claim:
       'Local agent runtime transcripts and temporary JSON tool-call caches preserve prompt-injected operator tool chains after implant execution.',
     source_ids: ['S3'],
@@ -477,8 +473,6 @@ const OKTOS_CLAIMS = [
   },
   {
     claim_class: 'detection_indicator' as const,
-    claim_field: 'behavioralIndicators',
-    claim_index: 0,
     claim:
       'EDR and proxy telemetry flagged non-browser user-space binaries spawning shells immediately after periodic TLS POST beacons to external LLM API endpoints.',
     source_ids: ['S2'],
@@ -488,8 +482,6 @@ const OKTOS_CLAIMS = [
   },
   {
     claim_class: 'mitigation_action' as const,
-    claim_field: 'preventiveMeasures',
-    claim_index: 0,
     claim:
       'Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes.',
     source_ids: ['S2', 'S3'],
@@ -632,72 +624,6 @@ const SANDBOX_SEED_CORPUS: readonly ReportDetail[] = [
       '- Enforce egress allowlists for model-provider API gateways, restrict non-interactive host access to inference tokens, and isolate agent tool execution in least-privilege sandboxes. [S2](#source-S2) [S3](#source-S3)',
     ].join('\n'),
     ...OKTOS_EVIDENCE,
-    threat_data: {
-      coreMetadata: {
-        name: 'Oktos Agentic C2 Framework',
-        category: 'Agentic C2 Framework',
-        firstSeen: '2026',
-      },
-      commandAndControl: {
-        protocols: ['HTTPS/TLS API-provider relay beacons'],
-        beaconPattern: 'Jittered JSON POST intervals proxied through commercial inference gateways.',
-        commonCommands: [],
-      },
-      threatIntelligence: {
-        riskAssessment: {
-          riskFactors: [OKTOS_CLAIMS[0].claim],
-        },
-      },
-      forensicArtifacts: {
-        logArtifacts: [OKTOS_CLAIMS[1].claim],
-      },
-      detectionAndMitigation: {
-        behavioralIndicators: [OKTOS_CLAIMS[2].claim],
-      },
-      mitigationAndResponse: {
-        preventiveMeasures: [OKTOS_CLAIMS[3].claim],
-      },
-      webSearchSources: {
-        primarySources: OKTOS_SOURCES.map((src) => ({
-          sourceId: src.source_id,
-          title: src.title,
-          url: src.url,
-          domain: src.domain,
-          accessDate: src.access_date,
-          relevanceScore: src.relevance_score,
-          contentType: src.content_type,
-          keyFindings: src.key_findings,
-          evidencePurpose: 'operational',
-          evidenceDisposition: 'admitted',
-          evidenceSnapshotStatus: 'captured',
-          evidenceSnapshotSha256: src.snapshot_sha256,
-          evidenceSnapshotCapturedAt: src.snapshot_captured_at,
-          evidenceSnapshotFinalUrl: src.url,
-        })),
-      },
-      claimAttribution: {
-        schemaVersion: CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION,
-        claims: OKTOS_CLAIMS.map((entry, index) => ({
-          claimClass: entry.claim_class,
-          claimField: entry.claim_field,
-          claimIndex: entry.claim_index,
-          evidenceRole: 'direct_evidence',
-          claim: entry.claim,
-          sourceIds: [...entry.source_ids],
-          supportingEvidence: OKTOS_EVIDENCE.claim_attributions[index].supporting_evidence!.map(
-            (item) => ({
-              sourceId: item.source_id,
-              excerpt: item.excerpt,
-              snapshotSha256: item.snapshot_sha256,
-            }),
-          ),
-        })),
-      },
-      evidenceAdmissibility: {
-        schemaVersion: EVIDENCE_ADMISSIBILITY_WIRE_VERSION,
-        status: 'passed',
-      },
-    },
     search_tags: ['oktos', 'agentic-c2', 'ai-security', 'post-exploitation', 'sandbox'],
     research_route: makeStandardRoute('google/gemma-4-26b-a4b-it:free', 'google-ai-studio', 3),
     synthesis_route: makeStandardRoute('google/gemini-2.5-flash', 'google-ai-studio', 1),

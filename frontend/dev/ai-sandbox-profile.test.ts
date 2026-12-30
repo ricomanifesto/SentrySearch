@@ -48,29 +48,6 @@ test('Oktos Agentic C2 Framework sandbox profile carries schema-v5 passage-groun
   assert.match(oktos.markdown_content, /prompt-injected operator tool chains/i);
   assert.match(oktos.markdown_content, /```sigma[\s\S]+```/);
 
-  // Structured threat_data keeps commonCommands empty and mirrors schema-v5 attribution & attested HTTPS sources.
-  const threatData = oktos.threat_data as Record<string, unknown>;
-  assert.ok(threatData);
-  const c2 = threatData.commandAndControl as { commonCommands: unknown[] };
-  assert.deepEqual(c2.commonCommands, []);
-
-  const webSearchSources = threatData.webSearchSources as {
-    primarySources: Array<{
-      sourceId: string;
-      url: string;
-      evidenceSnapshotSha256: string;
-      evidencePurpose: string;
-      evidenceDisposition: string;
-      evidenceSnapshotStatus: string;
-    }>;
-  };
-  assert.ok(
-    webSearchSources &&
-      !Array.isArray(webSearchSources) &&
-      Array.isArray(webSearchSources.primarySources),
-    'Expected threat_data.webSearchSources.primarySources array matching backend source ledger schema',
-  );
-  assert.equal(webSearchSources.primarySources.length, oktos.web_sources.length);
   assert.ok(oktos.web_sources.length >= 3);
 
   const sourceHashById = new Map<string, string>();
@@ -83,16 +60,6 @@ test('Oktos Agentic C2 Framework sandbox profile carries schema-v5 passage-groun
     assert.equal(source.evidence_snapshot_status, 'captured');
     assert.match(source.evidence_snapshot_sha256 ?? '', SHA256_HEX);
     sourceHashById.set(source.source_id, source.evidence_snapshot_sha256!);
-  }
-
-  for (const structuredSource of webSearchSources.primarySources) {
-    assert.equal(structuredSource.evidencePurpose, 'operational');
-    assert.equal(structuredSource.evidenceDisposition, 'admitted');
-    assert.equal(structuredSource.evidenceSnapshotStatus, 'captured');
-    assert.equal(
-      structuredSource.evidenceSnapshotSha256,
-      sourceHashById.get(structuredSource.sourceId),
-    );
   }
 
   // Admissibility source observations match every attested source digest.
@@ -118,44 +85,6 @@ test('Oktos Agentic C2 Framework sandbox profile carries schema-v5 passage-groun
       assert.ok(support.excerpt.trim().length > 20);
       assert.match(support.snapshot_sha256, SHA256_HEX);
       assert.equal(support.snapshot_sha256, sourceHashById.get(support.source_id));
-    }
-  }
-
-  const structuredAttribution = threatData.claimAttribution as {
-    schemaVersion: string;
-    claims: Array<{
-      claimClass: string;
-      claimField: string;
-      claimIndex: number;
-      claim: string;
-      sourceIds: string[];
-      supportingEvidence: Array<{ sourceId: string; excerpt: string; snapshotSha256: string }>;
-    }>;
-  };
-  assert.equal(structuredAttribution.schemaVersion, CURRENT_CLAIM_ATTRIBUTION_WIRE_VERSION);
-  assert.equal(structuredAttribution.claims.length, oktos.claim_attributions.length);
-  const fieldLookup: Record<string, string[]> = {
-    riskFactors: (
-      threatData.threatIntelligence as { riskAssessment: { riskFactors: string[] } }
-    ).riskAssessment.riskFactors,
-    logArtifacts: (threatData.forensicArtifacts as { logArtifacts: string[] }).logArtifacts,
-    behavioralIndicators: (
-      threatData.detectionAndMitigation as { behavioralIndicators: string[] }
-    ).behavioralIndicators,
-    preventiveMeasures: (
-      threatData.mitigationAndResponse as { preventiveMeasures: string[] }
-    ).preventiveMeasures,
-  };
-  for (const claim of structuredAttribution.claims) {
-    assert.equal(claim.claimIndex, 0, `Expected 0-based per-field claimIndex for ${claim.claimField}`);
-    const fieldArray = fieldLookup[claim.claimField];
-    assert.ok(Array.isArray(fieldArray), `Expected claimField ${claim.claimField} array in threat_data`);
-    assert.equal(fieldArray[claim.claimIndex], claim.claim);
-    assert.equal(claim.supportingEvidence.length, claim.sourceIds.length);
-    for (const [index, support] of claim.supportingEvidence.entries()) {
-      assert.equal(support.sourceId, claim.sourceIds[index]);
-      assert.equal(support.snapshotSha256, sourceHashById.get(support.sourceId));
-      assert.ok(support.excerpt.trim().length > 20);
     }
   }
 
