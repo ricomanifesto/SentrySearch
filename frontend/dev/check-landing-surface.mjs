@@ -35,6 +35,17 @@ const expectations = [
     pattern: /Source-backed threat intelligence/,
   },
   {
+    name: 'leads the landing intro directly with the display h1 without an eyebrow above it',
+    source: landing,
+    pattern: /<div className="landing-intro[^"]*">\s*<h1\b/,
+  },
+  {
+    name: 'keeps the desktop sample report preview framed as a bordered translucent sheet',
+    source: landing,
+    pattern: /aria-label="Sample report preview"[\s\S]*?rounded-lg border border-\[var\(--sheet-border\)\] bg-\[var\(--sheet-bg\)\] shadow-xs backdrop-blur-xs/,
+    absentPattern: /lg:border-0|lg:bg-transparent|lg:rounded-none|lg:backdrop-blur-none|lg:border-t|lg:px-0|lg:pl-3|lg:pr-0/,
+  },
+  {
     name: 'offers a no-signup sample report entry point',
     source: landing,
     pattern: /href="\/sample"/,

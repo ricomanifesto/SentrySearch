@@ -6,6 +6,7 @@ import { PathParamsContext, PathnameContext, SearchParamsContext } from 'next/di
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
 import { api } from '../src/lib/api';
 import { SAMPLE_REPORT } from '../src/lib/sample-report';
+import Landing from '../src/app/page';
 import SampleReport from '../src/app/sample/page';
 import LocalSandboxPage from '../src/app/sandbox/page';
 import GeneratePage from '../src/app/generate/page';
@@ -152,6 +153,7 @@ function Workspace() {
           <AuthContext.Provider value={auth}>
             <QueryClientProvider client={client}>
               <Navigation />
+              {location.pathname === '/' && <Landing />}
               {location.pathname.startsWith('/reports/') && (
                 <PathParamsContext.Provider value={{ id: location.pathname.split('/')[2] }}>
                   <ReportDetailPage />

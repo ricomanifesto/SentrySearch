@@ -625,3 +625,68 @@ test('re-running a finished evaluation stays available', async () => {
   assert.deepEqual(await page.evaluate(() => window.retries), [false]);
   await page.close();
 });
+
+test('landing preview stays framed with aligned padding and zero overflow across 320px-1440px in light and dark themes', async () => {
+  const page = await open('/', true);
+  await page.getByRole('heading', { level: 1, name: 'Threat reports you can actually defend' }).waitFor();
+
+  const introFirstTag = await page.locator('.landing-intro').evaluate((el) => el.firstElementChild?.tagName);
+  assert.equal(introFirstTag, 'H1', 'Expected landing hero intro to lead directly with <h1>');
+
+  const aside = page.locator('aside[aria-label="Sample report preview"]');
+  await aside.waitFor();
+
+  for (const width of [320, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const dark of [false, true]) {
+      await page.evaluate((isDark) => document.documentElement.classList.toggle('dark', isDark), dark);
+      const metrics = await page.evaluate(() => {
+        const preview = document.querySelector('aside[aria-label="Sample report preview"]') as HTMLElement;
+        const header = preview.firstElementChild as HTMLElement;
+        const firstItem = preview.querySelector('li') as HTMLElement;
+        const asideStyle = getComputedStyle(preview);
+        const headerStyle = getComputedStyle(header);
+        const itemStyle = getComputedStyle(firstItem);
+        const bgMatch = asideStyle.backgroundColor.match(/rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\s*\)/);
+        const alpha = bgMatch ? (bgMatch[4] === undefined ? 1 : Number(bgMatch[4])) : 0;
+        const rect = preview.getBoundingClientRect();
+        const headerRect = header.getBoundingClientRect();
+        const itemRect = firstItem.getBoundingClientRect();
+        return {
+          docScrollWidth: document.documentElement.scrollWidth,
+          asideScrollWidth: preview.scrollWidth,
+          asideClientWidth: preview.clientWidth,
+          asideLeft: rect.left,
+          asideRight: rect.right,
+          borderTopStyle: asideStyle.borderTopStyle,
+          borderTopWidth: parseFloat(asideStyle.borderTopWidth),
+          borderRadius: parseFloat(asideStyle.borderTopLeftRadius),
+          bgAlpha: alpha,
+          headerPadLeft: parseFloat(headerStyle.paddingLeft),
+          headerPadRight: parseFloat(headerStyle.paddingRight),
+          itemPadLeft: parseFloat(itemStyle.paddingLeft),
+          itemPadRight: parseFloat(itemStyle.paddingRight),
+          headerContentLeft: headerRect.left + parseFloat(headerStyle.borderLeftWidth) + parseFloat(headerStyle.paddingLeft),
+          itemContentLeft: itemRect.left + parseFloat(itemStyle.borderLeftWidth) + parseFloat(itemStyle.paddingLeft),
+        };
+      });
+
+      const label = `${width}px ${dark ? 'dark' : 'light'}`;
+      assert.ok(metrics.docScrollWidth <= width, `${label}: document overflow (${metrics.docScrollWidth} > ${width})`);
+      assert.ok(metrics.asideScrollWidth <= metrics.asideClientWidth, `${label}: aside overflow`);
+      assert.ok(metrics.asideLeft >= 0 && metrics.asideRight <= width + 0.5, `${label}: aside outside viewport`);
+      assert.notEqual(metrics.borderTopStyle, 'none', `${label}: expected bordered sheet plate`);
+      assert.ok(metrics.borderTopWidth >= 1, `${label}: expected border width >= 1px`);
+      assert.ok(metrics.borderRadius >= 8, `${label}: expected rounded-lg (>= 8px), got ${metrics.borderRadius}`);
+      assert.ok(metrics.bgAlpha >= 0.85, `${label}: expected translucent sheet background, got alpha=${metrics.bgAlpha}`);
+      const minPad = width >= 640 ? 20 : 16;
+      assert.ok(metrics.headerPadLeft >= minPad && metrics.headerPadRight >= minPad, `${label}: expected header padding >= ${minPad}px`);
+      assert.ok(metrics.itemPadLeft >= minPad && metrics.itemPadRight >= minPad, `${label}: expected item padding >= ${minPad}px`);
+      assert.ok(
+        Math.abs(metrics.headerContentLeft - metrics.itemContentLeft) <= 0.5,
+        `${label}: expected header and finding text edges to align (${metrics.headerContentLeft} vs ${metrics.itemContentLeft})`,
+      );
+    }
+  }
+  await page.close();
+});

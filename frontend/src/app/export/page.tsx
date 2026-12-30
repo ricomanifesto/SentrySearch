@@ -366,8 +366,7 @@ function ExportWorkspace() {
       <main data-surface="export-handoff" className="overflow-x-hidden bg-[var(--surface-0)]">
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <header className="max-w-2xl">
-            <p className="text-sm font-medium text-[var(--accent-warm)]">Analyst handoff</p>
-            <h1 className="mt-1.5 font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
+            <h1 className="font-display text-3xl font-medium tracking-tight text-zinc-950 sm:text-4xl">
               Intelligence handoff package
             </h1>
             <p className="mt-2 text-base leading-7 text-zinc-600">

@@ -30,14 +30,11 @@ export default function Landing() {
       <section className="landing-hero">
         <div className="landing-layout lg:mx-auto lg:grid lg:w-full lg:max-w-5xl lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] lg:items-center lg:gap-12 lg:px-8">
           <div className="landing-intro fade-up">
-            <p className="text-sm font-medium tracking-wide text-[var(--accent-warm)]">
-              Source-backed threat intelligence
-            </p>
-            <h1 className="mt-2.5 font-display text-balance text-4xl font-medium leading-[1.06] tracking-tight text-zinc-950 sm:text-5xl">
+            <h1 className="font-display text-balance text-4xl font-medium leading-[1.06] tracking-tight text-zinc-950 sm:text-5xl">
               Threat reports you can actually defend
             </h1>
             <p className="mt-3.5 max-w-md text-base leading-7 text-zinc-700 sm:text-lg sm:leading-8">
-              Look up a threat, then check the sources behind each finding before you write a detection.
+              Source-backed threat intelligence: look up a threat, then check the sources behind each finding before you write a detection.
             </p>
             <div className="mt-6 flex flex-nowrap items-center gap-4">
               <Link
@@ -77,9 +74,9 @@ export default function Landing() {
 
           <aside
             aria-label="Sample report preview"
-            className="fade-up fade-up-2 mx-5 my-7 rounded-md border border-[var(--sheet-border)] bg-[var(--sheet-bg)] backdrop-blur-xs sm:mx-auto sm:w-full sm:max-w-xl lg:m-0 lg:rounded-none lg:border-0 lg:bg-transparent lg:backdrop-blur-none"
+            className="fade-up fade-up-2 mx-5 my-7 overflow-hidden rounded-lg border border-[var(--sheet-border)] bg-[var(--sheet-bg)] shadow-xs backdrop-blur-xs sm:mx-auto sm:w-full sm:max-w-xl lg:m-0"
           >
-            <div className="border-b border-[var(--sheet-border)] px-4 py-3.5 lg:border-t lg:px-0">
+            <div className="border-b border-l-2 border-b-[var(--sheet-border)] border-l-transparent px-4 py-3.5 sm:px-5">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span className="whitespace-nowrap font-display text-lg font-medium text-zinc-950">
@@ -107,7 +104,7 @@ export default function Landing() {
                 return (
                   <li
                     key={finding.sourceId}
-                    className="border-l-2 border-l-transparent px-4 py-3.5 transition-colors duration-150 hover:border-l-[var(--accent-warm)] focus-within:border-l-[var(--accent-warm)] lg:pl-3 lg:pr-0"
+                    className="border-l-2 border-l-transparent px-4 py-3.5 transition-colors duration-150 hover:border-l-[var(--accent-warm)] focus-within:border-l-[var(--accent-warm)] sm:px-5"
                   >
                     <p className="text-sm leading-6 text-zinc-900 sm:text-base sm:leading-7">{finding.text}</p>
                     {source ? (
