@@ -38,6 +38,7 @@ from src.domain.reports import GenerationErrorCode
 
 EMPTY_RESPONSE_RETRIES = 3
 EMPTY_RESPONSE_RETRY_DELAY = 1.5
+SPENDING_CHECK_SECONDS = 10.0
 MAX_COMPLETION_TOKENS = 65_536
 HIGH_REASONING_COMPLETION_TOKENS = 16_384
 
@@ -53,6 +54,21 @@ DEFAULT_EVALUATION_MODEL = "google/gemma-4-31b-it:free"
 DEFAULT_EVALUATION_FALLBACK_MODEL = "google/gemma-4-31b-it"
 DEFAULT_EVALUATION_PROVIDER = "google-ai-studio"
 EVALUATION_MODEL_ENV_VAR = "SENTRYSEARCH_EVALUATION_MODEL"
+# The HTTP timeout only limits silence. A stalled reply that is kept open with
+# whitespace never goes silent, so each reply needs a limit on its whole length too:
+# a minute to start, plus the largest permitted output at these speeds. They are below
+# the slowest published ones (217 tokens a second for the pinned Gemini models, 35 for
+# the backup and evaluation models). Other models have no known speed, so they get more.
+CALL_START_SECONDS = 60.0
+TOKENS_PER_SECOND = {
+    **dict.fromkeys(PINNED_SYNTHESIS_MODELS, 100),
+    paid_backup.MODEL: 30,
+    DEFAULT_EVALUATION_MODEL: 30,
+    DEFAULT_EVALUATION_FALLBACK_MODEL: 30,
+}
+UNKNOWN_TOKENS_PER_SECOND = 10
+# The output limit may apply to each step of a search, not to the whole reply.
+SEARCH_STEPS = 4
 OPENROUTER_API_KEY_ENV_VAR = "OPENROUTER_API_KEY"
 OPENROUTER_BASE_URL_ENV_VAR = "OPENROUTER_BASE_URL"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -614,8 +630,12 @@ class ModelClient:
     def spending_limit_exhausted(self) -> bool | None:
         """Check the active key once. Unknown metadata must not disable scoring."""
         try:
-            response = self._get_http_client().get(
-                "/key", headers=self._headers(), timeout=min(self.timeout, 2.0)
+            response = self._send(
+                "GET",
+                "/key",
+                ends_at=self._clock() + SPENDING_CHECK_SECONDS,
+                headers=self._headers(),
+                timeout=min(self.timeout, 2.0),
             )
             if response.status_code != 200:
                 return None
@@ -1094,6 +1114,33 @@ class ModelClient:
             requested_providers=requested_providers,
         )
 
+    def _call_seconds(self, request: dict[str, Any]) -> float:
+        """Longest time a healthy reply of the permitted size can take."""
+        speed = TOKENS_PER_SECOND.get(request["model"], UNKNOWN_TOKENS_PER_SECOND)
+        steps = SEARCH_STEPS if request.get("tools") else 1
+        return max(self.timeout, CALL_START_SECONDS + steps * request["max_tokens"] / speed)
+
+    def _send(self, method: str, path: str, *, ends_at: float, **kwargs: Any) -> httpx.Response:
+        """Read a whole reply, giving up at ends_at even while bytes keep arriving."""
+        with self._get_http_client().stream(method, path, **kwargs) as streamed:
+            chunks: list[bytes] = []
+            for chunk in streamed.iter_bytes():
+                chunks.append(chunk)
+                if self._clock() > ends_at:
+                    raise httpx.ReadTimeout("Reply was not complete in time")
+            # The chunks are already decoded, so drop the headers that describe the wire.
+            headers = [
+                (key, value)
+                for key, value in streamed.headers.raw
+                if key.lower() not in {b"content-encoding", b"content-length", b"transfer-encoding"}
+            ]
+            return httpx.Response(
+                streamed.status_code,
+                headers=headers,
+                content=b"".join(chunks),
+                request=streamed.request,
+            )
+
     def _post(
         self,
         request: dict[str, Any],
@@ -1105,16 +1152,16 @@ class ModelClient:
             "json": request,
             "headers": self._headers(),
         }
+        now = self._clock()
+        ends_at = now + self._call_seconds(request)
         if deadline is not None:
-            remaining = deadline - self._clock()
+            remaining = deadline - now
             if remaining <= 0:
                 raise ModelTimeoutError("OpenRouter request exceeded deadline")
             post_kwargs["timeout"] = min(self.timeout, remaining)
+            ends_at = min(ends_at, deadline)
         try:
-            response = self._get_http_client().post(
-                "/chat/completions",
-                **post_kwargs,
-            )
+            response = self._send("POST", "/chat/completions", ends_at=ends_at, **post_kwargs)
         except httpx.TimeoutException as error:
             raise ModelTimeoutError("OpenRouter request timed out") from error
         except httpx.RequestError as error:
