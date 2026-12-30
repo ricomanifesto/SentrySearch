@@ -1,6 +1,7 @@
 from src.domain.report_access import ReportAccessScope
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from copy import deepcopy
 from threading import Event, Lock, Thread
 from importlib import import_module
@@ -117,6 +118,34 @@ def test_durable_replay_rejects_policy_before_product_transition_or_generator(bl
         runtime.complete.assert_called_once()
 
 
+class SkippingLoop(asyncio.SelectorEventLoop):
+    """A clock that the test moves, so a slow machine cannot use up a read's deadline."""
+
+    skipped = 0.0
+
+    def time(self) -> float:
+        return super().time() + self.skipped
+
+    def skip(self, seconds: float) -> None:
+        self.skipped += seconds
+
+    async def until(self, ready: Callable[[], object]) -> None:
+        give_up = monotonic() + 30
+        while not ready():
+            assert monotonic() < give_up, "the expected state was never reached"
+            await asyncio.sleep(0.001)
+
+
+def run_with_skips(scenario: Callable[[SkippingLoop], Any]) -> None:
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        assert isinstance(loop, SkippingLoop)
+        await scenario(loop)
+
+    with asyncio.Runner(loop_factory=SkippingLoop) as runner:
+        runner.run(run())
+
+
 def test_object_reader_deadline_does_not_release_running_capacity():
     from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
 
@@ -127,24 +156,28 @@ def test_object_reader_deadline_does_not_release_running_capacity():
     def load(key):
         calls.append(key)
         entered.set()
-        release.wait(2)
+        release.wait(60)
         return "Security analysis"
 
-    reader = RetainedContentReader(max_workers=1, timeout_seconds=0.05)
+    reader = RetainedContentReader(max_workers=1, timeout_seconds=60)
 
-    async def scenario():
+    async def scenario(loop):
+        running = asyncio.create_task(reader.read_many(["one"], load))
+        await loop.until(entered.is_set)
+        loop.skip(61)
         with pytest.raises(RetainedContentUnavailable):
-            await reader.read_many(["one"], load)
-        assert entered.is_set()
+            await running
+        waiting = asyncio.create_task(reader.read_many(["two"], load))
+        await loop.until(lambda: reader._waiters or len(calls) > 1)
+        loop.skip(61)
         with pytest.raises(RetainedContentUnavailable):
-            await reader.read_many(["two"], load)
+            await waiting
         assert calls == ["one"]
         release.set()
-        await asyncio.sleep(0.02)
         assert await reader.read_many(["three", "three"], load) == {"three": "Security analysis"}
 
     try:
-        asyncio.run(scenario())
+        run_with_skips(scenario)
     finally:
         release.set()
         reader.close()
@@ -156,32 +189,32 @@ def test_object_reader_is_concurrent_global_and_nonblocking():
     active = peak = 0
     lock = Lock()
     release = Event()
-    reader = RetainedContentReader(max_workers=3, timeout_seconds=1)
+    reader = RetainedContentReader(max_workers=3, timeout_seconds=60)
 
     def load(key):
         nonlocal active, peak
         with lock:
             active += 1
             peak = max(peak, active)
-        release.wait(1)
+        release.wait(60)
         with lock:
             active -= 1
         return key
 
-    async def scenario():
+    async def scenario(loop):
         jobs = [
             asyncio.create_task(reader.read_many([str(i) for i in range(10)], load))
             for _ in range(2)
         ]
-        await asyncio.sleep(0.03)
-        assert peak == 3
+        await loop.until(lambda: peak >= 3)
+        await asyncio.sleep(0.03)  # Leaves a fourth read the time to start.
         release.set()
         results = await asyncio.gather(*jobs)
         assert all(list(result) == [str(i) for i in range(10)] for result in results)
         assert peak == 3
 
     try:
-        asyncio.run(scenario())
+        run_with_skips(scenario)
     finally:
         release.set()
         reader.close()
@@ -266,7 +299,7 @@ def test_each_content_read_keeps_its_own_storage_connection(monkeypatch):
 def test_large_batch_keeps_individual_read_and_admission_timeouts(occupied):
     from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
 
-    reader = RetainedContentReader(max_workers=1, timeout_seconds=0.05)
+    reader = RetainedContentReader(max_workers=1, timeout_seconds=60)
     release = Event()
     entered = Event()
     calls = []
@@ -274,22 +307,28 @@ def test_large_batch_keeps_individual_read_and_admission_timeouts(occupied):
     def load(key):
         calls.append(key)
         entered.set()
-        release.wait(2)
+        release.wait(60)
         return key
 
-    async def scenario():
+    async def scenario(loop):
         if occupied:
+            running = asyncio.create_task(reader.read_many(["occupied"], load))
+            await loop.until(entered.is_set)
+            loop.skip(61)
             with pytest.raises(RetainedContentUnavailable):
-                await reader.read_many(["occupied"], load)
+                await running
+        batch = asyncio.create_task(reader.read_many([str(i) for i in range(100)], load))
+        await loop.until(lambda: reader._waiters if occupied else entered.is_set())
         # A larger page must not grant a stalled read or saturated admission
         # the entire multi-wave batch budget.
+        loop.skip(61)
+        await loop.until(batch.done)
         with pytest.raises(RetainedContentUnavailable):
-            await asyncio.wait_for(reader.read_many([str(i) for i in range(100)], load), 0.5)
-        assert entered.is_set()
+            await batch
         assert calls == (["occupied"] if occupied else ["0"])
 
     try:
-        asyncio.run(scenario())
+        run_with_skips(scenario)
     finally:
         release.set()
         reader.close()
@@ -577,7 +616,7 @@ def test_waiting_request_gets_next_slot_before_a_large_batch_continues():
 def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
     from src.storage.retained_content import RetainedContentReader, RetainedContentUnavailable
 
-    reader = RetainedContentReader(max_workers=1, timeout_seconds=0.1)
+    reader = RetainedContentReader(max_workers=1, timeout_seconds=60)
     release = Event()
     entered = Event()
     calls = []
@@ -586,23 +625,23 @@ def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
         calls.append(key)
         if key == "holding":
             entered.set()
-            release.wait(2)
+            release.wait(60)
         return key
 
-    async def check():
+    async def check(loop):
         holder = asyncio.create_task(reader.read_many(["holding"], load))
-        while not entered.is_set():
-            await asyncio.sleep(0.001)
+        await loop.until(entered.is_set)
         holder.cancel()
         with pytest.raises(asyncio.CancelledError):
             await holder
         obsolete = asyncio.create_task(reader.read_many(["obsolete"], load))
+        await loop.until(lambda: reader._waiters)
         if cancel:
-            await asyncio.sleep(0.01)
             obsolete.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await obsolete
         else:
+            loop.skip(61)
             with pytest.raises(RetainedContentUnavailable):
                 await obsolete
         assert calls == ["holding"]
@@ -611,7 +650,7 @@ def test_expired_or_cancelled_waiter_cannot_block_later_requests(cancel):
         assert calls == ["holding", "later"]
 
     try:
-        asyncio.run(check())
+        run_with_skips(check)
     finally:
         release.set()
         reader.close()
