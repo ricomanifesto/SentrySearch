@@ -70,9 +70,6 @@ Thumbs.db
 !/docs/storage-release.md
 !/docs/service-images.md
 backup_*/
-# Legacy main files (keep API files)
-/main.py
-/app.py
 
 # Performance and metrics data
 performance_metrics*.jsonl
@@ -119,9 +116,6 @@ agent-instructions.md
 agent_instructions.md
 assistant-instructions.md
 assistant_instructions.md
-
-# Gradio flagged directory
-flagged/
 
 # Node modules
 node_modules/
