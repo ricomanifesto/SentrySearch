@@ -453,7 +453,6 @@ def draw_evidence_diagram(draw: ImageDraw.ImageDraw) -> None:
 
 
 def generate_social_preview(output_path: Path = DEFAULT_OUTPUT) -> Path:
-    """Render and write the 1280x640 RGB social preview PNG."""
     canvas = Image.new("RGB", (s(WIDTH), s(HEIGHT)), BG_COLOR)
     draw = ImageDraw.Draw(canvas)
 
@@ -485,7 +484,6 @@ def generate_social_preview(output_path: Path = DEFAULT_OUTPUT) -> Path:
         fill=ACCENT_RULE_COLOR,
     )
 
-    # Headline (2 lines, tight 1.12 leading)
     headline_leading = round(54 * 1.12)
     draw.text((s(64), s(182)), "Source-Backed", font=headline_font, fill=HEADLINE_COLOR)
     draw.text(
@@ -495,7 +493,6 @@ def generate_social_preview(output_path: Path = DEFAULT_OUTPUT) -> Path:
         fill=HEADLINE_COLOR,
     )
 
-    # Description (2 lines, 1.42 leading)
     body_leading = round(25 * 1.42)
     draw.text(
         (s(64), s(338)),
@@ -514,7 +511,6 @@ def generate_social_preview(output_path: Path = DEFAULT_OUTPUT) -> Path:
     draw.rectangle((s(64), s(504), s(620), s(506)), fill=RULE_MUTED_COLOR)
     draw.rectangle((s(64), s(504), s(136), s(506)), fill=HEADLINE_COLOR)
 
-    # Canonical domain
     draw.text(
         (s(64), s(528)),
         "sentrysearch.ricomanifesto.com",
