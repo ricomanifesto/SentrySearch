@@ -139,6 +139,16 @@ test('example sources have no link while a real source keeps its link', () => {
   ]);
 });
 
+test('an excluded source on a reserved address stays visible without a link', () => {
+  const noodle = createSandboxSeedReports().find((report) => report.id === 'sandbox-noodle-rat-blocked')!;
+  const [excluded] = noodle.evidence_admissibility!.source_observations;
+  const html = renderToStaticMarkup(
+    <SourceEvidence sources={[]} evidenceAdmissibility={noodle.evidence_admissibility} />,
+  );
+  assert.ok(html.includes(`>${excluded.url}</p>`));
+  assert.doesNotMatch(html, /href="https?:/);
+});
+
 test('an exported sandbox package carries only example sources and matching hashes', () => {
   const reports = createSandboxSeedReports().map((report) =>
     report.eligible_for_acceptance

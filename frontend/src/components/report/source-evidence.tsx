@@ -206,6 +206,9 @@ export function SourceEvidence({
                       </a>
                     ) : source.title}
                   </p>
+                  {isExampleSourceUrl(source.url) ? (
+                    <p className="mt-0.5 break-all font-mono text-sm text-zinc-500">{source.url}</p>
+                  ) : null}
                   <p className="mt-1 text-sm leading-6 text-amber-900">
                     {source.purpose === 'context_only' ? 'Context only' : 'Excluded'} · {source.reason}
                   </p>
