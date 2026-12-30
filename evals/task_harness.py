@@ -23,8 +23,6 @@ from typing import Any, Protocol, TypeGuard
 
 SCHEMA_VERSION = 1
 DEFAULT_WORKSPACE_DIR = "/workspace"
-DEFAULT_TESTS_DIR = "/tests"
-DEFAULT_VERIFIER_LOGS_DIR = "/logs/verifier"
 
 _PINNED_IMAGE_RE = re.compile(r"^[^@\s]+@sha256:[0-9a-f]{64}$")
 _FORBIDDEN_ROUTE_MODIFIER_RE = re.compile(r"(?::online\b|@preset/)", re.IGNORECASE)
@@ -690,13 +688,6 @@ def _extract_sanitized_tar_stream(
         "transferred_files": transferred,
         "dropped_entries": dropped,
     }
-
-
-def extract_sanitized_tar(archive_path: Path | str, target_workspace: Path | str) -> dict[str, Any]:
-    """Extract an existing tar archive into a fresh workspace using tarfile.data_filter."""
-
-    raw = Path(archive_path).read_bytes()
-    return _extract_sanitized_tar_stream(io.BytesIO(raw), Path(target_workspace))
 
 
 def _pack_artifact_entry(

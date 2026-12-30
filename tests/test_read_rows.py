@@ -1,4 +1,4 @@
-"""The detail response projects the same evidence from rows as from the record."""
+"""The detail response projects the evidence of the stored record."""
 
 from copy import deepcopy
 
@@ -9,7 +9,6 @@ from src.api.report_projection import (
     get_claim_attributions,
     get_validated_evidence_admissibility,
 )
-from src.storage.profile_rows import profile_rows
 from src.storage.report_service import ReportStorageService
 from tests.conftest import build_threat_profile_data
 
@@ -58,11 +57,10 @@ ASSESSMENT = {
 }
 
 
-def _report_with_rows() -> dict:
+def _stored_report() -> dict:
     profile = build_threat_profile_data("https://research.vendor-security.com/report")
     profile["evidenceAdmissibility"] = deepcopy(ASSESSMENT)
-    rows = profile_rows(profile, profile["webSearchSources"]["primarySources"], ASSESSMENT)
-    report = {
+    return {
         "id": "report",
         "tool_name": "Example",
         "created_at": "2026-08-15T12:00:00+00:00",
@@ -72,15 +70,6 @@ def _report_with_rows() -> dict:
         "claim_attribution_status": "attributed",
         "claim_attribution_version": "5",
     }
-    rows_view = {
-        "sources": list(rows.sources),
-        "claims": list(rows.claims),
-        "claim_support": list(rows.claim_support),
-        "indicator_observations": list(rows.indicator_observations),
-        "source_observations": list(rows.source_observations),
-        "findings": list(rows.findings),
-    }
-    return {**report, "_rows": rows_view}
 
 
 def _detail(report: dict, monkeypatch):
@@ -99,7 +88,7 @@ def _detail(report: dict, monkeypatch):
 
 
 def test_report_detail_reads_evidence_from_the_validated_record(monkeypatch):
-    report = _report_with_rows()
+    report = _stored_report()
 
     detail = _detail(report, monkeypatch)
 
@@ -110,7 +99,7 @@ def test_report_detail_reads_evidence_from_the_validated_record(monkeypatch):
 
 
 def test_report_detail_keeps_a_source_without_an_id(monkeypatch):
-    report = _report_with_rows()
+    report = _stored_report()
     sources = report["threat_data"]["webSearchSources"]["primarySources"]
     unkeyed = {key: value for key, value in deepcopy(sources[0]).items() if key != "sourceId"}
     unkeyed["url"] = "https://second.vendor-security.com/analysis"
@@ -124,7 +113,7 @@ def test_report_detail_keeps_a_source_without_an_id(monkeypatch):
 
 @pytest.mark.parametrize("schema_version", ["2", "4"])
 def test_report_detail_keeps_retained_source_links_without_excerpts(schema_version, monkeypatch):
-    report = _report_with_rows()
+    report = _stored_report()
     attribution = report["threat_data"]["claimAttribution"]
     attribution["schemaVersion"] = schema_version
     for record in attribution["claims"]:
@@ -141,7 +130,7 @@ def test_report_detail_keeps_retained_source_links_without_excerpts(schema_versi
 
 
 def test_report_detail_accepts_empty_required_observation_text(monkeypatch):
-    report = _report_with_rows()
+    report = _stored_report()
     observation = report["evidence_admissibility"]["sourceObservations"][1]
     observation.update({"title": "", "domain": ""})
     report["threat_data"]["evidenceAdmissibility"] = deepcopy(report["evidence_admissibility"])

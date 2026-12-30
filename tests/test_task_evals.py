@@ -18,11 +18,11 @@ from typing import Any
 import pytest
 
 from evals.task_harness import (
+    _extract_sanitized_tar_stream,
     classify_trial_error,
     compare_assembly_ablation,
     compute_verifier_sha256,
     evaluate_rubric_alignment,
-    extract_sanitized_tar,
     lint_task,
     main as harness_main,
     prepare_pairwise_comparison,
@@ -168,7 +168,9 @@ def test_artifact_transfer_sanitizes_escaping_symlinks_fifos_and_setuid(tmp_path
         fifo.type = tarfile.FIFOTYPE
         tf.addfile(fifo)
 
-    extracted = extract_sanitized_tar(crafted, tmp_path / "tar-out")
+    extracted = _extract_sanitized_tar_stream(
+        io.BytesIO(crafted.read_bytes()), tmp_path / "tar-out"
+    )
     assert [item["path"] for item in extracted["transferred_files"]] == ["output/clean.json"]
     assert {item["reason"] for item in extracted["dropped_entries"]} == {
         "symlink_escapes_root",

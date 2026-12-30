@@ -258,7 +258,3 @@ class DeployScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(call["args"][0] == "apply" for call in calls))
         self.assertTrue(removed)
-
-
-if __name__ == "__main__":
-    unittest.main()
