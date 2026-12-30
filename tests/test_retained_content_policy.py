@@ -1,8 +1,10 @@
 from src.domain.report_access import ReportAccessScope
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Event, Lock
-from time import sleep
+from threading import Event, Lock, Thread
+from importlib import import_module
+from time import monotonic, sleep
 from typing import Any
 from unittest.mock import MagicMock, Mock
 
@@ -186,7 +188,7 @@ def test_object_reader_is_concurrent_global_and_nonblocking():
 
 
 def test_maximum_page_of_healthy_retained_reads_completes():
-    from src.storage.retained_content import RetainedContentReader
+    from src.storage.retained_content import MAX_CONTENT_READS, RetainedContentReader
 
     reader = RetainedContentReader()
     keys = [f"{index}.md" for index in range(100)]
@@ -208,9 +210,56 @@ def test_maximum_page_of_healthy_retained_reads_completes():
     try:
         result = asyncio.run(reader.read_many(keys + keys, load))
         assert list(result.items()) == [(key, f"content:{key}") for key in keys]
-        assert peak == 4
+        assert peak == MAX_CONTENT_READS
     finally:
         reader.close()
+
+
+def test_a_hundred_readers_at_once_all_get_their_report():
+    from src.storage.retained_content import MAX_CONTENT_READS, RetainedContentReader
+
+    reader = RetainedContentReader()
+    active = peak = 0
+    lock = Lock()
+
+    def load(key):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        sleep(0.02)
+        with lock:
+            active -= 1
+        return f"content:{key}"
+
+    async def scenario():
+        return await asyncio.gather(
+            *(reader.read_many([f"{index}.md"], load) for index in range(100))
+        )
+
+    try:
+        assert asyncio.run(scenario()) == [
+            {f"{index}.md": f"content:{index}.md"} for index in range(100)
+        ]
+        assert peak <= MAX_CONTENT_READS
+    finally:
+        reader.close()
+
+
+def test_each_content_read_keeps_its_own_storage_connection(monkeypatch):
+    from botocore.credentials import Credentials
+    from src.storage.retained_content import MAX_CONTENT_READS
+    from src.storage.s3_manager import S3StorageManager
+
+    monkeypatch.setenv("AWS_S3_BUCKET", "reports")
+    monkeypatch.setattr(
+        "botocore.session.Session.get_credentials", lambda _self: Credentials("id", "secret")
+    )
+    manager = S3StorageManager()
+    manager.require_available()
+
+    assert manager.s3_client is not None
+    assert manager.s3_client.meta.config.max_pool_connections >= MAX_CONTENT_READS
 
 
 @pytest.mark.parametrize("occupied", [False, True])
@@ -635,3 +684,74 @@ def test_event_driven_slot_wakeup_avoids_polling_and_preserves_fifo(monkeypatch)
         asyncio.run(check())
     finally:
         reader.close()
+
+
+class FakeReportFiles:
+    """Storage client whose files all wait at their first byte until released."""
+
+    def __init__(self, size):
+        self.size, self.reading, self.lock, self.release = size, 0, Lock(), Event()
+
+    def get_object(self, **_request):
+        files, sent = self, Event()
+
+        class Body:
+            def read(self, _amount):
+                if sent.is_set():
+                    return b""
+                sent.set()
+                with files.lock:
+                    files.reading += 1
+                files.release.wait(5)
+                return b"# Report"
+
+            def close(self):
+                pass
+
+        return {"Body": Body(), "ContentLength": self.size}
+
+    def reading_after(self, expected):
+        """Wait for the expected number of reads, then give any extra ones time to start."""
+        deadline = monotonic() + 4
+        while self.reading < expected and monotonic() < deadline:
+            sleep(0.01)
+        sleep(0.1)
+        return self.reading
+
+
+@pytest.mark.parametrize(
+    ("size", "at_once"), [(250_000, 16), (2_500_000, 16), (10 * 1024 * 1024, 4)]
+)
+def test_large_files_take_turns_and_ordinary_ones_do_not(monkeypatch, size, at_once):
+    s3_manager = import_module("src.storage.s3_manager")
+    # A long wait shows that finished reads wake the ones waiting for them.
+    monkeypatch.setattr(s3_manager, "_read_budget", s3_manager.ReadBudget(max_wait=30))
+    manager = s3_manager.S3StorageManager()
+    manager.s3_client, manager._initialized = FakeReportFiles(size), True
+    with ThreadPoolExecutor(16) as pool:
+        reads = [pool.submit(manager.download_content, f"{index}.md") for index in range(16)]
+        try:
+            assert manager.s3_client.reading_after(at_once) == at_once
+        finally:
+            manager.s3_client.release.set()
+        assert [read.result(timeout=10) for read in reads] == ["# Report"] * 16
+    assert s3_manager._read_budget.free == s3_manager.MAX_BYTES_BEING_READ
+
+
+@pytest.mark.parametrize(("size", "max_wait"), [(250_000, 60), (10 * 1024 * 1024, 0.05)])
+def test_stalled_large_files_do_not_block_other_reads(size, max_wait):
+    from src.storage.s3_manager import MAX_BYTES_BEING_READ, ReadBudget
+
+    budget = ReadBudget(max_wait=max_wait)
+    started = Event()
+
+    def read():
+        with budget.reserve(size):
+            started.set()
+
+    with budget.reserve(MAX_BYTES_BEING_READ):
+        reader = Thread(target=read, daemon=True)
+        reader.start()
+        assert started.wait(10)
+        reader.join(10)
+    assert budget.free == MAX_BYTES_BEING_READ
