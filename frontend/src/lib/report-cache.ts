@@ -5,12 +5,14 @@
  * (200 OK) and never fabricates backend-owned compliance or eligibility states.
  */
 
-import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { queryOptions, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query';
 import { api, getHttpErrorStatus } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
 
 /** How often lists and unopened reports check on a run. The open report page checks more often. */
 const RUN_CHECK_MS = 10_000;
+/** Each check of a failing server is already three attempts. */
+const RETRY_CHECK_MS = 30_000;
 /** A run whose process died can stay open on the server for good, so nothing is checked for longer than this. */
 const RUN_LIMIT_MS = 60 * 60 * 1000;
 
@@ -39,18 +41,27 @@ export function isRefused(error: unknown): boolean {
   return [401, 403, 404].includes(getHttpErrorStatus(error) ?? 0);
 }
 
-/** A failed refresh does not make the last answer wrong, only older. A refusal does withdraw it. */
-export function isListUnavailable(error: unknown, data: PaginatedResponse<Report> | undefined): boolean {
-  return Boolean(error) && (!data || isRefused(error));
+/** A failed refresh leaves the last list on the page. A refusal withdraws it, so no later failure can bring it back. */
+export async function readReportList(
+  { client, queryKey }: Pick<QueryFunctionContext, 'client' | 'queryKey'>,
+  read: Promise<PaginatedResponse<Report>>,
+): Promise<PaginatedResponse<Report>> {
+  try {
+    return await read;
+  } catch (error) {
+    if (isRefused(error)) {
+      client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0 });
+    }
+    throw error;
+  }
 }
 
 /** Keeps a list current while it shows a recent run, and repeats a refresh that failed. */
 export function listRefreshInterval(
   { state }: { state: { data?: PaginatedResponse<Report>; error: Error | null; dataUpdatedAt: number } },
 ): number | false {
-  if (isRefused(state.error)) return false;
-  const isBehind = state.error && Date.now() - state.dataUpdatedAt < RUN_LIMIT_MS;
-  return isBehind || state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
+  if (state.error) return Date.now() - state.dataUpdatedAt < RUN_LIMIT_MS ? RETRY_CHECK_MS : false;
+  return state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
 }
 
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {

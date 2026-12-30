@@ -101,6 +101,10 @@ const FIELDS = {
   finished: { status: 'completed', generation_stage: 'completed', evaluation_status: 'completed', review_status: 'needs_attention' },
 };
 
+const finished = (id: string) => ({
+  ...briefingFixture(), id, tool_name: id, review_status: 'reviewable', eligible_for_acceptance: true, eligible_for_handoff: true,
+});
+
 const cookieName = 'sb-session-auth-token';
 function sessionFor(id: string) {
   const expires_at = Math.floor(Date.now() / 1000) + 36000;
@@ -147,13 +151,14 @@ async function open(from: string, saved: string[] = []) {
       const listed = requires_action || searchParams.has('requires_action') ? server.stage === 'finished' : (states?.includes(report.review_status) ?? true);
       const reports = [
         ...(listed ? [report] : []),
-        ...server.saved.map((id) => ({ ...briefingFixture(), id, tool_name: id, review_status: 'reviewable', eligible_for_acceptance: true, eligible_for_handoff: true })),
+        ...server.saved.map(finished),
       ];
       return route.fulfill({ json: {
         reports,
         pagination: { page: 1, limit: 20, total: reports.length, pages: Math.min(1, reports.length) },
       } });
     }
+    if (pathname === '/backend/api/reports/batch') return route.fulfill({ json: { reports: request.postDataJSON().report_ids.map(finished) } });
     if (pathname === '/backend/api/search/filters') return route.fulfill({ json: { threat_types: [], categories: [], tags: [] } });
     return route.fulfill({ json: {
       summary: { total_reports: 1 }, threat_distribution: {}, quality_distribution: [], recent_activity: [],
@@ -376,7 +381,7 @@ for (const place of ['/reports', '/dashboard']) {
     assert.ok(await page.getByText('may be out of date').isVisible());
     server.listStatus = 200;
     const late = await pass(400, listed);
-    assert.ok(late <= 15, `the report appeared ${late} s after the server recovered`);
+    assert.ok(late <= 35, `the report appeared ${late} s after the server recovered`);
     assert.equal(await page.getByText('may be out of date').count(), 0);
     await context.close();
   });
@@ -396,8 +401,8 @@ test('a list that keeps failing is tried for an hour at most', async () => {
 });
 
 for (const status of [401, 403]) {
-  test(`a list refused with ${status} is not asked for again`, async () => {
-    const { context, page, server, pass, listed } = await open('/reports?review_state=all');
+  test(`a list refused with ${status} is withdrawn and not asked for again`, async () => {
+    const { context, page, server, pass, listed, visit } = await open('/reports?review_state=all');
     assert.ok(await pass(20, listed) < 20);
     server.listStatus = status;
     await pass(15);
@@ -406,6 +411,13 @@ for (const status of [401, 403]) {
     assert.equal(server.listReads, listReads);
     assert.equal(await listed(), false, 'refused reports are not kept on the page');
     assert.ok(await page.getByRole('heading', { name: 'Reports could not be loaded' }).isVisible());
+
+    server.listStatus = 500;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await pass(10);
+    assert.equal(await listed(), false, 'a later failure does not bring them back');
+    await visit('/reports?review_state=all&sort_order=asc');
+    assert.equal(await listed(), false, 'nor does another view while it loads');
     await context.close();
   });
 }
@@ -437,8 +449,12 @@ test('a comparison drops a report that left the list', async () => {
   const slots = [page.locator('#compare-slot-0'), page.locator('#compare-slot-1')];
   await slots[0].selectOption('First');
   await slots[1].selectOption('Second');
+  await page.getByRole('button', { name: 'Compare selection' }).click();
+  const result = page.getByRole('heading', { name: /Side by side|What changed/ });
+  assert.ok(await pass(9, () => result.isVisible()) < 9);
   server.saved = ['First', 'Third'];
   await pass(12);
+  assert.equal(await result.count(), 0, 'its result goes with it');
   assert.deepEqual(await Promise.all(slots.map((slot) => slot.inputValue())), ['First', '']);
   assert.ok(await page.getByRole('button', { name: 'Compare selection' }).isDisabled());
   await context.close();
