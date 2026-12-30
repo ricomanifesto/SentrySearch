@@ -47,7 +47,6 @@ export interface QualitySectionValidation {
   weaknesses?: string[];
   missing_elements?: string[];
   improvement_suggestions?: string[];
-  unverified_suggestions?: UnverifiedEvaluatorSuggestion[];
 }
 
 export interface QualityConsistency {
@@ -178,11 +177,6 @@ export interface SourceLeadsResponse {
   epistemic_notice: string;
   failed_checks: FailedCheckRemediation[];
   sources: SourceLeadEntry[];
-}
-
-export interface ReportBatchRequest {
-  report_ids: string[];
-  include_content?: boolean;
 }
 
 export interface ReportBatchResponse {
