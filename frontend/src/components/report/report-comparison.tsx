@@ -558,8 +558,11 @@ export function ReportComparison({
   disabled?: boolean;
 }) {
   const user = React.useContext(AuthContext)?.user;
-  const [selectedIds, setSelectedIds] = React.useState<string[]>(['', '']);
+  const [slots, setSlots] = React.useState<string[]>(['', '']);
   const choices = reports.filter((report) => canBrief(report, 'comparison'));
+  // The list can change under the reader. A report that left it is no longer selected or shown.
+  const isListed = (id: string) => choices.some((report) => report.id === id);
+  const selectedIds = slots.map((id) => (isListed(id) ? id : ''));
   const optionLabels = formatComparisonOptionLabels(choices);
   const maxSlots = Math.min(MAX_COMPARISON_REPORTS, choices.length);
   const validSelection =
@@ -606,7 +609,7 @@ export function ReportComparison({
                       type="button"
                       onClick={() => {
                         request.reset();
-                        setSelectedIds((current) => current.filter((_, index) => index !== i));
+                        setSlots((current) => current.filter((_, index) => index !== i));
                       }}
                       className="text-sm font-medium text-zinc-600 underline hover:text-zinc-950"
                     >
@@ -620,7 +623,7 @@ export function ReportComparison({
                   value={selectedId}
                   onChange={(event) => {
                     request.reset();
-                    setSelectedIds((current) =>
+                    setSlots((current) =>
                       current.map((id, index) => (index === i ? event.target.value : id)),
                     );
                   }}
@@ -654,7 +657,7 @@ export function ReportComparison({
                 className="h-11 rounded-md border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 font-medium text-zinc-900 hover:bg-[var(--surface-2)]"
                 onClick={() => {
                   request.reset();
-                  setSelectedIds((current) =>
+                  setSlots((current) =>
                     current.length < maxSlots ? [...current, ''] : current,
                   );
                 }}
@@ -671,7 +674,7 @@ export function ReportComparison({
           Selected reports need current verified citations. Refresh or adjust your selection.
         </p>
       )}
-      {request.data && <Comparison reports={request.data} />}
+      {request.data?.every(({ id }) => isListed(id)) && <Comparison reports={request.data} />}
     </details>
   );
 }

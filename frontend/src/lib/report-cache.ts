@@ -5,9 +5,16 @@
  * (200 OK) and never fabricates backend-owned compliance or eligibility states.
  */
 
-import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import { queryOptions, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query';
+import { api, getHttpErrorStatus } from './api';
 import type { PaginatedResponse, Report, ReportDetail } from './api-contracts';
+
+/** How often lists and unopened reports check on a run. The open report page checks more often. */
+const RUN_CHECK_MS = 10_000;
+/** Each check of a failing server is already three attempts. */
+const RETRY_CHECK_MS = 30_000;
+/** A run whose process died can stay open on the server for good, so nothing is checked for longer than this. */
+const RUN_LIMIT_MS = 60 * 60 * 1000;
 
 /** Shared by report links and the report page, so the page joins a read that a link started. */
 export function reportDetailQuery(reportId: string) {
@@ -17,9 +24,62 @@ export function reportDetailQuery(reportId: string) {
   });
 }
 
+/** The server is still working on the report. A stalled evaluation is not running: it waits for a reader. */
+export function isRunning(report: Pick<Report, 'review_status'>): boolean {
+  return report.review_status === 'generating' || report.review_status === 'evaluation_pending';
+}
+
+export function runCheckInterval(
+  report: Pick<Report, 'review_status' | 'created_at'>,
+  startedAt = Date.parse(report.created_at),
+): number | false {
+  return isRunning(report) && Date.now() - startedAt < RUN_LIMIT_MS ? RUN_CHECK_MS : false;
+}
+
+/** The server answered that this reader may not see the data. Asking again cannot help. */
+export function isRefused(error: unknown): boolean {
+  return [401, 403, 404].includes(getHttpErrorStatus(error) ?? 0);
+}
+
+/** A failed refresh leaves the last list on the page. A refusal withdraws it, so no later failure can bring it back. */
+export async function readReportList(
+  { client, queryKey }: Pick<QueryFunctionContext, 'client' | 'queryKey'>,
+  read: Promise<PaginatedResponse<Report>>,
+): Promise<PaginatedResponse<Report>> {
+  try {
+    return await read;
+  } catch (error) {
+    if (isRefused(error)) {
+      client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0 });
+    }
+    throw error;
+  }
+}
+
+/** Keeps a list current while it shows a recent run, and repeats a refresh that failed. */
+export function listRefreshInterval(
+  { state }: { state: { data?: PaginatedResponse<Report>; error: Error | null; dataUpdatedAt: number } },
+): number | false {
+  if (state.error) return Date.now() - state.dataUpdatedAt < RUN_LIMIT_MS ? RETRY_CHECK_MS : false;
+  return state.data?.reports.some((report) => runCheckInterval(report)) ? RUN_CHECK_MS : false;
+}
+
 export function invalidateReportSummaryQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ['reports'] });
   void queryClient.invalidateQueries({ queryKey: ['analytics'] });
+}
+
+/**
+ * After a step of a run. Only the lists that show runs are read again at once; the other views,
+ * such as a package that is being prepared, stay as they are until their next visit.
+ */
+export function refreshRunLists(queryClient: QueryClient): void {
+  for (const scope of ['reports', 'analytics']) {
+    void queryClient.invalidateQueries({ queryKey: [scope], refetchType: 'none' });
+  }
+  for (const list of ['list', 'recent']) {
+    void queryClient.refetchQueries({ queryKey: ['reports', list], type: 'active' });
+  }
 }
 
 const emptyEvaluation = {
