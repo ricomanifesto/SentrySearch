@@ -1529,12 +1529,6 @@ def test_retained_markdown_and_structured_results_follow_current_evaluation(
 
     profile = {
         "coreMetadata": {"name": "Sample profile"},
-        "comprehensiveWebSearchSources": {
-            "enabled": with_sources,
-            "comprehensiveSourceAnalysis": {
-                "overview": {"description": "Retained source evidence."}
-            },
-        },
     }
     note = (
         "## Analyst notes\n\n**Quality Score**: quoted text\n\n"
@@ -1544,6 +1538,9 @@ def test_retained_markdown_and_structured_results_follow_current_evaluation(
 
     def render(data):
         text = generate_markdown(data).replace("## Profile Metadata", note + "## Profile Metadata")
+        if with_sources:
+            # Older stored reports end with this appendix.
+            text += "\n## Comprehensive Web Search Sources Analysis\n\nRetained source evidence.\n"
         return text if with_sources else text.replace("\n", "\r\n")
 
     markdown = render({**profile, "_quality_assessment": assessment})

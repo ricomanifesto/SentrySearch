@@ -5,7 +5,6 @@ Markdown generator for converting threat intelligence JSON to readable format
 import logging
 import re
 from itertools import pairwise
-from datetime import datetime
 from typing import Any, Mapping
 
 from markdown_it import MarkdownIt
@@ -19,20 +18,6 @@ from src.core.source_urls import markdown_link_target, markdown_url_link
 from src.domain.reports import ClaimAttributionStatus
 
 logger = logging.getLogger(__name__)
-
-
-def format_date(date_str: str) -> str:
-    """Format date strings consistently"""
-    if not date_str:
-        return "Unknown"
-
-    try:
-        # Try to parse and reformat the date
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d")
-        return date_obj.strftime("%B %d, %Y")
-    except ValueError:
-        # If parsing fails, return the original string
-        return date_str
 
 
 def format_quality_score(score: float | None) -> str:
@@ -1185,141 +1170,6 @@ def generate_markdown(data):  # noqa: C901 - existing report sections
         if "_quality_assessment" in data:
             quality = data["_quality_assessment"]
             md.extend(render_quality_assessment(quality).splitlines())
-            md.append("")
-
-        # NEW: Comprehensive Web Search Sources Section
-        logger.debug("Starting comprehensive sources section...")
-        comprehensive_sources = data.get("comprehensiveWebSearchSources", {})
-        if isinstance(comprehensive_sources, dict) and comprehensive_sources.get("enabled", False):
-            sources_analysis = comprehensive_sources.get("comprehensiveSourceAnalysis", {})
-
-            md.append("## Comprehensive Web Search Sources Analysis")
-            md.append("")
-
-            # Overview
-            overview = sources_analysis.get("overview", {})
-            if overview:
-                md.append("### Research Overview")
-                md.append("")
-                md.append(
-                    f"**Description**: {overview.get('description', 'No description available')}"
-                )
-                md.append("")
-                md.append(
-                    f"**Methodology**: {overview.get('methodology', 'Standard web search methodology')}"
-                )
-                md.append("")
-                md.append(f"**Time Range**: {overview.get('timeRange', 'Unknown')}")
-                md.append("")
-                md.append(
-                    f"**Quality Assessment**: {overview.get('qualityAssessment', 'Not assessed')}"
-                )
-                md.append("")
-
-            # Statistics
-            stats = sources_analysis.get("statistics", {})
-            if stats:
-                md.append("### Source Statistics")
-                md.append("")
-                md.append("| Metric | Value |")
-                md.append("|--------|-------|")
-                md.append(f"| **Total Unique Sources** | {stats.get('totalSources', 0)} |")
-                md.append(f"| **Unique Domains** | {stats.get('uniqueDomains', 0)} |")
-
-                timeline_coverage = stats.get("timelineCoverage", {})
-                if timeline_coverage:
-                    md.append(f"| **Years Spanned** | {timeline_coverage.get('yearsSpanned', 0)} |")
-
-                # Top domains
-                top_domains = stats.get("topDomains", [])
-                if top_domains:
-                    domain_list = ", ".join(
-                        [f"{d['domain']} ({d['count']})" for d in top_domains[:5]]
-                    )
-                    md.append(f"| **Top Domains** | {domain_list} |")
-
-                md.append("")
-
-            # Content type breakdown
-            content_type_breakdown = stats.get("contentTypeBreakdown", {})
-            if content_type_breakdown:
-                md.append("### Sources by Content Type")
-                md.append("")
-                for content_type, count in sorted(
-                    content_type_breakdown.items(), key=lambda x: x[1], reverse=True
-                ):
-                    md.append(f"- **{content_type}**: {count} sources")
-                md.append("")
-
-            # Chronological timeline (most recent years first)
-            chronological_timeline = sources_analysis.get("chronologicalTimeline", {})
-            if chronological_timeline:
-                md.append("### Chronological Timeline")
-                md.append("")
-                for year, sources in sorted(chronological_timeline.items(), reverse=True):
-                    if year != "unknown" and sources:
-                        md.append(f"#### {year} ({len(sources)} sources)")
-                        md.append("")
-                        for source in sources[:10]:  # Limit to top 10 per year
-                            title = source.get("title", "Unknown Title")
-                            url = source.get("url", "")
-                            domain = source.get("domain", "unknown")
-                            pub_date = source.get("publishedDate", "unknown")
-                            content_type = source.get("contentType", "Unknown")
-
-                            if url:
-                                md.append(
-                                    f"- **[{title}]({markdown_link_target(url)})** ({domain}) - *{content_type}* - {pub_date}"
-                                )
-                            else:
-                                md.append(
-                                    f"- **{title}** ({domain}) - *{content_type}* - {pub_date}"
-                                )
-
-                        if len(sources) > 10:
-                            md.append(f"- ... and {len(sources) - 10} more sources from {year}")
-                        md.append("")
-
-                # Handle unknown date sources
-                if "unknown" in chronological_timeline and chronological_timeline["unknown"]:
-                    unknown_sources = chronological_timeline["unknown"]
-                    md.append(f"#### Undated Sources ({len(unknown_sources)} sources)")
-                    md.append("")
-                    for source in unknown_sources[:5]:  # Limit to top 5 undated
-                        title = source.get("title", "Unknown Title")
-                        url = source.get("url", "")
-                        domain = source.get("domain", "unknown")
-                        content_type = source.get("contentType", "Unknown")
-
-                        if url:
-                            md.append(
-                                f"- **[{title}]({markdown_link_target(url)})** ({domain}) - *{content_type}*"
-                            )
-                        else:
-                            md.append(f"- **{title}** ({domain}) - *{content_type}*")
-
-                    if len(unknown_sources) > 5:
-                        md.append(f"- ... and {len(unknown_sources) - 5} more undated sources")
-                    md.append("")
-
-            # Research notes
-            research_notes = sources_analysis.get("researchNotes", {})
-            if research_notes:
-                md.append("### Research Notes")
-                md.append("")
-                for key, value in research_notes.items():
-                    formatted_key = key.replace("_", " ").title()
-                    md.append(f"**{formatted_key}**: {value}")
-                    md.append("")
-
-            # Metadata
-            generated_at = comprehensive_sources.get("generatedAt", "Unknown")
-            capture_method = comprehensive_sources.get("captureMethod", "Unknown")
-            md.append("### Source Collection Metadata")
-            md.append("")
-            md.append(f"**Generated At**: {generated_at}")
-            md.append("")
-            md.append(f"**Collection Method**: {capture_method}")
             md.append("")
 
         logger.debug("Completed all sections successfully")
