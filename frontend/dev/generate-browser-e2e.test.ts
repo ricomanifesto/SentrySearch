@@ -86,7 +86,6 @@ before(async () => {
     import { createAuthSessionLifecycleSync } from './src/contexts/auth-context';
     import { getGenerationErrorMessage } from './src/lib/generation-errors';
     import {
-      clearPendingGenerateSubmission,
       readPendingGenerateSubmission,
       submitGenerateReport,
     } from './src/lib/generate-submission-machine';
@@ -152,9 +151,6 @@ before(async () => {
       },
       getPending(userId) {
         return readPendingGenerateSubmission(userId);
-      },
-      clearPending() {
-        clearPendingGenerateSubmission();
       },
     };
   `;

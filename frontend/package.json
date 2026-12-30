@@ -20,7 +20,6 @@
     "check:settings-surface": "node dev/check-settings-surface.mjs",
     "check:surface-coverage": "node dev/run-surface-checks.mjs",
     "test:experience": "node --import tsx --test --test-concurrency=3 \"dev/**/*.test.{ts,tsx}\"",
-    "test:render": "node --import tsx --test dev/report-render.test.tsx",
     "start": "next start",
     "lint": "eslint .",
     "test": "c8 --all --include \"src/**/*.{ts,tsx}\" --check-coverage --lines 65 --statements 65 --branches 75 --functions 80 npm run test:experience",
