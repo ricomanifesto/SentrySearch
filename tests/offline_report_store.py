@@ -95,8 +95,6 @@ class _OfflineSession:
 
     def execute(self, statement: Any) -> SimpleNamespace:
         text = str(statement)
-        if "clock_timestamp" in text:
-            return SimpleNamespace(scalar_one=lambda: datetime.now(timezone.utc))
         if "INSERT INTO report_creation_admissions" in text:
             uid = statement.compile().params["user_id"]
             if uid not in self._db.admissions:

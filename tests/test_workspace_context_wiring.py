@@ -242,16 +242,15 @@ def _valid_v2_report(
     *,
     report_id: str,
     user_id: str,
-    tool_name: str = "Cobalt Strike",
     verdict: str = "pass",
     eligible_for_handoff: bool = True,
     source_url: str = "https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-187a",
-    note: str | None = "Prior analyst verified Beacon sleep-mask memory artifacts.",
+    note: str = "Prior analyst verified Beacon sleep-mask memory artifacts.",
 ) -> dict:
     return {
         "id": report_id,
         "user_id": user_id,
-        "tool_name": tool_name,
+        "tool_name": "Cobalt Strike",
         "category": "malware",
         "created_at": "2026-11-20T12:00:00Z",
         "status": "completed",
@@ -281,17 +280,13 @@ def _valid_v2_report(
                 "evidence_snapshot_status": "captured",
             }
         ],
-        "current_disposition": (
-            {
-                "id": f"disp-{report_id}",
-                "disposition": "accepted",
-                "note": note,
-                "created_at": "2026-11-20T13:00:00Z",
-                "is_current": True,
-            }
-            if note is not None
-            else None
-        ),
+        "current_disposition": {
+            "id": f"disp-{report_id}",
+            "disposition": "accepted",
+            "note": note,
+            "created_at": "2026-11-20T13:00:00Z",
+            "is_current": True,
+        },
     }
 
 

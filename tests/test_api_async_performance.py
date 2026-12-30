@@ -773,17 +773,6 @@ def test_batch_reports_surfaces_retained_content_unavailable_as_500(monkeypatch)
         **_sample_report(with_s3=True),
         "id": "r-1",
         "_markdown_s3_key": "r-1.md",
-        "quality_score": None,
-        "quality_assessment": {
-            "evaluation_schema_version": 2,
-            "verdict": "pass",
-            "overall_score": None,
-            "checks_passed": 12,
-            "checks_total": 12,
-            "blocking_failures": 0,
-            "advisory_failures": 0,
-            "summary": {"passed_sections": 4, "failed_sections": 0, "unavailable_sections": 0},
-        },
     }
     service = Mock()
     service.get_reports_batch.return_value = [report_1]

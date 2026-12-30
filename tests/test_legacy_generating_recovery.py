@@ -37,17 +37,15 @@ def _make_report(
     *,
     user_id: str,
     created_at: datetime,
-    status: str = ReportStatus.GENERATING.value,
     stage: str = GenerationStage.QUEUED.value,
-    tool_name: str = "Synthetic Target",
 ) -> Report:
     return Report(
         id=uuid.uuid4(),
-        tool_name=tool_name,
+        tool_name="Synthetic Target",
         category="malware",
         threat_type="backdoor",
         user_id=user_id,
-        status=status,
+        status=ReportStatus.GENERATING.value,
         generation_stage=stage,
         review_status=ReviewStatus.GENERATING.value,
         created_at=created_at,
@@ -113,7 +111,6 @@ class _FakeAdmissionQuery:
             and report.created_at is not None
             and report.created_at < stale_cutoff
             and report.id not in self._session.dispatched_report_ids
-            and report.id not in self._session.locked_report_ids
         ]
         # Snapshot pre-flush statuses so session.scalar simulates autoflush=False.
         self._session.record_snapshot()
@@ -128,14 +125,12 @@ class _FakeAdmissionSession:
         reports: list[Report],
         dispatches: list[ReportRuntimeDispatch] | None = None,
         admissions: dict[str, ReportCreationAdmission] | None = None,
-        locked_report_ids: set[uuid.UUID] | None = None,
     ) -> None:
         self.now = now
         self.reports = list(reports)
         self.dispatches = list(dispatches or [])
         self.dispatched_report_ids = {d.report_id for d in self.dispatches}
         self.admissions: dict[str, ReportCreationAdmission] = dict(admissions or {})
-        self.locked_report_ids = set(locked_report_ids or ())
         self.active_user_id: str = ""
         self.isolation_levels: list[str] = []
         self.stale_query_sql: list[str] = []

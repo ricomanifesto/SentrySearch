@@ -41,12 +41,10 @@ def v2_completed(
     verdict: str,
     *,
     used_fallback: bool | None = False,
-    scope: GenerationRouteScope = GenerationRouteScope.SYNTHESIS,
 ) -> ReportAnalyticsRecord:
     return completed(
         None,
         used_fallback=used_fallback,
-        scope=scope,
         evaluation_status=EvaluationStatus.COMPLETED,
         quality_assessment={
             "evaluation_schema_version": 2,

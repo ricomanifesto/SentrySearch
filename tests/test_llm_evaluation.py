@@ -49,19 +49,13 @@ def section_judge_payload(
     *,
     failed_ids: dict[str, str | None] | None = None,
     omit_ids: set[str] | None = None,
-    strengths: list[str] | None = None,
-    weaknesses: list[str] | None = None,
-    missing_elements: list[str] | None = None,
-    improvement_suggestions: list[str] | None = None,
 ) -> dict:
     return {
         "checks": judge_checks_for(section_name, failed_ids=failed_ids, omit_ids=omit_ids),
-        "strengths": strengths if strengths is not None else ["Clear technical structure."],
-        "weaknesses": weaknesses if weaknesses is not None else [],
-        "missing_elements": missing_elements if missing_elements is not None else [],
-        "improvement_suggestions": (
-            improvement_suggestions if improvement_suggestions is not None else []
-        ),
+        "strengths": ["Clear technical structure."],
+        "weaknesses": [],
+        "missing_elements": [],
+        "improvement_suggestions": [],
     }
 
 
@@ -94,16 +88,13 @@ def v2_section_validation(
     checks_total: int = 6,
     blocking_failures: int = 0,
     advisory_failures: int = 0,
-    was_evaluated: bool = True,
-    is_critical: bool | None = None,
     checks: list[dict] | None = None,
     improvement_suggestions: list[str] | None = None,
 ) -> dict:
-    critical = SECTION_CRITERIA[section_name].is_critical if is_critical is None else is_critical
     return {
         "section": section_name,
-        "is_critical": critical,
-        "was_evaluated": was_evaluated,
+        "is_critical": SECTION_CRITERIA[section_name].is_critical,
+        "was_evaluated": True,
         "verdict": verdict,
         "recommendation": recommendation,
         "checks_passed": checks_passed,
@@ -120,18 +111,14 @@ def v2_section_validation(
 
 def consistency_payload(
     *,
-    timeline_consistent: bool = True,
-    technical_claims_consistent: bool = True,
-    terminology_consistent: bool = True,
-    evidence_boundaries_respected: bool = True,
     inconsistencies: list[str] | None = None,
     recommendations: list[str] | None = None,
 ) -> ConsistencyEvaluation:
     return ConsistencyEvaluation(
-        timeline_consistent=timeline_consistent,
-        technical_claims_consistent=technical_claims_consistent,
-        terminology_consistent=terminology_consistent,
-        evidence_boundaries_respected=evidence_boundaries_respected,
+        timeline_consistent=True,
+        technical_claims_consistent=True,
+        terminology_consistent=True,
+        evidence_boundaries_respected=True,
         inconsistencies=inconsistencies or [],
         recommendations=recommendations or [],
     )
@@ -417,10 +404,6 @@ def test_consistency_check_enforces_binary_invariant_and_fails_report_verdict():
             if kwargs["response_format"] is ConsistencyEvaluation:
                 return SimpleNamespace(
                     parsed=consistency_payload(
-                        timeline_consistent=True,
-                        technical_claims_consistent=True,
-                        terminology_consistent=True,
-                        evidence_boundaries_respected=True,
                         inconsistencies=[
                             "First-seen date in technicalDetails contradicts threatIntelligence."
                         ],
@@ -656,8 +639,6 @@ def test_recommendations_surface_section_suggestions_for_needs_enhancement():
                 verdict="needs_enhancement",
                 recommendation="ENHANCE",
                 checks_passed=5,
-                checks_total=6,
-                blocking_failures=0,
                 advisory_failures=1,
                 improvement_suggestions=["Add dependency versions."],
             )
@@ -1023,15 +1004,7 @@ def test_render_quality_assessment_renders_v2_binary_report_and_retained_v1_clea
             "consistency: First-seen date differs between sections.",
         ],
         "section_validations": {
-            "technicalDetails": v2_section_validation(
-                "technicalDetails",
-                verdict="pass",
-                recommendation="PASS",
-                checks_passed=6,
-                checks_total=6,
-                blocking_failures=0,
-                advisory_failures=0,
-            ),
+            "technicalDetails": v2_section_validation("technicalDetails"),
             "detectionAndMitigation": v2_section_validation(
                 "detectionAndMitigation",
                 verdict="fail",

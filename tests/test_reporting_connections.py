@@ -37,7 +37,6 @@ from src.core.workspace_context import (
     SeedRejectionReason,
     SiblingProducer,
     build_prior_workspace_context,
-    correlate_sibling_seed_threads as ws_correlate_sibling_seed_threads,
     render_sibling_seed_prompt_block,
     validate_sibling_seed_context,
 )
@@ -162,17 +161,7 @@ def test_extract_operational_indicators_admits_public_unicast_and_rejects_specia
         assert forbidden not in indicators
 
 
-def _glinet_seed_payloads(*, include_shared_ip: bool = False) -> list[dict[str, Any]]:
-    ip_day0 = (
-        " Researchers observed C2 reverse-shell traffic to 170.39.226.219."
-        if include_shared_ip
-        else ""
-    )
-    ip_day13 = (
-        " The connections used 170.39.226.219, previously flagged as suspicious."
-        if include_shared_ip
-        else ""
-    )
+def _glinet_seed_payloads() -> list[dict[str, Any]]:
     return [
         {
             "producer": "sentrydigest",
@@ -181,7 +170,6 @@ def _glinet_seed_payloads(*, include_shared_ip: bool = False) -> list[dict[str, 
             "summary": (
                 "GL.iNet confirmed hackers exploited its GoodCloud remote management service "
                 "to install malware and reverse shells on customer routers and KVM devices."
-                + ip_day0
             ),
             "reporting_fragment": "reporting-a1b2c3d4e5f6",
             "published_at": "2026-11-22T18:45:37Z",
@@ -202,7 +190,7 @@ def _glinet_seed_payloads(*, include_shared_ip: bool = False) -> list[dict[str, 
             "title": "GL.iNet admits using reverse shells on routers during breach response",
             "summary": (
                 "GL.iNet confirmed it initiated unannounced root reverse-shell connections to "
-                "customer routers during breach response." + ip_day13
+                "customer routers during breach response."
             ),
             "published_at": "2026-12-05T15:05:15Z",
         },
@@ -210,7 +198,7 @@ def _glinet_seed_payloads(*, include_shared_ip: bool = False) -> list[dict[str, 
 
 
 def test_correlate_sibling_seed_threads_links_13d_glinet_progression_across_producers() -> None:
-    bundle = validate_sibling_seed_context(_glinet_seed_payloads(include_shared_ip=False))
+    bundle = validate_sibling_seed_context(_glinet_seed_payloads())
     assert len(bundle.admitted) == 3
 
     report = correlate_sibling_seed_threads(bundle)
@@ -243,14 +231,12 @@ def test_correlate_sibling_seed_threads_links_13d_glinet_progression_across_prod
     assert any(edge.days_apart == 13 for edge in thread.edges)
 
     # Order-independence: reversed input yields identical thread report.
-    reversed_bundle = validate_sibling_seed_context(
-        list(reversed(_glinet_seed_payloads(include_shared_ip=False)))
-    )
+    reversed_bundle = validate_sibling_seed_context(list(reversed(_glinet_seed_payloads())))
     reversed_report = correlate_sibling_seed_threads(reversed_bundle)
     assert reversed_report == report
 
     # The serialized thread is what the prompt shows, so check all of it.
-    digest, grc, insight = _glinet_seed_payloads(include_shared_ip=False)
+    digest, grc, insight = _glinet_seed_payloads()
 
     def expected_seed(payload: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -476,7 +462,7 @@ def test_correlate_sibling_seed_threads_prevents_over_30d_transitive_chaining() 
 
 
 def test_render_sibling_seed_prompt_block_includes_threads_when_correlated() -> None:
-    bundle = validate_sibling_seed_context(_glinet_seed_payloads(include_shared_ip=False))
+    bundle = validate_sibling_seed_context(_glinet_seed_payloads())
     rendered = render_sibling_seed_prompt_block(bundle)
     assert "BEGIN SIBLING SEED ORIENTATION JSON" in rendered
     assert "BEGIN SIBLING SEED 30-DAY THREAD ORIENTATION JSON" in rendered
@@ -825,7 +811,7 @@ def test_shared_indicator_domain_hash_and_inline_citation_across_threads_and_fre
         ]
     )
 
-    thread_report = ws_correlate_sibling_seed_threads(bundle)
+    thread_report = correlate_sibling_seed_threads(bundle)
     assert len(thread_report.threads) == 2
     serialized_report = serialize_sibling_seed_thread_report(thread_report)
     assert serialized_report["admissible_as_direct_evidence"] is False

@@ -40,7 +40,6 @@ def _sample_failed_gate_report(
     user_id: str = "analyst-1",
     status: str = ReportStatus.COMPLETED.value,
     markdown_content: str = "# Unverified Report\n\nUNVERIFIED_NARRATIVE_MARKER 198.51.100.87",
-    extra_threat_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     threat_data: dict[str, Any] = {
         "toolOverview": {"description": "UNVERIFIED_OVERVIEW_PROSE"},
@@ -77,8 +76,6 @@ def _sample_failed_gate_report(
             "summary": {"rejectedIndicators": 1, "excludedSources": 1},
         },
     }
-    if extra_threat_data:
-        threat_data.update(extra_threat_data)
 
     return {
         "id": report_id,
@@ -340,7 +337,6 @@ def _run_request(
     path: str,
     *,
     user: AuthenticatedUser | None = None,
-    json_body: dict[str, Any] | None = None,
 ):
     async def _call():
         if user is not None:
@@ -351,7 +347,7 @@ def _run_request(
             async with AsyncClient(
                 transport=ASGITransport(app=api_main.app), base_url="http://test"
             ) as client:
-                return await client.request(method, path, json=json_body)
+                return await client.request(method, path)
         finally:
             api_main.app.dependency_overrides.pop(verify_jwt_token, None)
 

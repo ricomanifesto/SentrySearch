@@ -668,10 +668,9 @@ def test_retained_s3_failure_never_counts_as_policy_admission(monkeypatch):
     session.commit.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["legacy"])
 @pytest.mark.parametrize("marker", ["[Virtual Event]", r"\&#91;Virtual&#160;Event\&#93;"])
-def test_tagged_tool_name_is_rejected_before_execution_admission(monkeypatch, mode, marker):
-    admission = Mock(return_value=mode)
+def test_tagged_tool_name_is_rejected_before_execution_admission(monkeypatch, marker):
+    admission = Mock()
     pending = Mock()
     monkeypatch.setattr(api_main, "require_execution_admission", admission)
     monkeypatch.setattr(api_main.report_service, "create_pending_report", pending)
