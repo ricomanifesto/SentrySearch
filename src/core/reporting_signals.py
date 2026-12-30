@@ -16,6 +16,7 @@ from src.core.reporting_vocabulary import (
     GENERIC_SECURITY_TERMS,
     STOPWORDS,
 )
+from src.core.source_urls import split_url, url_hostname
 
 _CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*")
@@ -306,7 +307,9 @@ def normalize_reporting_url(raw_url: Any) -> str:
     candidate = raw_url.strip()
     if not candidate:
         return ""
-    parts = urlsplit(candidate)
+    parts = split_url(candidate)
+    if parts is None:
+        return ""
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"} or not parts.netloc:
         return ""
@@ -332,10 +335,7 @@ def reporting_url_match_key(raw_url: Any) -> str:
 
 
 def _hostname_from_url(raw_url: str | None) -> str:
-    if not raw_url:
-        return ""
-    parts = urlsplit(raw_url.strip())
-    return (parts.hostname or "").strip().strip(".").casefold()
+    return url_hostname(raw_url).strip().strip(".")
 
 
 def _has_unsafe_host_suffix(hostname: str) -> bool:

@@ -10,6 +10,7 @@ from src.core.evidence_admissibility import (
     assess_profile_evidence,
     classify_research_sources,
     quarantine_rejected_indicator_items,
+    research_source_observations,
 )
 from src.core.generation_failures import (
     EvidenceAdmissibilityError,
@@ -242,6 +243,40 @@ def test_reserved_or_malformed_indicators_fail_closed(
         if item["claimField"] == claim_field
     )
     assert observation["ruleId"] == rule_id
+
+
+@pytest.mark.parametrize(
+    ("claim_field", "value", "rule_id"),
+    [
+        ("urls", "hxxps://evil[.]com/path", "indicator.url-invalid"),
+        ("urls", "https://evil[.]com/path", "indicator.url-invalid"),
+        ("urls", "http://[bad", "indicator.url-invalid"),
+        ("urls", "https://evil.com:port/path", "indicator.url-invalid"),
+        ("urls", "https://evil.com:70000/path", "indicator.url-invalid"),
+        ("domains", "https://evil[.]com/path", "indicator.domain-invalid"),
+        ("domains", "http://[bad", "indicator.domain-invalid"),
+    ],
+)
+def test_malformed_urls_are_quarantined_beside_valid_indicators(claim_field, value, rule_id):
+    valid = {"urls": "https://evil.com:8443/path", "domains": "evil.com"}[claim_field]
+    profile = {"detectionAndMitigation": {"iocs": {claim_field: [value, valid]}}}
+
+    [observation] = quarantine_rejected_indicator_items(profile)
+
+    assert profile["detectionAndMitigation"]["iocs"][claim_field] == [valid]
+    assert observation["value"] == value
+    assert observation["ruleId"] == rule_id
+
+
+def test_a_malformed_source_url_is_classified_without_a_host():
+    [source] = classify_research_sources(
+        [{"sourceId": "S1", "url": "https://evil[.]com/path", "title": "Broken citation"}]
+    )
+
+    assert source["evidencePurpose"] == SourcePurpose.CONTEXT_ONLY.value
+    [observation] = research_source_observations([source])
+    assert observation["url"] == "https://evil[.]com/path"
+    assert observation["domain"] == ""
 
 
 def test_invalid_embedded_indicators_are_quarantined_before_operational_reuse():

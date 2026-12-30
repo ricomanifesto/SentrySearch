@@ -188,6 +188,7 @@ def test_validate_sibling_seeds_rejects_unknown_producers(producer):
         "https://user:pass@research.vendor-security.com/report",
         "https://analyst@research.vendor-security.com/report",
         "https://research.vendor-security.com:99999/report",
+        "https://research.vendor-security[.]com/report",
         "https://research.vendor-security.com/report\nX-Injected: true",
     ],
 )

@@ -9,7 +9,7 @@ from hashlib import sha256
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 import re
 from typing import Any, Iterable, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 import posixpath
 
 from src.core.evidence_grounding import _EXACT_TECH_TOKENS, _ORDINARY_PROSE_WORDS
@@ -38,7 +38,12 @@ from src.core.profile_tables import (
 )
 from src.core.promotion_content import has_promotion_marker
 from src.core.source_ledger import _NEGATION, _QUALIFIERS, _UNCERTAINTY, source_passage
-from src.core.source_urls import canonical_source_url
+from src.core.source_urls import (
+    canonical_source_url,
+    has_valid_port,
+    split_url,
+    url_hostname,
+)
 from src.domain.reports import EvidenceAdmissibilityStatus
 from src.domain.versioning import EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT
 
@@ -267,9 +272,9 @@ def _classify_source(source: SourceRow) -> SourceRow:
 
     url = source.url.strip()
     title = (source.title or "Unknown source").strip()
-    parts = urlsplit(url)
-    hostname = (parts.hostname or "").casefold()
-    decoded_path = unquote(parts.path or "/")
+    parts = split_url(url)
+    hostname = url_hostname(url)
+    decoded_path = unquote((parts.path if parts else "") or "/")
     normalized_path = posixpath.normpath(decoded_path)
     if decoded_path.endswith("/") and normalized_path != "/":
         normalized_path = f"{normalized_path}/"
@@ -348,7 +353,7 @@ def source_observation(source: SourceRow) -> dict[str, Any]:
 
     if source.purpose is None:
         source = _classify_source(source)
-    hostname = (urlsplit(source.url.strip()).hostname or "").casefold()
+    hostname = url_hostname(source.url)
     page_age = str(source.snapshot_page_age or source.page_age or "").strip() or None
     return {
         "sourceId": source.source_id,
@@ -495,7 +500,7 @@ def is_public_unicast_ip(value: str) -> bool:
 def _domain_from_value(value: str) -> str:
     candidate = value.strip().casefold()
     if "://" in candidate:
-        return (urlsplit(candidate).hostname or "").casefold()
+        return url_hostname(candidate)
     return candidate.removeprefix("*.").split(":", 1)[0].strip(".")
 
 
@@ -521,8 +526,13 @@ def _classify_domain(value: str) -> tuple[EvidenceDisposition, str, str]:
 
 
 def _classify_url(value: str) -> tuple[EvidenceDisposition, str, str]:
-    parsed = urlsplit(value.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    parsed = split_url(value)
+    if (
+        parsed is None
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or not has_valid_port(parsed)
+    ):
         return (
             EvidenceDisposition.REJECTED,
             "Indicator is not a valid HTTP or HTTPS URL.",

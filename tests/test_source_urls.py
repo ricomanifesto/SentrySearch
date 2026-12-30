@@ -2,12 +2,25 @@
 
 import pytest
 
+from src.api.report_projection import get_report_sources
+from src.core.reporting_signals import extract_operational_indicators, normalize_reporting_url
+from src.core.source_leads import extract_claims_free_sources
 from src.core.source_urls import attestation_match_key, canonical_source_url, parse_http_url
+from src.storage.reader_state import ReaderStateMaintenance
+
+# urlsplit raises ValueError for each of these instead of returning a result.
+MALFORMED_URLS = [
+    "http://[bad",
+    "hxxps://evil[.]com/path",
+    "https://evil[.]com/path",
+    "https://evil.com[:]8443/path",
+    "https://ex\u2100mple.com/path",
+]
 
 
 @pytest.mark.parametrize(
     "value",
-    ["   ", None, "ftp://example.org/file", "/relative/path"],
+    ["   ", None, "ftp://example.org/file", "/relative/path", *MALFORMED_URLS],
 )
 def test_both_forms_reject_non_http_values(value):
     assert parse_http_url(value) is None
@@ -49,4 +62,23 @@ def test_stored_identity_keeps_query_order_but_attestation_sorts_it():
     assert canonical_source_url("https://vendor.com/a?b=2&a=1") == "https://vendor.com/a?b=2&a=1"
     assert attestation_match_key("https://vendor.com/a?b=2&a=1") == attestation_match_key(
         "https://vendor.com/a?a=1&b=2"
+    )
+
+
+@pytest.mark.parametrize("url", MALFORMED_URLS)
+def test_stored_records_with_a_malformed_source_url_stay_readable(url):
+    good = {"url": "https://vendor.com/report", "title": "Vendor report"}
+    sources = [{"url": url, "title": "Broken citation"}, good]
+    report = {"web_sources": sources}
+
+    assert [source.url for source in get_report_sources(report)] == [good["url"]]
+    assert [source.url for source in extract_claims_free_sources(report)] == [good["url"]]
+    assert ReaderStateMaintenance._source_count_from_values(sources, None) == 1
+
+
+@pytest.mark.parametrize("url", MALFORMED_URLS)
+def test_malformed_article_urls_have_no_reporting_identity(url):
+    assert normalize_reporting_url(url) == ""
+    assert extract_operational_indicators("Beacons to payload.net", source_url=url) == (
+        "payload.net",
     )

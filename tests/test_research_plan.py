@@ -382,6 +382,15 @@ def test_incident_statements_keep_explicit_target_and_customer_updates(text):
     ]
 
 
+def test_a_malformed_final_url_never_supports_an_incident_statement():
+    from src.core.research_capture import statement_candidates
+
+    [source] = attach_source_ids([candidate(1, host="help.alderstone.org")])
+    source = operational(source, "Alderstone detected a breach at Alderstone. Malware mitigation.")
+    source["contentSnapshot"]["finalUrl"] = "https://help.alderstone.org[.]net/1"
+    assert statement_candidates(classify_research_sources([source]), "Alderstone breach") == []
+
+
 def _incident_hits():
     return [{**item, "title": "Alderstone compromise incident report"} for item in _shared_hits()]
 

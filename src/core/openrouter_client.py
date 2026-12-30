@@ -19,7 +19,6 @@ from threading import Event, Lock
 import time
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -27,6 +26,7 @@ from pydantic import ValidationError
 
 from src.core import paid_backup
 from src.core.research_plan import ResearchOptions
+from src.core.source_urls import split_url
 from src.core.tls import default_verify_context
 from src.domain.model_calls import ModelCall, route_provenance
 from src.domain.model_routes import (
@@ -1347,12 +1347,14 @@ class ModelClient:
             if not isinstance(citation, dict):
                 continue
             url = str(citation.get("url") or "").strip()
-            if not url:
+            parts = split_url(url)
+            # A malformed citation cannot be opened or cited, like one without a URL.
+            if not url or parts is None:
                 continue
             title = str(citation.get("title") or "").strip()
             sources_by_url[url] = {
                 "url": url,
-                "title": title or urlsplit(url).netloc or url,
+                "title": title or parts.netloc or url,
                 "page_age": str(
                     citation.get("page_age") or citation.get("published_date") or "unknown"
                 ),

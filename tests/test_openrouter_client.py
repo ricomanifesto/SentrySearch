@@ -537,6 +537,21 @@ def test_model_client_captures_chat_citations():
     assert result.usage.total_tokens == 30
 
 
+def test_model_client_skips_a_malformed_citation_and_keeps_the_rest():
+    annotations = [
+        {"type": "url_citation", "url_citation": {"url": url}}
+        for url in ("https://evil[.]com/path", "https://example.com/report")
+    ]
+    client = model_client([(200, chat_response("Research", annotations=annotations), {})])
+
+    result = client.messages.create(
+        messages=[{"role": "user", "content": "Analyze Example Threat"}],
+        tools=[{"type": "web_search"}],
+    )
+
+    assert [source["url"] for source in result.web_search_sources] == ["https://example.com/report"]
+
+
 def test_model_client_rejects_server_tools_combined_with_structured_output():
     client = model_client([(200, chat_response('{"value":"unused"}'), {})])
 

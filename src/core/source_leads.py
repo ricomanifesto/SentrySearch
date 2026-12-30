@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 from typing import Any, Literal
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlunsplit
 
+from src.core.source_urls import split_url
 from src.domain.versioning import SOURCE_LEADS_SCHEMA_VERSION
 
 SCHEMA_NAME = "sentrysearch.source_leads"
@@ -379,7 +380,9 @@ def _canonical_http_url_and_host(raw_url: object) -> tuple[str, str] | None:
     candidate = raw_url.strip()
     if not candidate:
         return None
-    parts = urlsplit(candidate)
+    parts = split_url(candidate)
+    if parts is None:
+        return None
     scheme = parts.scheme.lower()
     hostname = (parts.hostname or "").strip().strip(".").lower()
     if scheme not in {"http", "https"} or not parts.netloc or not hostname:

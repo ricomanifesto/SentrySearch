@@ -30,14 +30,38 @@ _TRACKING_PARAMETERS = frozenset({"fbclid", "gclid"})
 _TRACKING_PREFIX = "utm_"
 
 
+def split_url(value: object) -> SplitResult | None:
+    """Split URL text from a model or source, or return None when it is malformed."""
+
+    try:
+        # urlsplit raises on unbalanced or invalid brackets, such as evil[.]com.
+        return urlsplit(str(value or "").strip())
+    except ValueError:
+        return None
+
+
+def url_hostname(value: object) -> str:
+    """Return the lowercase host, or an empty string when there is none."""
+
+    parts = split_url(value)
+    return (parts.hostname or "").casefold() if parts else ""
+
+
+def has_valid_port(parts: SplitResult) -> bool:
+    """Return whether the port is absent or a number from 0 to 65535."""
+
+    try:
+        _ = parts.port
+    except ValueError:
+        return False
+    return True
+
+
 def parse_http_url(value: object) -> SplitResult | None:
     """Return the split URL when ``value`` is an absolute HTTP(S) URL."""
 
-    candidate = str(value or "").strip()
-    if not candidate:
-        return None
-    parts = urlsplit(candidate)
-    if parts.scheme not in {"http", "https"} or not parts.netloc:
+    parts = split_url(value)
+    if parts is None or parts.scheme not in {"http", "https"} or not parts.netloc:
         return None
     return parts
 

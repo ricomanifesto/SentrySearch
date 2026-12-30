@@ -4,7 +4,6 @@ import hashlib
 import logging
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Sequence, cast
-from urllib.parse import urlsplit
 
 from psycopg.errors import LockNotAvailable
 from sqlalchemy import select
@@ -23,6 +22,7 @@ from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
     claim_attribution_status,
 )
+from src.core.source_urls import parse_http_url
 from src.domain.reports import (
     AnalystDisposition,
     ClassificationStatus,
@@ -116,8 +116,7 @@ class ReaderStateMaintenance:
         for source in sources:
             if not isinstance(source, dict):
                 continue
-            parsed = urlsplit(str(source.get("url") or "").strip())
-            if parsed.scheme in {"http", "https"} and parsed.netloc:
+            if parse_http_url(source.get("url")):
                 count += 1
         return count
 

@@ -14,7 +14,7 @@ from src.core.evidence_repair import suggested_fields
 from src.core.research_plan import DEFAULT_RESEARCH, Method
 from src.core.source_ledger import CLAIM_CLASS_SELECTORS, is_reported_behavior, passage_catalog
 from src.core.source_snapshot import MAX_SNAPSHOT_SOURCES
-from src.core.source_urls import attestation_match_key
+from src.core.source_urls import attestation_match_key, split_url, url_hostname
 
 Source = dict[str, Any]
 Batch = Callable[[list[Source]], list[Source]]
@@ -26,7 +26,7 @@ def _destination(source: Source) -> str:
 
 
 def _host(source: Source) -> str:
-    return (urlsplit(_destination(source)).hostname or "").removeprefix("www.")
+    return url_hostname(_destination(source)).removeprefix("www.")
 
 
 def _distinct_snapshots(admitted: list[Source]) -> list[Source]:
@@ -99,12 +99,16 @@ def statement_candidates(sources: list[Source], target: str) -> list[str]:
     candidates = []
     for source in sources:
         snapshot = source["contentSnapshot"]
-        destination = urlsplit(snapshot.get("finalUrl") or "")
+        destination = split_url(snapshot.get("finalUrl"))
         # Restrict the suffix and use the complete final domain label. A title,
         # path, nested lookalike subdomain or pre-redirect host cannot qualify.
-        if destination.scheme == "https" and re.fullmatch(
-            rf"(?:[a-z0-9-]+\.)*{re.escape(label)}\.(?:org|com|net|gov|edu|io|co|ai)",
-            destination.netloc.lower(),
+        if (
+            destination
+            and destination.scheme == "https"
+            and re.fullmatch(
+                rf"(?:[a-z0-9-]+\.)*{re.escape(label)}\.(?:org|com|net|gov|edu|io|co|ai)",
+                destination.netloc.lower(),
+            )
         ):
             text = snapshot["text"]
             for match in islice(name.finditer(text), 12):

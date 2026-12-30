@@ -43,10 +43,7 @@ def _report_hosts(source: SourceRow) -> frozenset[str]:
         return frozenset()
     hosts = set()
     for endpoint in endpoints:
-        try:
-            url = parse_http_url(endpoint)
-        except ValueError:
-            return frozenset()
+        url = parse_http_url(endpoint)
         host = (url.hostname or "").rstrip(".") if url else ""
         if not host:
             return frozenset()

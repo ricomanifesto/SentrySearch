@@ -3,7 +3,6 @@
 import logging
 from collections.abc import Callable
 from typing import Any, Dict, List
-from urllib.parse import urlsplit
 
 from src.api.contracts import (
     ClaimAttributionEntry,
@@ -28,6 +27,7 @@ from src.core.source_leads import build_source_leads_package
 from src.core.source_ledger import (
     CLAIM_ATTRIBUTION_SCHEMA_VERSION,
 )
+from src.core.source_urls import parse_http_url
 from src.domain.reports import (
     READER_STATE_VERSION,
     AnalystDisposition,
@@ -397,8 +397,8 @@ def get_report_sources(report: Dict[str, Any]) -> List[ReportSource]:
         if not isinstance(source, dict):
             continue
         url = str(source.get("url") or "").strip()
-        parsed = urlsplit(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        parsed = parse_http_url(url)
+        if parsed is None:
             continue
         normalized.append(
             ReportSource(
