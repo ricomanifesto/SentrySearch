@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   DocumentTextIcon,
   UserIcon,
@@ -85,31 +85,22 @@ function buildActivityTrailRows(activities: ActivityEvent[]): ActivityTrailRow[]
 }
 
 interface ActivityFeedProps {
-  userId?: string;
   limit?: number;
   showHeader?: boolean;
   compact?: boolean;
 }
 
-export function ActivityFeed({ userId, limit = 10, showHeader = true, compact = false }: ActivityFeedProps) {
-  const queryClient = useQueryClient();
-  const preloadedFeed = queryClient.getQueryData<{ events: ActivityEvent[]; scanLimited: boolean }>([
-    'activities',
-    userId,
-    limit,
-  ]);
-  const { data: queriedFeed, isFetched: queryFetched, error: queryError } = useQuery({
+export function ActivityFeed({ limit = 10, showHeader = true, compact = false }: ActivityFeedProps) {
+  const { data: feed, isFetched: queryFetched, error: queryError } = useQuery({
     queryKey: [...DASHBOARD_ANALYTICS_QUERY_KEY],
     queryFn: () => api.getDashboardAnalytics(),
     select: mapDashboardAnalyticsToActivities,
     refetchInterval: 30000,
-    enabled: preloadedFeed === undefined,
   });
 
-  const feed = preloadedFeed ?? queriedFeed;
   const isLoading = feed === undefined;
   // Each retry after a failure is pending again. Keep the notice until one answers.
-  const isUnavailable = preloadedFeed === undefined && (Boolean(queryError) || (!feed && queryFetched));
+  const isUnavailable = Boolean(queryError) || (!feed && queryFetched);
 
   // Only ever render real activity. Never fall back to fabricated events.
   const activityTrailRows = React.useMemo(
