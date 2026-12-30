@@ -955,39 +955,6 @@ class ReportQueries:
             logger.error(f"Error listing reports page: {error_text(e)}")
             raise
 
-    def get_report_stats(self) -> Dict[str, Any]:
-        """Get basic statistics about stored reports"""
-        try:
-            with self._read_session() as session:
-                from sqlalchemy import func
-
-                total_reports = session.query(Report).count()
-
-                # Count by category
-                category_counts = (
-                    session.query(Report.category, func.count(Report.id))
-                    .group_by(Report.category)
-                    .filter(Report.category.isnot(None))
-                    .all()
-                )
-
-                # Average quality score
-                avg_quality = (
-                    session.query(func.avg(Report.quality_score))
-                    .filter(Report.quality_score.isnot(None))
-                    .scalar()
-                )
-
-                return {
-                    "total_reports": total_reports,
-                    "category_counts": dict(category_counts) if category_counts else {},
-                    "average_quality_score": float(avg_quality) if avg_quality else None,
-                }
-
-        except Exception as e:
-            logger.error(f"Error getting report stats: {error_text(e)}")
-            raise
-
     def download_report_content(self, key: str) -> str:
         return self.s3_manager.download_content(key)
 

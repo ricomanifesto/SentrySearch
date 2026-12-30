@@ -68,19 +68,12 @@ REVISIONS: tuple[Revision, ...] = (
 # anon key or a signed-in session, and its default privileges grant them every
 # new table. Only the application role reads product tables.
 DATA_API_ROLES = ("anon", "authenticated")
-SCHEMA_VERSION = REVISIONS[-1].version
 # Retained for callers that referenced the baseline file directly.
 MIGRATION_SQL = REVISIONS[0].path
 
 
 def _expected_revisions() -> list[tuple[int, str]]:
     return [(revision.version, revision.checksum) for revision in REVISIONS]
-
-
-def _revision() -> tuple[int, str]:
-    """The newest supported revision and its checksum."""
-
-    return REVISIONS[-1].version, REVISIONS[-1].checksum
 
 
 def _check_columns_statement():

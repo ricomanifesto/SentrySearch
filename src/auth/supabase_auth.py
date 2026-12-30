@@ -383,26 +383,3 @@ async def verify_jwt_token(authorization: Optional[str] = Header(None)) -> Authe
     """
     user, _outcome = await verify_jwt_token_with_outcome(authorization)
     return user
-
-
-# Optional dependency for routes that don't require authentication
-async def get_optional_user(
-    authorization: Optional[str] = Header(None, alias="Authorization")
-) -> Optional[AuthenticatedUser]:
-    """
-    Optional authentication dependency for routes that work with or without auth.
-
-    Args:
-        authorization: Optional Bearer token
-
-    Returns:
-        AuthenticatedUser or None: User if authenticated, None if not
-    """
-    if not authorization:
-        return None
-
-    try:
-        return await verify_jwt_token(authorization)
-    except HTTPException:
-        # Return None instead of raising exception for optional auth
-        return None

@@ -455,8 +455,6 @@ def test_read_routes_issue_only_select_statements(sqlite_manager, monkeypatch):
         asyncio.run(request(method, path, **kwargs))
         assert_only_selects(f"{method} {path}")
 
-    service.get_report_stats()
-    assert_only_selects("get_report_stats")
     service.get_download_url(report_id, "trace", owner_user_id=ANALYST.id)
     assert_only_selects("get_download_url")
     service._discover_reconcile_targets(read_artifacts=True)

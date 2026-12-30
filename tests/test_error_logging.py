@@ -66,7 +66,6 @@ READS = {
     "list_reports_page": ((), {}),
     "count_reports": ((), {}),
     "count_report_windows": ((), {"windows": {"all": {}}}),
-    "get_report_stats": ((), {}),
     "get_dashboard_review_counts": ((), {}),
     "get_dashboard_aggregates": ((), {"windows": {"all": {}}}),
     "list_analytics_records": ((), {"created_after": NOW}),

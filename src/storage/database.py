@@ -40,10 +40,6 @@ class DatabaseManager:
         self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         logger.info("Database engine configured")
 
-    def create_tables(self):
-        """Initialize storage through the same versioned release path."""
-        self.migrate_schema()
-
     def migrate_schema(self):
         """Release command only; serving processes must use require_schema."""
         schema.migrate(self.engine)
@@ -98,9 +94,6 @@ class DatabaseManager:
         finally:
             session.close()
 
-    def get_session_sync(self) -> Session:
-        return self.SessionLocal()
-
 
 db_manager = DatabaseManager()
 
@@ -120,19 +113,3 @@ def open_read_session(manager: Any):
     if callable(get_read_session):
         return get_read_session()
     return manager.get_session()
-
-
-def get_db_session():
-    return db_manager.get_session_sync()
-
-
-def create_tables():
-    return db_manager.create_tables()
-
-
-def migrate_schema():
-    return db_manager.migrate_schema()
-
-
-def test_connection():
-    return db_manager.test_connection()

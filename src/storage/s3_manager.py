@@ -255,23 +255,6 @@ class S3StorageManager:
             logger.error(f"Error deleting report files: {e}")
             raise
 
-    def list_report_files(self, report_id: str) -> list:
-        """List all files for a report"""
-        self._ensure_initialized()
-        assert self.s3_client is not None
-
-        try:
-            return [
-                obj["Key"]
-                for page in self.s3_client.get_paginator("list_objects_v2").paginate(
-                    Bucket=self.bucket_name, Prefix=f"reports/{report_id}/"
-                )
-                for obj in page.get("Contents", [])
-            ]
-        except ClientError as e:
-            logger.error(f"Error listing report files: {e}")
-            raise
-
 
 # Global S3 storage manager instance
 s3_manager = S3StorageManager()

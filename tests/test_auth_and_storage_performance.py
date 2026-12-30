@@ -984,7 +984,7 @@ def test_generate_report_artifact_closes_generator_on_exit(monkeypatch, should_f
     assert closed == [True]
 
 
-def test_bearer_token_verification_outcomes_shielded_cancellation_and_optional_user(monkeypatch):
+def test_bearer_token_verification_outcomes_and_shielded_cancellation(monkeypatch):
     supabase_auth.clear_verified_token_cache()
     entered = threading.Event()
     release = threading.Event()
@@ -1035,11 +1035,9 @@ def test_bearer_token_verification_outcomes_shielded_cancellation_and_optional_u
     assert kept_user.id == "shield-user"
     assert kept_outcome is supabase_auth.TokenVerificationOutcome.CACHE_HIT
 
-    # Optional user returns None on bad header and cached user on valid header.
-    assert asyncio.run(supabase_auth.get_optional_user(None)) is None
-    assert asyncio.run(supabase_auth.get_optional_user("Bearer ")) is None
-    opt_user = asyncio.run(supabase_auth.get_optional_user("Bearer shield-tok"))
-    assert opt_user is not None and opt_user.id == "shield-user"
+    # A later request reuses the cached user.
+    cached_user = asyncio.run(supabase_auth.verify_jwt_token("Bearer shield-tok"))
+    assert cached_user.id == "shield-user"
     assert calls == 1
 
 
