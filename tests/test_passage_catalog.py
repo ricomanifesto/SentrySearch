@@ -1594,6 +1594,7 @@ def test_a_page_is_split_into_passages_once(monkeypatch):
             return sentence_break.finditer(text)
 
     monkeypatch.setattr(ledger, "_SENTENCE_BREAK", CountedBreak)
+    ledger._passage_boundaries.cache_clear()
     sources = [_source(text, f"S{index}") for index, text in enumerate(pages, 1)]
     catalog = ledger.passage_catalog(sources)
     for index, text in enumerate(pages, 1):
