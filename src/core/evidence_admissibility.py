@@ -186,13 +186,6 @@ class ContentPolicyExclusion(ValueError):
 def contains_virtual_event_promotion(value: Any) -> bool:
     """Recognize the explicit visible tag without rewriting a promotion as news."""
 
-    value_type = type(value)
-    if value_type is str:
-        return has_promotion_marker(value)
-    if value_type is dict:
-        return any(contains_virtual_event_promotion(child) for child in value.values())
-    if value_type is list or value_type is tuple:
-        return any(contains_virtual_event_promotion(child) for child in value)
     if isinstance(value, str):
         return has_promotion_marker(value)
     if isinstance(value, Mapping):
@@ -206,9 +199,11 @@ def assert_no_virtual_event_promotions(*values: Any) -> None:
     """Reject forbidden reader content before persistence, regardless of assessment flags."""
 
     for value in values:
-        for path, text in _profile_strings(value, include_sources=True):
-            if contains_virtual_event_promotion(text):
-                raise ContentPolicyExclusion(f"{path} contains an excluded virtual-event promotion")
+        for row in iter_prose(value, include_sources=True):
+            if contains_virtual_event_promotion(row.text):
+                raise ContentPolicyExclusion(
+                    f"{row.path} contains an excluded virtual-event promotion"
+                )
 
 
 _OBSERVATION_FIELD_ALIASES: dict[type, tuple[tuple[str, str], ...]] = {}
@@ -688,18 +683,6 @@ def _expected_values(tables: ProfileTables) -> list[tuple[str, str, int, str]]:
 
 def _unique(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value))
-
-
-def _profile_strings(
-    value: Any,
-    path: str = "profile",
-    *,
-    include_sources: bool = False,
-) -> Iterable[tuple[str, str]]:
-    """Yield reader-visible profile strings without rescanning source metadata."""
-
-    for row in iter_prose(value, path, include_sources=include_sources):
-        yield row.path, row.text
 
 
 # Only a complete, affirmative software observation can disambiguate a malformed

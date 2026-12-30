@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 from uuid import UUID
 
 from src.core.evidence_admissibility import (
@@ -91,18 +91,6 @@ ARTIFACT_POLICY_EXCLUDED: ArtifactPolicyStatus = ArtifactPolicyStatus.EXCLUDED
 ARTIFACT_POLICY_UNKNOWN: ArtifactPolicyStatus = ArtifactPolicyStatus.UNKNOWN
 ARTIFACT_POLICY_STATUSES: frozenset[ArtifactPolicyStatus] = frozenset(ArtifactPolicyStatus)
 
-_ALLOWED_EPOCH_TRANSITIONS: Mapping[ArtifactPolicyStatus, frozenset[ArtifactPolicyStatus]] = {
-    ArtifactPolicyStatus.UNKNOWN: frozenset(
-        {
-            ArtifactPolicyStatus.UNKNOWN,
-            ArtifactPolicyStatus.ALLOWED,
-            ArtifactPolicyStatus.EXCLUDED,
-        }
-    ),
-    ArtifactPolicyStatus.ALLOWED: frozenset({ArtifactPolicyStatus.ALLOWED}),
-    ArtifactPolicyStatus.EXCLUDED: frozenset({ArtifactPolicyStatus.EXCLUDED}),
-}
-
 _IMMUTABLE_NON_STR_SCALARS = (int, float, bool, type(None), datetime, date, Decimal, UUID)
 
 
@@ -141,12 +129,13 @@ def is_artifact_policy_stale(
     state: ArtifactPolicyState | None,
     *,
     expected_s3_key: str,
-    policy_version: int = ARTIFACT_POLICY_VERSION,
 ) -> bool:
     """True when the stored decision is missing or bound to an older key or policy version."""
 
     return (
-        state is None or state.s3_key != expected_s3_key or state.policy_version != policy_version
+        state is None
+        or state.s3_key != expected_s3_key
+        or state.policy_version != ARTIFACT_POLICY_VERSION
     )
 
 
@@ -154,13 +143,10 @@ def effective_artifact_policy_status(
     state: ArtifactPolicyState | None,
     *,
     expected_s3_key: str,
-    policy_version: int = ARTIFACT_POLICY_VERSION,
 ) -> ArtifactPolicyStatus:
     """Return the effective status for ``expected_s3_key``, resetting stale rows to ``unknown``."""
 
-    if is_artifact_policy_stale(
-        state, expected_s3_key=expected_s3_key, policy_version=policy_version
-    ):
+    if is_artifact_policy_stale(state, expected_s3_key=expected_s3_key):
         return ArtifactPolicyStatus.UNKNOWN
     assert state is not None
     return ArtifactPolicyStatus(state.status)
@@ -170,28 +156,22 @@ def artifact_policy_allows_reader(
     state: ArtifactPolicyState | None,
     *,
     expected_s3_key: str | None,
-    policy_version: int = ARTIFACT_POLICY_VERSION,
 ) -> bool:
     """Fail-closed reader eligibility for an optional stored artifact."""
 
     if not expected_s3_key:
         return True
-    return effective_artifact_policy_status(
-        state, expected_s3_key=expected_s3_key, policy_version=policy_version
-    ).allows_reader
+    return effective_artifact_policy_status(state, expected_s3_key=expected_s3_key).allows_reader
 
 
 def needs_artifact_policy_reconciliation(
     state: ArtifactPolicyState | None,
     *,
     expected_s3_key: str,
-    policy_version: int = ARTIFACT_POLICY_VERSION,
 ) -> bool:
     """True when the artifact row is missing, stale by key/version, or still ``unknown``."""
 
-    return not effective_artifact_policy_status(
-        state, expected_s3_key=expected_s3_key, policy_version=policy_version
-    ).is_resolved
+    return not effective_artifact_policy_status(state, expected_s3_key=expected_s3_key).is_resolved
 
 
 def transition_artifact_policy_status(
@@ -202,7 +182,7 @@ def transition_artifact_policy_status(
 
     current_status = ArtifactPolicyStatus(current)
     target_status = ArtifactPolicyStatus(target)
-    if target_status not in _ALLOWED_EPOCH_TRANSITIONS[current_status]:
+    if current_status.is_resolved and target_status is not current_status:
         raise InvalidArtifactPolicyTransition(
             f"Cannot transition artifact policy status from {current_status.value!r} "
             f"to {target_status.value!r} within the same artifact key and policy version"
@@ -215,7 +195,6 @@ def reconcile_artifact_policy(
     *,
     expected_s3_key: str,
     evaluated_status: ArtifactPolicyStatus | str | None,
-    policy_version: int = ARTIFACT_POLICY_VERSION,
 ) -> ArtifactPolicyReconciliation:
     """Compute the next artifact policy state and whether storage must write a row update.
 
@@ -234,16 +213,12 @@ def reconcile_artifact_policy(
         if evaluated_status is None
         else ArtifactPolicyStatus(evaluated_status)
     )
-    stale = is_artifact_policy_stale(
-        current, expected_s3_key=expected_s3_key, policy_version=policy_version
-    )
+    stale = is_artifact_policy_stale(current, expected_s3_key=expected_s3_key)
     if stale:
-        next_status = transition_artifact_policy_status(ArtifactPolicyStatus.UNKNOWN, target_status)
         return ArtifactPolicyReconciliation(
             next_state=ArtifactPolicyState(
                 s3_key=expected_s3_key,
-                status=next_status,
-                policy_version=policy_version,
+                status=target_status,
             ),
             should_persist=True,
         )
@@ -256,7 +231,6 @@ def reconcile_artifact_policy(
         next_state=ArtifactPolicyState(
             s3_key=expected_s3_key,
             status=next_status,
-            policy_version=policy_version,
         ),
         should_persist=should_persist,
     )
@@ -332,9 +306,6 @@ def assert_public_fields_allowed(report: dict[str, Any]) -> None:
             raise ContentPolicyExclusion("Report contains an excluded virtual-event promotion")
 
 
-_assert_public_fields_allowed = assert_public_fields_allowed
-
-
 def reader_safe_threat_data(report: dict[str, Any]) -> dict[str, Any] | None:
     profile = report.get("threat_data")
     if not isinstance(profile, dict):
@@ -392,7 +363,7 @@ def public_report_content(report: dict[str, Any]) -> dict[str, Any]:
 def load_checked_report(report: dict[str, Any], load: Callable[[str], str]) -> dict[str, Any]:
     """Load a snapshot outside locks; retain originals separately from projection."""
 
-    _assert_public_fields_allowed(report)
+    assert_public_fields_allowed(report)
     snapshot = dict(report)
     key = snapshot.get("_markdown_s3_key")
     if snapshot.get("markdown_content") is None and key:
