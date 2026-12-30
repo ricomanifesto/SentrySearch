@@ -81,14 +81,6 @@ export function mapDashboardAnalyticsToActivities(
       : report.status === 'generating'
         ? `Generating ${report.tool_name}`
         : `Completed ${report.tool_name}`,
-    metadata: {
-      tool_name: report.tool_name,
-      evaluation_verdict: report.evaluation_verdict,
-      checks_passed: report.checks_passed,
-      checks_total: report.checks_total,
-      blocking_failures: report.blocking_failures,
-      quality_score: report.quality_score,
-    },
     created_at: report.created_at,
     review_status: report.review_status,
   }));

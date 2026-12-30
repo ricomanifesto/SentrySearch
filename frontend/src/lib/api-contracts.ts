@@ -538,7 +538,6 @@ export interface ActivityEvent {
   id: string;
   type: 'report_created';
   description: string;
-  metadata: Record<string, unknown>;
   created_at: string;
   review_status: ReviewStatus;
 }

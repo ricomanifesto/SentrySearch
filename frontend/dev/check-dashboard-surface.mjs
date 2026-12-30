@@ -241,11 +241,6 @@ const expectations = [
     pattern: /Activity appears after a report is generated/,
   },
   {
-    name: 'does not dump raw activity metadata as key-value badges',
-    source: activityFeed,
-    absentPattern: /Object\.entries\(activity\.metadata[\s\S]*<Badge key=\{key\}[\s\S]*\{key\}: \{String\(value\)\}/,
-  },
-  {
     name: 'aligns navigation shell to the shared workspace container and keeps primary tabs icon-free with active page semantics',
     source: navigation,
     pattern: /max-w-6xl[\s\S]*aria-current=\{isActive \? 'page' : undefined\}/,
