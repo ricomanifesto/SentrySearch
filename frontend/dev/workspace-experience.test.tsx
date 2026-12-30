@@ -33,7 +33,6 @@ import {
   reportQueryFromSearchParams,
   reportQuerySearchParams,
   reviewStatusesForState,
-  toListReportFilters,
   toSearchFilters,
   defaultReportQuery,
 } from '../src/lib/report-query';
@@ -287,7 +286,6 @@ test('report-library filters survive a URL round trip with binary evaluation gat
   assert.equal(restored.evaluationGate, 'fail');
   assert.equal(restored.sortBy, 'evaluation_verdict');
   assert.deepEqual(toSearchFilters(initial).evaluation_verdicts, ['fail']);
-  assert.deepEqual(toListReportFilters(initial).evaluation_verdicts, ['fail']);
   assert.equal(reportQuerySearchParams(initial, 3).get('page'), '3');
 
   // Old bookmarked URLs using min_quality and sort_by=quality_score still round-trip cleanly.
@@ -353,11 +351,10 @@ test('evaluation gate presentation formats binary verdicts, check counts, legacy
   assert.equal(pending.value, 'Evaluation pending');
 });
 
-test('api.getReport preserves completed v2 binary verdicts when quality_score is null and api.listReports serializes evaluation_verdict', async () => {
-  const requests: string[] = [];
+test('api.getReport preserves completed v2 binary verdicts when quality_score is null and api.searchReports sends evaluation_verdicts', async () => {
+  let searchBody = '';
   const testApi = new SentrySearchAPI({
     adapter: async (config) => {
-      requests.push(config.url ?? '');
       if (config.url?.startsWith('/api/reports/v2-report')) {
         return {
           data: {
@@ -379,6 +376,7 @@ test('api.getReport preserves completed v2 binary verdicts when quality_score is
           config,
         };
       }
+      searchBody = String(config.data);
       return {
         data: { reports: [], pagination: { page: 1, limit: 20, total: 0, pages: 0 } },
         status: 200,
@@ -394,8 +392,8 @@ test('api.getReport preserves completed v2 binary verdicts when quality_score is
   assert.equal(detail.evaluation_status, 'completed');
   assert.equal(detail.review_status, 'reviewable');
 
-  await testApi.listReports(1, 20, { evaluation_verdicts: ['pass', 'fail'] });
-  assert.match(requests[1], /evaluation_verdict=pass&evaluation_verdict=fail/);
+  await testApi.searchReports({ evaluation_verdicts: ['pass', 'fail'] });
+  assert.deepEqual(JSON.parse(searchBody), { evaluation_verdicts: ['pass', 'fail'] });
 });
 
 test('the unresolved queue delegates current-vintage judgment semantics to the API', () => {

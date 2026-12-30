@@ -334,16 +334,7 @@ export interface ReportCreateRequest {
 
 export interface ListReportFilters {
   query?: string;
-  threat_type?: string;
-  min_quality?: number;
-  evaluation_verdicts?: EvaluationVerdict[];
-  statuses?: ReportStatus[];
-  review_statuses?: ReviewStatus[];
-  analyst_dispositions?: AnalystDisposition[];
   requires_action?: boolean;
-  eligible_for_handoff?: boolean;
-  sort_by?: ReportSortField;
-  sort_order?: SortOrder;
 }
 
 export interface SearchFilters {

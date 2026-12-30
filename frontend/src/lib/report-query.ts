@@ -2,7 +2,6 @@ import type {
   AnalystDisposition,
   EvaluationStatus,
   EvaluationVerdict,
-  ListReportFilters,
   ReportSort,
   ReportSortField,
   ReviewStatus,
@@ -103,20 +102,6 @@ export const sortOrderOptions = [
   { value: 'desc', label: 'Descending' },
   { value: 'asc', label: 'Ascending' },
 ] satisfies Array<{ value: SortOrder; label: string }>;
-
-export function toListReportFilters(state: ReportQueryState): ListReportFilters {
-  return {
-    query: state.query || undefined,
-    threat_type: state.threatType || undefined,
-    evaluation_verdicts: state.evaluationGate ? [state.evaluationGate] : undefined,
-    min_quality: state.minQuality ? Number.parseFloat(state.minQuality) : undefined,
-    review_statuses: reviewStatusesForState(state.reviewState),
-    analyst_dispositions: analystDispositionsForState(state.reviewState),
-    requires_action: state.reviewState === 'actionable',
-    sort_by: state.sortBy,
-    sort_order: state.sortOrder,
-  };
-}
 
 export function toSearchFilters(state: ReportQueryState): SearchFilters {
   return {

@@ -424,16 +424,7 @@ export class SentrySearchAPI {
     params.append('limit', limit.toString());
     
     if (filters?.query) params.append('query', filters.query);
-    if (filters?.threat_type) params.append('threat_type', filters.threat_type);
-    if (filters?.min_quality) params.append('min_quality', filters.min_quality.toString());
-    filters?.evaluation_verdicts?.forEach((verdict) => params.append('evaluation_verdict', verdict));
-    filters?.statuses?.forEach((status) => params.append('status', status));
-    filters?.review_statuses?.forEach((status) => params.append('review_status', status));
-    filters?.analyst_dispositions?.forEach((state) => params.append('analyst_disposition', state));
     if (filters?.requires_action) params.append('requires_action', 'true');
-    if (filters?.eligible_for_handoff) params.append('eligible_for_handoff', 'true');
-    if (filters?.sort_by) params.append('sort_by', filters.sort_by);
-    if (filters?.sort_order) params.append('sort_order', filters.sort_order);
 
     const response = await this.client.get(`/api/reports?${params.toString()}`, { signal });
     return this.reconcilePaginatedSummaries(response.data as PaginatedResponse<Report>, signal);
