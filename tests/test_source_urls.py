@@ -15,6 +15,7 @@ MALFORMED_URLS = [
     "https://evil[.]com/path",
     "https://evil.com[:]8443/path",
     "https://ex\u2100mple.com/path",
+    "https://10.0.0.5\\@vendor.com/path",
 ]
 
 

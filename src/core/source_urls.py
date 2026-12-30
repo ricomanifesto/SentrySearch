@@ -53,9 +53,11 @@ def split_url(value: object) -> SplitResult | None:
 
     try:
         # urlsplit raises on unbalanced or invalid brackets, such as evil[.]com.
-        return urlsplit(str(value or "").strip())
+        parts = urlsplit(str(value or "").strip())
     except ValueError:
         return None
+    # Browsers end the host at a backslash, but urlsplit does not.
+    return None if "\\" in parts.netloc else parts
 
 
 def url_hostname(value: object) -> str:

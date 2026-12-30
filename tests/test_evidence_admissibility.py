@@ -256,6 +256,9 @@ def test_reserved_or_malformed_indicators_fail_closed(
         ("urls", "http://[bad", "indicator.url-invalid"),
         ("urls", "https://evil.com:port/path", "indicator.url-invalid"),
         ("urls", "https://evil.com:70000/path", "indicator.url-invalid"),
+        # Browsers read the backslash as a slash and open the first host.
+        ("urls", "http://10.0.0.5\\@8.8.8.8/", "indicator.url-invalid"),
+        ("urls", "http://evil.com\\@evil.net/", "indicator.url-invalid"),
         ("domains", "https://evil[.]com/path", "indicator.domain-invalid"),
         ("domains", "http://[bad", "indicator.domain-invalid"),
     ],
