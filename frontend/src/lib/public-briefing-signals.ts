@@ -670,16 +670,14 @@ function indexWorkspaceReportsByCve(
 
 export async function loadPublicBriefingFeeds({
   gateway = defaultFetchPublicJsonGateway,
-  timeoutMs = PUBLIC_SIGNAL_FETCH_TIMEOUT_MS,
   signal,
 }: {
   gateway?: FetchPublicJsonGateway;
-  timeoutMs?: number;
   signal?: AbortSignal;
 } = {}): Promise<PublicBriefingFeedsResult> {
   const [digestResult, insightResult] = await Promise.all([
-    gateway(SENTRYDIGEST_CVE_SIGNALS_URL, { timeoutMs, signal }),
-    gateway(SENTRYINSIGHT_CURRENT_FINDINGS_URL, { timeoutMs, signal }),
+    gateway(SENTRYDIGEST_CVE_SIGNALS_URL, { signal }),
+    gateway(SENTRYINSIGHT_CURRENT_FINDINGS_URL, { signal }),
   ]);
 
   if (!digestResult.ok) {
@@ -712,7 +710,6 @@ export async function loadPublicBriefingFeeds({
 export function buildActiveBriefingTriage(
   feeds: PublicBriefingFeedsResult,
   workspaceReports: readonly WorkspaceReportMatchCandidate[] = [],
-  limit: number = ACTIVE_BRIEFING_SIGNAL_LIMIT,
 ): ActiveBriefingTriageResult {
   if (feeds.status === 'unavailable') {
     return {
@@ -763,7 +760,7 @@ export function buildActiveBriefingTriage(
   }
 
   const workspaceIndex = indexWorkspaceReportsByCve(workspaceReports);
-  const boundedSignals = activeSignals.slice(0, Math.max(1, limit));
+  const boundedSignals = activeSignals.slice(0, ACTIVE_BRIEFING_SIGNAL_LIMIT);
 
   const items: ActiveBriefingSignalItem[] = boundedSignals.map((entry) => {
     const seedHandoff: ActiveSignalSeedHandoff = {
@@ -802,21 +799,4 @@ export function buildActiveBriefingTriage(
     issueDate: feeds.digest.issueDate,
     insightStatus: feeds.insightStatus,
   };
-}
-
-export async function loadActiveBriefingTriage({
-  gateway = defaultFetchPublicJsonGateway,
-  workspaceReports = [],
-  timeoutMs = PUBLIC_SIGNAL_FETCH_TIMEOUT_MS,
-  limit = ACTIVE_BRIEFING_SIGNAL_LIMIT,
-  signal,
-}: {
-  gateway?: FetchPublicJsonGateway;
-  workspaceReports?: readonly WorkspaceReportMatchCandidate[];
-  timeoutMs?: number;
-  limit?: number;
-  signal?: AbortSignal;
-} = {}): Promise<ActiveBriefingTriageResult> {
-  const feeds = await loadPublicBriefingFeeds({ gateway, timeoutMs, signal });
-  return buildActiveBriefingTriage(feeds, workspaceReports, limit);
 }

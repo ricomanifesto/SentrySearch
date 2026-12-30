@@ -31,7 +31,6 @@ import {
   buildCveGenerateHref,
   CANONICAL_CVE_ID_RE,
   defaultFetchPublicJsonGateway,
-  loadActiveBriefingTriage,
   loadPublicBriefingFeeds,
   MAX_GENERATE_TARGET_LENGTH,
   MAX_PUBLIC_BRIEFING_BYTES,
@@ -297,10 +296,10 @@ test('controller prioritizes going_wild + confirmed_exploited, enriches SentryIn
     },
   ];
 
-  const triage = await loadActiveBriefingTriage({
-    gateway: mockGateway,
+  const triage = buildActiveBriefingTriage(
+    await loadPublicBriefingFeeds({ gateway: mockGateway }),
     workspaceReports,
-  });
+  );
 
   // Zero private workspace titles/IDs leave browser memory.
   assert.deepEqual(requestedUrls, [
@@ -446,7 +445,7 @@ test('controller bounds active signals to top 5, handles SentryInsight unavailab
     return { ok: false, reason: 'timeout' };
   };
 
-  const triage = await loadActiveBriefingTriage({ gateway: mockGateway });
+  const triage = buildActiveBriefingTriage(await loadPublicBriefingFeeds({ gateway: mockGateway }));
   assert.equal(triage.status, 'ok');
   assert.equal(triage.totalActiveCount, 6);
   assert.equal(triage.items.length, 5);
@@ -513,7 +512,7 @@ test('timeout, HTTP 503, and malformed schemas render truthful unavailable state
   ];
 
   for (const scenario of failureGateways) {
-    const triage = await loadActiveBriefingTriage({ gateway: scenario.gateway });
+    const triage = buildActiveBriefingTriage(await loadPublicBriefingFeeds({ gateway: scenario.gateway }));
     assert.equal(triage.status, 'unavailable', scenario.label);
     assert.equal(triage.failureReason, scenario.expectedReason, scenario.label);
     assert.equal(triage.totalActiveCount, null, scenario.label);
