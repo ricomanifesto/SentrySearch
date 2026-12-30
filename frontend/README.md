@@ -67,4 +67,4 @@ Prettier checks `dev/regressions/`, the ESLint configuration, and the package ma
 
 ## Vercel
 
-Deploy this directory as the Vercel project root and add the four public environment variables shown above. Set `NEXT_PUBLIC_API_URL` to the deployed FastAPI origin, such as `https://your-api-domain.com`, instead of the local value. Production builds run `npm run build` and write the Next.js output to `.next`.
+Deploy this directory as the Vercel project root and add the four public environment variables shown above. Set `NEXT_PUBLIC_API_URL` to the deployed FastAPI origin, such as `https://your-api-domain.com`, instead of the local value. Production builds run `npm run build` and write the Next.js output to `.next`. The build uses Turbopack so that Vercel can keep the address of every script, style and font that did not change. A browser then downloads only the changed files after a deployment. A webpack build gives every file a new address each time.
