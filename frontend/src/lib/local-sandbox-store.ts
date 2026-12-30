@@ -1416,7 +1416,6 @@ export async function recordSandboxDisposition(
       storageMode = 'indexeddb';
     } catch {
       memoryOverlays.set(overlay.report_id, overlay);
-      storageMode = 'memory';
     }
   } else {
     memoryOverlays.set(overlay.report_id, overlay);

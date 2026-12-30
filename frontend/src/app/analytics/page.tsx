@@ -47,7 +47,6 @@ function humanizeStage(value: string): string {
     synthesizing: 'Authoring report',
     validating: 'Validating sections',
     finalizing: 'Saving record',
-    unknown: 'Unrecorded stage',
   };
   return labels[value] ?? 'Unrecorded stage';
 }

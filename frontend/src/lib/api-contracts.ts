@@ -429,7 +429,6 @@ export interface AnalyticsDashboard {
 }
 
 export type GenerationRoute = 'primary' | 'fallback' | 'legacy_aggregate' | 'unrecorded';
-export type RouteBucket = GenerationRoute;
 
 export interface RoutePerformance {
   route: GenerationRoute;
@@ -449,7 +448,7 @@ export interface RoutePerformance {
   pass_rate?: number | null;
   pass_rate_half_width?: number | null;
   pass_rate_interval?: [number, number] | null;
-  pass_rate_distinguishable_from?: RouteBucket[];
+  pass_rate_distinguishable_from?: GenerationRoute[];
 }
 
 export interface AnalyticsRecentActivity {

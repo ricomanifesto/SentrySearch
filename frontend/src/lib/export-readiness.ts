@@ -77,9 +77,6 @@ export function toggleAllVisibleSelection(
   selectedIds: readonly string[],
   visibleIds: readonly string[],
 ): string[] {
-  if (visibleIds.length === 0) {
-    return [];
-  }
   if (areAllVisibleSelected(selectedIds, visibleIds)) {
     return [];
   }

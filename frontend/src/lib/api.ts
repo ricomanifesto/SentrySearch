@@ -308,9 +308,6 @@ export class SentrySearchAPI {
         }
         return config;
       },
-      (error) => {
-        return Promise.reject(error);
-      }
     );
 
     // Request and error logging is intentionally development-only.

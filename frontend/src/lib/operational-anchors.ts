@@ -80,7 +80,6 @@ const CATEGORY_PATTERNS: ReadonlyArray<{
 function collectMatches(text: string, patterns: ReadonlyArray<RegExp>): string[] {
   const matches: string[] = [];
   for (const pattern of patterns) {
-    pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
       const token = (match[1] ?? match[0]).trim().replace(/[.,;:]+$/, '');
       if (token && !matches.includes(token)) {

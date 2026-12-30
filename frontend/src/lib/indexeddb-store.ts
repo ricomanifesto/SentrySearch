@@ -25,19 +25,15 @@ export function openIndexedDbStore(
   config: IndexedDbStoreConfig,
 ): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    try {
-      const request = factory.open(config.dbName, config.version);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(config.storeName)) {
-          db.createObjectStore(config.storeName, { keyPath: config.keyPath });
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
-    } catch (error) {
-      reject(error);
-    }
+    const request = factory.open(config.dbName, config.version);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(config.storeName)) {
+        db.createObjectStore(config.storeName, { keyPath: config.keyPath });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
   });
 }
 
