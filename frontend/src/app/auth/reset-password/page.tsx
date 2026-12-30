@@ -23,7 +23,7 @@ import {
 export default function ResetPassword() {
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-  const [submittedFor, setSubmittedFor] = useState<string>()
+  const [submittedEmail, setSubmittedEmail] = useState<string>()
   const [formState, dispatch] = useReducer(
     authFormReducer,
     { requiresCaptcha: false },
@@ -48,16 +48,17 @@ export default function ResetPassword() {
       return
     }
 
-    // Another tab can change the account before the confirmation shows.
-    setSubmittedFor(user?.email)
+    // Another tab can change the account while this one is being updated.
+    setSubmittedEmail(user?.email)
     dispatch({ type: "SUBMIT_START" })
 
     try {
-      const { error } = await updatePassword(password)
+      const { error, email } = await updatePassword(password)
 
       if (error) {
         dispatch({ type: "SUBMIT_FAILED", error: error.message })
       } else {
+        setSubmittedEmail(email)
         dispatch({ type: "SUBMIT_SUCCEEDED" })
       }
     } catch {
@@ -104,18 +105,19 @@ export default function ResetPassword() {
         title="Password updated"
         actionHref="/dashboard"
         actionLabel="Continue to dashboard"
-        notice={`The password was changed for ${submittedFor || "this account"}.`}
+        notice={`Your password was changed for ${submittedEmail || "this account"}.`}
         primaryAction
       />
     )
   }
 
   const isSubmitting = formState.status === "submitting"
+  const accountEmail = isSubmitting ? submittedEmail : user?.email
 
   return (
     <AuthFrame
       title="Choose a new password"
-      description={user?.email ? `This changes the password for ${user.email}.` : undefined}
+      description={accountEmail ? `This changes the password for ${accountEmail}.` : undefined}
       footer={
         <Link href="/auth/signin" className={authLinkClass}>
           Return to sign in
