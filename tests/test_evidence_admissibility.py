@@ -255,6 +255,7 @@ def test_reserved_or_malformed_indicators_fail_closed(
         ("urls", "hxxps://evil[.]com/path", "indicator.url-invalid"),
         ("urls", "https://evil[.]com/path", "indicator.url-invalid"),
         ("urls", "http://[bad", "indicator.url-invalid"),
+        ("urls", "http://[2606:4700::1111]evil.com/path", "indicator.url-invalid"),
         ("urls", "https://evil.com:port/path", "indicator.url-invalid"),
         ("urls", "https://evil.com:70000/path", "indicator.url-invalid"),
         # Browsers read the backslash as a slash and open the first host.
@@ -304,7 +305,6 @@ def test_malformed_urls_are_quarantined_beside_valid_indicators(claim_field, val
         ("[2001:4860::192.0.2.1]:8443", "documentation"),
         ("[2606:4700::10.0.0.1]", "private-context"),
         ("[2606:4700::1111%25eth0]", "invalid"),
-        ("[2606:4700::1111]evil.com", "invalid"),
         ("[v1.evil:com]", "invalid"),
     ],
 )

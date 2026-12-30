@@ -46,6 +46,8 @@ _ESCAPED_PUNCTUATION = re.compile(r"\\([!-/:-@\[-`{-~])")
 _SPECIAL_IN_TARGET = re.compile(r"[\\<>]|&(?=#?[A-Za-z0-9]+;)")
 _SPECIAL_IN_LABEL = re.compile(r"[\\\[\]<>`]|(?<=\])\(")
 _SPACE_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
+# Brackets belong only around the whole host, as in user@[2001:db8::1]:443.
+_AUTHORITY = re.compile(r"[^\[\]]*|(?:[^\[\]]*@)?\[[^\[\]]*\](?::[^\[\]@]*)?")
 
 
 def split_url(value: object) -> SplitResult | None:
@@ -56,8 +58,11 @@ def split_url(value: object) -> SplitResult | None:
         parts = urlsplit(str(value or "").strip())
     except ValueError:
         return None
-    # Browsers end the host at a backslash, but urlsplit does not.
-    return None if "\\" in parts.netloc else parts
+    # Browsers end the host at a backslash, but urlsplit does not. Older urlsplit
+    # versions also ignore text beside a bracketed host instead of raising.
+    if "\\" in parts.netloc or not _AUTHORITY.fullmatch(parts.netloc):
+        return None
+    return parts
 
 
 def url_hostname(value: object) -> str:

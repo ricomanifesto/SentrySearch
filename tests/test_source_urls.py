@@ -8,7 +8,7 @@ from src.core.source_leads import extract_claims_free_sources
 from src.core.source_urls import attestation_match_key, canonical_source_url, parse_http_url
 from src.storage.reader_state import ReaderStateMaintenance
 
-# urlsplit raises ValueError for each of these instead of returning a result.
+# Malformed on every Python version, even where urlsplit returns a result.
 MALFORMED_URLS = [
     "http://[bad",
     "hxxps://evil[.]com/path",
@@ -16,6 +16,11 @@ MALFORMED_URLS = [
     "https://evil.com[:]8443/path",
     "https://ex\u2100mple.com/path",
     "https://10.0.0.5\\@vendor.com/path",
+    "https://[2606:4700::1111]evil.com/path",
+    "https://evil.com[2606:4700::1111]/path",
+    "https://user@[2606:4700::1111]]:8443/path",
+    "https://user[2606:4700::1111]@evil.com/path",
+    "https://[2606:4700::1111]:user@evil.com/path",
 ]
 
 
