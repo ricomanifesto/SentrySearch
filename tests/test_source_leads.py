@@ -13,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 from src.api import main as api_main
 from src.auth import supabase_auth
 from src.auth.supabase_auth import AuthenticatedUser, verify_jwt_token
+from src.core.evidence_admissibility import _classify_indicator
 from src.core.source_leads import (
     EPISTEMIC_NOTICE,
     FALLBACK_REMEDIATION_HINT,
@@ -497,3 +498,17 @@ def test_source_leads_endpoint_enforces_auth_ownership_status_and_content_policy
     policy_resp = _run_request("GET", "/api/reports/rep-excluded/source-leads", user=owner)
     assert policy_resp.status_code == 404
     assert policy_resp.json()["detail"] == "Report unavailable under content policy"
+
+
+@pytest.mark.parametrize(
+    ("value", "advice"),
+    [
+        ("10.0.0.1", "private network addresses"),
+        ("192.0.2.1", "documentation-only IP ranges"),
+        ("127.0.0.1", "special-use network addresses"),
+    ],
+)
+def test_an_address_gets_its_own_advice_alone_or_as_a_url_host(value, advice):
+    for kind, indicator in (("ips", value), ("urls", f"http://{value}/x")):
+        rule_id = _classify_indicator(kind, indicator)[2]
+        assert advice in get_remediation_hint(rule_id), rule_id

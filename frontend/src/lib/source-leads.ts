@@ -105,7 +105,7 @@ const EXACT_REMEDIATION_HINTS: Record<string, string> = {
     'Open and inspect the canonical source URL directly because snapshot content could not be captured for automated verification.',
   'indicator.ip-documentation':
     'Remove documentation-only IP ranges (TEST-NET / 2001:db8::/32) from indicator lists; never block documentation addresses in production controls.',
-  'indicator.ip-private':
+  'indicator.ip-private-context':
     'Remove RFC 1918 / ULA private network addresses from external blocklists unless scoped to internal incident-specific telemetry.',
   'indicator.ip-special-use':
     'Remove IANA special-use network addresses from indicator exports and verify external infrastructure directly in primary telemetry.',
@@ -170,7 +170,10 @@ function cleanPlainText(value: unknown, maxLength: number): string {
 }
 
 export function getRemediationHintForCheck(checkIdOrLabel: string): string {
-  const normalized = cleanPlainText(checkIdOrLabel, 120).toLowerCase();
+  // An address needs the same advice whether it stands alone or is a URL's host.
+  const normalized = cleanPlainText(checkIdOrLabel, 120)
+    .toLowerCase()
+    .replace('indicator.url-host-ip-', 'indicator.ip-');
   if (!normalized) {
     return FALLBACK_REMEDIATION_HINT;
   }

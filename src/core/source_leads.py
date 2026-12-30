@@ -203,7 +203,7 @@ _EXACT_REMEDIATION_HINTS: dict[str, str] = {
         "Remove documentation-only IP ranges (TEST-NET / 2001:db8::/32) from indicator lists; "
         "never block documentation addresses in production controls."
     ),
-    "indicator.ip-private": (
+    "indicator.ip-private-context": (
         "Remove RFC 1918 / ULA private network addresses from external blocklists unless scoped "
         "to internal incident-specific telemetry."
     ),
@@ -501,6 +501,8 @@ def get_remediation_hint(check_id: str) -> str:
     if not normalized:
         return FALLBACK_REMEDIATION_HINT
 
+    # An address needs the same advice whether it stands alone or is a URL's host.
+    normalized = normalized.replace("indicator.url-host-ip-", "indicator.ip-")
     exact = _EXACT_REMEDIATION_HINTS.get(normalized)
     if exact is not None:
         return exact

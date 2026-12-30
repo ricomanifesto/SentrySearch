@@ -405,6 +405,15 @@ test('buildClientSourceLeadsPackage and renderSourceLeadsMarkdown omit key_findi
   assert.equal(pkg.sources[0].evidence_role, 'operational');
   assert.equal('key_findings' in (pkg.sources[0] as unknown as Record<string, unknown>), false);
   assert.equal(getRemediationHintForCheck('custom_unmapped_check'), FALLBACK_REMEDIATION_HINT);
+
+  for (const [verdict, advice] of [
+    ['private-context', /private network addresses/],
+    ['documentation', /documentation-only IP ranges/],
+    ['special-use', /special-use network addresses/],
+  ] as const) {
+    assert.match(getRemediationHintForCheck(`indicator.ip-${verdict}`), advice);
+    assert.match(getRemediationHintForCheck(`indicator.url-host-ip-${verdict}`), advice);
+  }
   assert.ok(pkg.failed_checks.some((item) => item.check_id === 'ioc_validity' && item.severity === 'blocking'));
 
   const serializedJson = JSON.stringify(pkg);
