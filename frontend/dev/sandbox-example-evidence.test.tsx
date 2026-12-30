@@ -198,7 +198,12 @@ test('a full Markdown export shows no links for examples and keeps them for real
   const accepted = createSandboxSeedReports()
     .filter((report) => report.eligible_for_acceptance)
     .map((report) =>
-      applySandboxDisposition(report, 'accepted', 'Reviewed.', '2026-09-14T17:00:00.000Z'),
+      applySandboxDisposition(
+        report,
+        'accepted',
+        'See https://example-threat-kb.invalid, then www.example-training.invalid.',
+        '2026-09-14T17:00:00.000Z',
+      ),
     );
   assert.equal(accepted.length, 4);
   // A backtick inside the value must not end the code span early.
@@ -212,6 +217,14 @@ test('a full Markdown export shows no links for examples and keeps them for real
   ) as ReportDetail;
   const realExport = buildReportExport([real], config);
   assert.ok(linksIn(realExport).length > 0);
+  // A real report may mention a reserved address, such as a rejected indicator.
+  const [mention] = real.claim_attributions;
+  mention.claim = 'The sample called http://c2.invalid/gate.';
+  assert.ok(
+    buildReportExport([real], config).includes(
+      `- **claim attributions:** ${JSON.stringify(real.claim_attributions)}\n`,
+    ),
+  );
   assert.ok(realExport.includes(`- **web sources:** ${JSON.stringify(real.web_sources)}\n`));
 });
 

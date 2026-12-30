@@ -89,21 +89,21 @@ function asCsv(records: ExportRecord[]): string {
 }
 
 // Markdown viewers turn a bare address into a link. Example sources have no page to
-// open, so a value that holds one is written as code.
-function markdownValue(value: unknown): string {
+// open, so a report built on them writes its structured values as code.
+function markdownValue(value: unknown, isExample: boolean): string {
   if (typeof value !== 'object' || value === null) return String(value ?? '');
   const json = JSON.stringify(value);
-  if (!json.match(/https?:\/\/[^\s"\\]+/g)?.some(isExampleSourceUrl)) return json;
+  if (!isExample) return json;
   const longestRun = Math.max(0, ...(json.match(/`+/g) ?? []).map((run) => run.length));
   const fence = '`'.repeat(longestRun + 1);
   return `${fence} ${json} ${fence}`;
 }
 
-function asMarkdown(records: ExportRecord[], generatedAt: string): string {
-  const sections = records.map((record) => {
+function asMarkdown(records: ExportRecord[], isExample: boolean[], generatedAt: string): string {
+  const sections = records.map((record, index) => {
     const metadata = Object.entries(record)
       .filter(([key]) => !['tool_name', 'markdown_content'].includes(key))
-      .map(([key, value]) => `- **${key.replaceAll('_', ' ')}:** ${markdownValue(value)}`)
+      .map(([key, value]) => `- **${key.replaceAll('_', ' ')}:** ${markdownValue(value, isExample[index])}`)
       .join('\n');
     const content = typeof record.markdown_content === 'string' ? record.markdown_content : '';
     const title = content.split(/\r?\n/, 1)[0];
@@ -150,7 +150,11 @@ export function buildReportExport(reports: ReportDetail[], config: ExportConfig)
     case 'csv':
       return asCsv(records);
     case 'markdown':
-      return asMarkdown(records, generatedAt);
+      return asMarkdown(
+        records,
+        reports.map((report) => report.web_sources.some((source) => isExampleSourceUrl(source.url))),
+        generatedAt,
+      );
     case 'xml':
       return asXml(records, generatedAt);
     case 'json':
