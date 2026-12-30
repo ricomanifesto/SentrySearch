@@ -263,13 +263,6 @@ class AffirmativeEvidenceIndex:
     mentions_protection: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class ContentGroundingReport:
-    """Audit summary of unattested technical or product claims removed."""
-
-    removed_technical_claims: tuple[str, ...]
-
-
 def _distinctive_target_tokens(target_tokens: frozenset[str]) -> frozenset[str]:
     distinctive = frozenset(
         t
@@ -821,14 +814,14 @@ def filter_unattested_research_text(
 def enforce_grounded_report_content(
     profile: dict[str, Any],
     operational_sources: Sequence[Mapping[str, Any]],
-) -> ContentGroundingReport:
+) -> tuple[str, ...]:
     """Enforce positive snapshot-backed grounding on technicalDetails and toolOverview.
 
     Never self-attests from coreMetadata, aliases, URLs, or keyFindings. Fails closed when
     no captured operational snapshots exist. Never rewrites or masks placeholder boilerplate
     so evaluator placeholder checks remain active. Leaves unavailable architecture empty
     rather than injecting filler prose so missing-field checks remain blocking and evidence
-    gaps are disclosed separately.
+    gaps are disclosed separately. Returns the claims it removed.
     """
 
     target_tokens = _target_name_tokens(profile)
@@ -923,7 +916,7 @@ def enforce_grounded_report_content(
                 )
                 overview[prose_field] = cleaned if cleaned else fallback_copy
 
-    return ContentGroundingReport(removed_technical_claims=tuple(removed_claims))
+    return tuple(removed_claims)
 
 
 def _non_empty_list(mapping: Mapping[str, Any] | None, key: str) -> bool:
@@ -999,11 +992,10 @@ def summarize_evidence_gaps(threat_data: Mapping[str, Any] | None) -> list[str]:
     return gaps
 
 
-def format_report_content_preview(
-    threat_data: Mapping[str, Any] | None,
-    *,
-    max_length: int = 240,
-) -> str | None:
+_PREVIEW_MAX_CHARS = 240
+
+
+def format_report_content_preview(threat_data: Mapping[str, Any] | None) -> str | None:
     """Build a bounded reader summary that reflects high-impact unverified evidence gaps."""
 
     if not isinstance(threat_data, Mapping):
@@ -1033,15 +1025,12 @@ def format_report_content_preview(
         combined = gap_suffix.strip()
     elif not gap_suffix:
         combined = base
-    elif len(base) + len(gap_suffix) <= max_length:
+    elif len(base) + len(gap_suffix) <= _PREVIEW_MAX_CHARS:
         combined = f"{base}{gap_suffix}"
     else:
-        budget = max_length - len(gap_suffix) - 3
-        if budget >= 24:
-            combined = f"{base[:budget].rstrip()}...{gap_suffix}"
-        else:
-            combined = base
+        budget = _PREVIEW_MAX_CHARS - len(gap_suffix) - 3
+        combined = f"{base[:budget].rstrip()}...{gap_suffix}"
 
-    if len(combined) > max_length:
-        return f"{combined[: max_length - 3].rstrip()}..."
+    if len(combined) > _PREVIEW_MAX_CHARS:
+        return f"{combined[: _PREVIEW_MAX_CHARS - 3].rstrip()}..."
     return combined

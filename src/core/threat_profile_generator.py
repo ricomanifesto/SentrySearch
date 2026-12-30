@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from src.core.parallel_section_validator import ParallelSectionValidator
 from src.core.section_validator import apply_recommendation_integrity_gate
 from src.core.generation_run import GenerationRun
-from src.core.trace_exporter import get_trace_exporter, project_trace
+from src.core.trace_exporter import TraceExporter, project_trace
 from src.core.performance_metrics import PerformanceTracker, project_metrics
 from src.domain.model_calls import ModelCall
 from src.core.threat_profile_schema import (
@@ -180,13 +180,10 @@ class SynthesisTransition:
 def classify_synthesis_failure(
     error: BaseException,
     *,
-    is_parse_error: bool = False,
     legacy_parallel_map: bool = False,
 ) -> SynthesisFailureKind:
     """Classify a synthesis or evidence-gate exception into a canonical failure kind."""
 
-    if is_parse_error:
-        return SynthesisFailureKind.SCHEMA_VALIDATION_FAILED
     if legacy_parallel_map:
         return SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION
     if isinstance(error, EvidenceCoverageError):
@@ -214,64 +211,52 @@ def advance_synthesis_attempt(
         return SynthesisTransition(
             state=replace(state, phase=SynthesisGatePhase.VALIDATED),
             action=None,
-            progress_message=None,
         )
 
-    if failure is SynthesisFailureKind.SCHEMA_VALIDATION_FAILED:
-        if state.can_retry_full_synthesis:
-            return SynthesisTransition(
-                state=replace(
-                    state,
-                    phase=SynthesisGatePhase.RETRYING_SCHEMA_CORRECTION,
-                    attempt=state.attempt + 1,
-                ),
-                action=SynthesisRepairAction.RETRY_FULL_SCHEMA_CORRECTION,
-                progress_message="Repairing the structured report contract...",
-            )
+    if failure is SynthesisFailureKind.SCHEMA_VALIDATION_FAILED and state.can_retry_full_synthesis:
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
-            action=SynthesisRepairAction.TERMINATE,
+            state=replace(
+                state,
+                phase=SynthesisGatePhase.RETRYING_SCHEMA_CORRECTION,
+                attempt=state.attempt + 1,
+            ),
+            action=SynthesisRepairAction.RETRY_FULL_SCHEMA_CORRECTION,
+            progress_message="Repairing the structured report contract...",
         )
 
-    if failure in {
-        SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION,
-        SynthesisFailureKind.EMBEDDED_EVIDENCE_INCOMPLETE,
-        SynthesisFailureKind.EVIDENCE_INADMISSIBLE,
-    }:
-        if not state.embedded_repair_used:
-            progress_message = (
-                "Removing inadmissible operational evidence..."
-                if failure is SynthesisFailureKind.EVIDENCE_INADMISSIBLE
-                else "Completing high-risk evidence identity..."
-            )
-            return SynthesisTransition(
-                state=replace(
-                    state,
-                    phase=SynthesisGatePhase.REPAIRING_EMBEDDED_EVIDENCE,
-                    embedded_repair_used=True,
-                ),
-                action=SynthesisRepairAction.REPAIR_EMBEDDED_EVIDENCE,
-                progress_message=progress_message,
-            )
+    if (
+        failure
+        in {
+            SynthesisFailureKind.LEGACY_PARALLEL_ATTRIBUTION,
+            SynthesisFailureKind.EMBEDDED_EVIDENCE_INCOMPLETE,
+            SynthesisFailureKind.EVIDENCE_INADMISSIBLE,
+        }
+        and not state.embedded_repair_used
+    ):
+        progress_message = (
+            "Removing inadmissible operational evidence..."
+            if failure is SynthesisFailureKind.EVIDENCE_INADMISSIBLE
+            else "Completing high-risk evidence identity..."
+        )
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
-            action=SynthesisRepairAction.TERMINATE,
+            state=replace(
+                state,
+                phase=SynthesisGatePhase.REPAIRING_EMBEDDED_EVIDENCE,
+                embedded_repair_used=True,
+            ),
+            action=SynthesisRepairAction.REPAIR_EMBEDDED_EVIDENCE,
+            progress_message=progress_message,
         )
 
-    if failure is SynthesisFailureKind.CLAIM_LEDGER_MISMATCH:
-        if state.can_retry_full_synthesis:
-            return SynthesisTransition(
-                state=replace(
-                    state,
-                    phase=SynthesisGatePhase.RETRYING_CLAIM_LEDGER,
-                    attempt=state.attempt + 1,
-                ),
-                action=SynthesisRepairAction.RETRY_CLAIM_LEDGER_CORRECTION,
-                progress_message="Reconciling claim evidence with the source ledger...",
-            )
+    if failure is SynthesisFailureKind.CLAIM_LEDGER_MISMATCH and state.can_retry_full_synthesis:
         return SynthesisTransition(
-            state=replace(state, phase=SynthesisGatePhase.EXHAUSTED),
-            action=SynthesisRepairAction.TERMINATE,
+            state=replace(
+                state,
+                phase=SynthesisGatePhase.RETRYING_CLAIM_LEDGER,
+                attempt=state.attempt + 1,
+            ),
+            action=SynthesisRepairAction.RETRY_CLAIM_LEDGER_CORRECTION,
+            progress_message="Reconciling claim evidence with the source ledger...",
         )
 
     return SynthesisTransition(
@@ -748,19 +733,15 @@ class ThreatProfileGenerator(RetryingModelRequests):
         self.calls: list[ModelCall] = []
         self.last_run: GenerationRun | None = None
 
-        # Initialize performance metrics tracking
         self.enable_metrics = enable_metrics
         if self.enable_metrics:
             self.performance_tracker = PerformanceTracker(metrics_file)
-            logger.debug(f"Performance metrics enabled, logging to {metrics_file}")
         else:
             self.performance_tracker = None
 
-        # Initialize trace exporter
         self.enable_tracing = enable_tracing
         if self.enable_tracing:
-            self.trace_exporter = get_trace_exporter(trace_export_dir)
-            logger.debug(f"Trace exporter initialized, export directory: {trace_export_dir}")
+            self.trace_exporter = TraceExporter(trace_export_dir)
         else:
             self.trace_exporter = None
 
@@ -785,23 +766,15 @@ class ThreatProfileGenerator(RetryingModelRequests):
 
         tracker = getattr(self, "performance_tracker", None)
         if getattr(self, "enable_metrics", False) and tracker is not None:
-            metrics = project_metrics(run, calls)
-            tracker.write(metrics)
-            logger.debug(
-                "Request completed - Latency: %sms, Cost: %s",
-                metrics.latency_ms,
-                "unknown" if metrics.total_cost is None else f"${metrics.total_cost:.4f}",
-            )
+            tracker.write(project_metrics(run, calls))
         exporter = getattr(self, "trace_exporter", None)
         if not getattr(self, "enable_tracing", False) or exporter is None:
             return
         try:
-            trace_file = exporter.export(project_trace(run))
+            exporter.export(project_trace(run))
         except Exception as trace_error:
             # Trace export never fails the main process.
             logger.warning("Trace export failed: %s", trace_error)
-            return
-        logger.debug("Trace exported to %s", trace_file)
 
     def _route_provenance(
         self,
@@ -1057,8 +1030,9 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                     },
                 ) from error
             except (ValidationError, ValueError, TypeError) as error:
-                failure_kind = classify_synthesis_failure(error, is_parse_error=True)
-                transition = advance_synthesis_attempt(state, failure=failure_kind)
+                transition = advance_synthesis_attempt(
+                    state, failure=SynthesisFailureKind.SCHEMA_VALIDATION_FAILED
+                )
                 state = transition.state
                 if transition.action is SynthesisRepairAction.TERMINATE:
                     logger.error(
@@ -1253,13 +1227,13 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
         if response is None or json_data is None:  # pragma: no cover - loop invariant
             raise ProfileOutputError("Structured profile output was unavailable")
-        grounding_report = enforce_grounded_report_content(
+        removed_claims = enforce_grounded_report_content(
             json_data, _operational_synthesis_sources(research_sources)
         )
-        if grounding_report.removed_technical_claims:
+        if removed_claims:
             logger.warning(
                 "Removed %d unattested technical claim(s) before persistence",
-                len(grounding_report.removed_technical_claims),
+                len(removed_claims),
             )
         return response, json_data
 
@@ -1275,14 +1249,7 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         """
         Generate comprehensive threat intelligence profile using the configured model.
 
-        Args:
-            tool_name: Name of the tool/threat to analyze
-            progress_callback: Optional callback for typed progress updates
-            prior_workspace_context: Optional orientation-only prior workspace memory
-            sibling_seed_bundle: Optional orientation-only validated sibling seeds
-
-        Returns:
-            dict: Threat intelligence data with quality assessment
+        Prior workspace context and sibling seeds only orient the research; they are not evidence.
         """
 
         def emit_progress(
@@ -1305,7 +1272,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         calls = self._begin_call_log()
         run = GenerationRun(tool_name=tool_name, model=resolve_synthesis_model_name())
         self.last_run = run
-        run.start_stage("initialization")
 
         prior_block = (
             render_prior_workspace_prompt_block(prior_workspace_context)
@@ -1323,8 +1289,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
         try:
             emit_progress(0.1, GenerationStage.QUEUED, "Initializing research...")
 
-            logger.debug(f"Starting threat intelligence generation for: {tool_name}")
-
             init_metadata: dict[str, Any] = {}
             if prior_workspace_context is not None and prior_workspace_context.reports:
                 init_metadata["prior_workspace_reports"] = len(prior_workspace_context.reports)
@@ -1338,8 +1302,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 GenerationStage.RESEARCHING,
                 "Researching three evidence areas in parallel...",
             )
-
-            logger.debug("Sending isolated web research request to OpenRouter...")
 
             run.start_stage("web_search")
             run.api_started_clock = run.monotonic_clock()
@@ -1475,9 +1437,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
 
             run.prompt_size_chars = len(prompt)
 
-            logger.debug("Sending isolated structured synthesis request to OpenRouter...")
-            logger.debug(f"Prompt size: {len(prompt)} characters")
-
             emit_progress(0.7, GenerationStage.SYNTHESIZING, "Synthesizing report narrative...")
 
             response, json_data = self._synthesize_validated_profile(
@@ -1493,12 +1452,10 @@ Return a compact but technically dense evidence dossier. Include concrete findin
             run.api_ended_clock = run.monotonic_clock()
             run.source_count = len(response.web_search_sources or [])
 
-            # Extract initial web search sources from the main response
             initial_sources = self.validator._extract_web_search_sources_from_response(
                 response, "initial_research", tool_name
             )
             self.validator.web_search_sources.extend(initial_sources)
-            logger.debug(f"Captured {len(initial_sources)} initial web search sources")
 
             run.contract_valid = True
             run.tool_events = list(response.tool_events)
@@ -1508,12 +1465,6 @@ Return a compact but technically dense evidence dossier. Include concrete findin
                 tool_event_count=len(response.tool_events),
                 response_id=response.response_id,
                 model=response.model,
-            )
-
-            logger.debug(
-                "Structured generation successful. "
-                f"Profile contains {len(json_data)} top-level sections and "
-                f"{len(response.web_search_sources)} attested sources"
             )
 
             # Quality control phase

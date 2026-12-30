@@ -79,7 +79,6 @@ class PerformanceTracker:
         "long_output": 0.0,
         "long_cache_write": 0.0,
         "long_cache_read": 0.0,
-        "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
     }
     PRICING = {
         "google/gemini-2.5-flash": {
@@ -91,7 +90,6 @@ class PerformanceTracker:
             "long_output": 2.50,
             "long_cache_write": 0.383333,
             "long_cache_read": 0.03,
-            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
         "google/gemini-helium": {
             "input": 1.50,
@@ -102,7 +100,6 @@ class PerformanceTracker:
             "long_output": 7.50,
             "long_cache_write": 1.50,
             "long_cache_read": 0.075,
-            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
         "google/gemini-3.5-flash-lite": {
             "input": 0.30,
@@ -113,7 +110,6 @@ class PerformanceTracker:
             "long_output": 2.50,
             "long_cache_write": 0.383333,
             "long_cache_read": 0.03,
-            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
         "meta-llama/llama-3.3-70b-instruct": {
             "input": 0.10,
@@ -124,7 +120,6 @@ class PerformanceTracker:
             "long_output": 0.32,
             "long_cache_write": 0.10,
             "long_cache_read": 0.10,
-            "web_search_per_1k_calls": EXA_SEARCH_USD_PER_1K,
         },
     }
 
@@ -565,9 +560,7 @@ def apply_costs(metrics: APIMetrics, *, long_context: bool | None = None) -> API
     metrics.output_cost = (metrics.output_tokens / 1_000_000) * output_rate
     metrics.cache_read_cost = (metrics.cached_tokens / 1_000_000) * cache_read_rate
     metrics.cache_write_cost = (metrics.cache_write_tokens / 1_000_000) * cache_write_rate
-    metrics.web_search_cost = (metrics.web_search_calls / 1_000) * pricing[
-        "web_search_per_1k_calls"
-    ]
+    metrics.web_search_cost = (metrics.web_search_calls / 1_000) * EXA_SEARCH_USD_PER_1K
     metrics.total_cost = (
         metrics.input_cost
         + metrics.output_cost
@@ -618,7 +611,7 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         timestamp=run.metrics_timestamp,
         query=run.tool_name,
         model=run.model,
-        prompt_type=run.prompt_type,
+        prompt_type="threat_intel_main",
         start_time=start_time,
         end_time=0.0,
         latency_ms=0,
@@ -626,7 +619,7 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         output_tokens=0,
         input_cost=0.0,
         output_cost=0.0,
-        cache_enabled=run.cache_enabled,
+        cache_enabled=True,
         prompt_size_chars=run.prompt_size_chars,
     )
     routed = [call for call in calls if call.purpose in GENERATION_PURPOSES]
@@ -670,6 +663,6 @@ def project_metrics(run: GenerationRun, calls: Iterable[ModelCall]) -> APIMetric
         metrics.response_valid = False
         metrics.error_message = run.error
     if metrics.end_time == 0.0:
-        metrics.end_time = run.completed_clock or run.monotonic_clock()
+        metrics.end_time = run.completed_mono or run.monotonic_clock()
         metrics.latency_ms = max(0, int((metrics.end_time - start_time) * 1000))
     return metrics

@@ -61,8 +61,6 @@ class GenerationRun:
 
     tool_name: str
     model: str
-    prompt_type: str = "threat_intel_main"
-    cache_enabled: bool = True
     run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     metrics_request_id: str = ""
     started_at: datetime | None = None
@@ -83,12 +81,10 @@ class GenerationRun:
     error_at: datetime | None = None
     error_clock: float | None = None
     completed_at: datetime | None = None
-    completed_clock: float | None = None
     completed_profile: bool = False
     phase: RunLifecyclePhase = RunLifecyclePhase.RUNNING
     started_mono: float | None = None
     completed_mono: float | None = None
-    error_mono: float | None = None
     wall_clock: Callable[[], datetime] = field(default=_utc_now, repr=False)
     monotonic_clock: Callable[[], float] = field(default=time.monotonic, repr=False)
 
@@ -96,7 +92,7 @@ class GenerationRun:
         if self.started_at is None:
             self.started_at = self.wall_clock()
         if not self.metrics_request_id:
-            self.metrics_request_id = f"{self.prompt_type}_{uuid.uuid4().hex}"
+            self.metrics_request_id = f"threat_intel_main_{uuid.uuid4().hex}"
         if not self.stages:
             if self.started_mono is None:
                 self.started_mono = self.monotonic_clock()
@@ -156,9 +152,7 @@ class GenerationRun:
         self.error = str(error)
         self.error_at = now
         self.error_clock = clock
-        self.error_mono = clock
         self.completed_at = now
-        self.completed_clock = clock
         self.completed_mono = clock
         self.completed_profile = False
         self.phase = RunLifecyclePhase.FAILED
@@ -169,7 +163,6 @@ class GenerationRun:
         clock = self.monotonic_clock()
         self._close_open_stages(now, clock)
         self.completed_at = now
-        self.completed_clock = clock
         self.completed_mono = clock
         self.completed_profile = profile
         self.phase = RunLifecyclePhase.COMPLETED

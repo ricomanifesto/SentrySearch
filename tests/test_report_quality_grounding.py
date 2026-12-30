@@ -92,7 +92,7 @@ def test_positive_evidence_rejects_family_bleed_unknown_frameworks_negated_text_
         "capabilities": ["Unauthorized invoice API session reuse", "Uses Django ORM"],
     }
 
-    report = enforce_grounded_report_content(profile, sources)
+    removed = enforce_grounded_report_content(profile, sources)
 
     # Family bleed rejected: Python kept, Django/Flask/Spring Boot/Quarkus/ClickHouse rejected
     assert profile["technicalDetails"]["dependencies"] == ["Python", "Reverse proxy"]
@@ -111,7 +111,7 @@ def test_positive_evidence_rejects_family_bleed_unknown_frameworks_negated_text_
     # Negated Windows & unattested Django stripped from persistence/capabilities
     assert profile["technicalDetails"]["persistence"] == ["Repeated session token reuse"]
     assert profile["technicalDetails"]["capabilities"] == ["Unauthorized invoice API session reuse"]
-    assert len(report.removed_technical_claims) >= 6
+    assert len(removed) >= 6
 
 
 def test_technical_relations_preserve_one_qualified_passage_and_exact_versions():
@@ -448,9 +448,9 @@ def test_missing_captured_snapshot_fails_closed_on_generated_product_claims(thre
         }
     ]
 
-    report = enforce_grounded_report_content(profile, unavailable_sources)
+    removed = enforce_grounded_report_content(profile, unavailable_sources)
 
-    assert report.removed_technical_claims
+    assert removed
     assert profile["technicalDetails"]["operatingSystems"] == []
     assert profile["technicalDetails"]["dependencies"] == []
     for forbidden in ("Quarkus", "ClickHouse", "Elixir", "Phoenix", "Linux"):
@@ -622,7 +622,7 @@ def test_sentence_initial_lowercase_and_passive_tech_claims_caught_without_suppr
         "capabilities": ["Unauthorized invoice API session reuse"],
     }
 
-    report = enforce_grounded_report_content(profile, sources)
+    removed = enforce_grounded_report_content(profile, sources)
     assert "Django" not in profile["toolOverview"]["description"]
     assert "django" not in profile["toolOverview"]["description"]
     assert "Python" not in profile["toolOverview"]["description"]
@@ -638,7 +638,7 @@ def test_sentence_initial_lowercase_and_passive_tech_claims_caught_without_suppr
     assert "reverse-proxy headers" in profile["technicalDetails"]["architecture"]
     assert "parses" not in profile["technicalDetails"]["architecture"]
     assert "did not verify" in profile["technicalDetails"]["architecture"]
-    assert len(report.removed_technical_claims) >= 2
+    assert len(removed) >= 2
 
     # SectionValidator rewrite rejection must log count only, never rejected claim content.
     validator = SectionValidator(SimpleNamespace(messages=SimpleNamespace()))
@@ -901,7 +901,7 @@ def test_rejects_pooled_nav_and_unrelated_product_tokens_and_generic_os_while_ke
         "persistence": [],
         "capabilities": ["Invoice API session handling"],
     }
-    report = enforce_grounded_report_content(profile, sources)
+    removed = enforce_grounded_report_content(profile, sources)
     assert profile["technicalDetails"]["operatingSystems"] == []
     assert profile["technicalDetails"]["dependencies"] == ["Reverse proxy"]
     assert "Python" not in profile["technicalDetails"]["architecture"]
@@ -910,7 +910,7 @@ def test_rejects_pooled_nav_and_unrelated_product_tokens_and_generic_os_while_ke
         profile["technicalDetails"]["architecture"]
         == "It exposes an invoice API endpoint over HTTPS and parses reverse-proxy headers."
     )
-    assert len(report.removed_technical_claims) >= 3
+    assert len(removed) >= 3
 
     # Case 2: Architecture with ZERO supported sentences becomes "" (no filler), gap disclosed separately,
     # and deterministic missing-field check remains blocking while placeholder check stays clean.
@@ -992,8 +992,8 @@ def test_rejects_pooled_nav_and_unrelated_product_tokens_and_generic_os_while_ke
         "persistence": [],
         "capabilities": ["Invoice API"],
     }
-    supported_report = enforce_grounded_report_content(supported, supported_sources)
-    assert supported_report.removed_technical_claims == ()
+    supported_removed = enforce_grounded_report_content(supported, supported_sources)
+    assert supported_removed == ()
     assert supported["technicalDetails"]["operatingSystems"] == ["Linux"]
     assert supported["technicalDetails"]["dependencies"] == ["PostgreSQL 15"]
     assert "PostgreSQL 15" in supported["technicalDetails"]["architecture"]

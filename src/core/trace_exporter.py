@@ -228,14 +228,12 @@ def new_trace(
         "source_revision": resolve_source_revision(),
         "claim_attribution_schema_version": CLAIM_ATTRIBUTION_SCHEMA_VERSION_INT,
         "evidence_admissibility_schema_version": EVIDENCE_ADMISSIBILITY_SCHEMA_VERSION_INT,
-        # Processing stages
         "stages": {
             "initialization": init_stage,
             "web_search": {},
             "quality_validation": {},
             "completion": {},
         },
-        # Results storage
         "threat_characteristics": None,
         "final_guidance": "",
         "web_search_sources": [],
@@ -276,12 +274,10 @@ def finalize_trace(
         total_duration = max(0.0, (completed_at - trace["start_time"]).total_seconds())
     trace["processing_time_ms"] = int(total_duration * 1000)
 
-    # Auto-flag problematic traces
     is_flagged, flag_reasons = _check_for_flags(trace)
     trace["is_flagged"] = is_flagged
     trace["flag_reasons"] = flag_reasons
 
-    # Clean up internal fields
     trace_for_export = trace.copy()
     trace_for_export.pop("start_time", None)
     trace_for_export.pop("_start_mono", None)
@@ -290,7 +286,6 @@ def finalize_trace(
         for name, stage_data in trace["stages"].items()
     }
 
-    # Convert datetime objects to ISO strings
     _serialize_datetimes(trace_for_export)
     return trace_for_export
 
@@ -333,12 +328,10 @@ def project_trace(run: GenerationRun) -> Dict[str, Any]:
         trace["final_guidance"] = run.final_guidance
         if run.validator_sources:
             trace["web_search_sources"] = run.validator_sources
-    completed_mono = run.completed_mono if run.completed_mono is not None else run.error_mono
-    return finalize_trace(trace, run.completed_at or started_at, completed_mono=completed_mono)
+    return finalize_trace(trace, run.completed_at or started_at, completed_mono=run.completed_mono)
 
 
 def _infer_threat_type(characteristics: Dict) -> str:
-    """Infer threat type from characteristics"""
     category = characteristics.get("category", "").lower()
 
     threat_type_mapping = {
@@ -374,19 +367,11 @@ def _check_for_flags(trace: Dict[str, Any]) -> tuple:
     """Check if trace should be flagged for review"""
     flags = []
 
-    # Check for processing errors
     if trace.get("errors"):
         flags.append("processing_errors")
 
-    # Check for insufficient guidance
     final_guidance = trace.get("final_guidance", "").strip()
     if not final_guidance or len(final_guidance) < 100:
         flags.append("insufficient_guidance")
 
     return len(flags) > 0, flags
-
-
-def get_trace_exporter(export_dir: str = "./traces") -> TraceExporter:
-    """Create an exporter whose lifecycle is owned by one generator instance."""
-
-    return TraceExporter(export_dir)

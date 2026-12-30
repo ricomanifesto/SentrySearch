@@ -184,10 +184,6 @@ def _v4_or_v5_profile(*, version: str, valid_sha: bool = True) -> dict[str, Any]
 
 def test_synthesis_gate_state_machine_classifies_all_failure_kinds():
     assert (
-        classify_synthesis_failure(ValueError("bad json"), is_parse_error=True)
-        is SynthesisFailureKind.SCHEMA_VALIDATION_FAILED
-    )
-    assert (
         classify_synthesis_failure(
             EvidenceCoverageError("Generated report used the retained parallel evidence shape"),
             legacy_parallel_map=True,
