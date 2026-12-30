@@ -150,15 +150,20 @@ def test_async_routes_offload_blocking_storage_work_concurrently(  # noqa: C901 
                 ]
             )
 
-        def append_report_disposition(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
-            return {
-                "id": "event-1",
-                "disposition": "accepted",
-                "note": "Checked.",
-                "evaluation_attempt": 1,
-                "created_at": datetime(2026, 8, 15, 12, 0, tzinfo=timezone.utc),
-                "is_current": True,
-            }
+        def append_report_disposition(
+            self, *_args: Any, **_kwargs: Any
+        ) -> tuple[dict[str, Any], bool]:
+            return (
+                {
+                    "id": "event-1",
+                    "disposition": "accepted",
+                    "note": "Checked.",
+                    "evaluation_attempt": 1,
+                    "created_at": datetime(2026, 8, 15, 12, 0, tzinfo=timezone.utc),
+                    "is_current": True,
+                },
+                False,
+            )
 
         def has_runtime_dispatch(self, _report_id: str) -> bool:
             return False

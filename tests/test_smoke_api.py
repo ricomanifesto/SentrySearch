@@ -304,7 +304,7 @@ def test_create_report_starts_background_job_without_synchronous_generation(monk
     class Generator:
         enable_quality_control = True
 
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
+        def get_threat_intelligence(self, tool_name: str, progress_callback=None, **_context):
             nonlocal generation_called
             generation_called = True
             return {"tool_name": tool_name}
@@ -406,14 +406,17 @@ def test_analyst_disposition_endpoint_appends_current_evaluation_judgment(monkey
 
     def append_report_disposition(report_id, **kwargs):
         calls.append((report_id, kwargs))
-        return {
-            "id": "event-1",
-            "disposition": "accepted",
-            "note": "Sources checked.",
-            "evaluation_attempt": 2,
-            "created_at": datetime(2026, 8, 14, 12, tzinfo=timezone.utc),
-            "is_current": True,
-        }
+        return (
+            {
+                "id": "event-1",
+                "disposition": "accepted",
+                "note": "Sources checked.",
+                "evaluation_attempt": 2,
+                "created_at": datetime(2026, 8, 14, 12, tzinfo=timezone.utc),
+                "is_current": True,
+            },
+            False,
+        )
 
     monkeypatch.setattr(
         api_main.report_service,
@@ -442,6 +445,8 @@ def test_analyst_disposition_endpoint_appends_current_evaluation_judgment(monkey
                 "note": "Sources checked.",
                 "reviewer_user_id": "analyst-user",
                 "owner_user_id": "analyst-user",
+                "idempotency_key": None,
+                "return_replayed": True,
             },
         )
     ]
@@ -585,7 +590,7 @@ def test_report_create_normalizes_target_whitespace(target):
 
 def test_background_generation_marks_failed_without_leaking_detail(monkeypatch):
     class FailingGenerator:
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
+        def get_threat_intelligence(self, tool_name: str, progress_callback=None, **_context):
             return {"error": f"provider key leaked for {tool_name}"}
 
     monkeypatch.setattr(api_main, "ThreatProfileGenerator", FailingGenerator)
@@ -722,7 +727,7 @@ def test_background_evaluation_does_not_swallow_an_interrupt(monkeypatch, error)
 
 def test_report_artifact_generation_raises_for_runtime_without_marking_terminal(monkeypatch):
     class FailingGenerator:
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
+        def get_threat_intelligence(self, tool_name: str, progress_callback=None, **_context):
             return {"error": f"provider detail for {tool_name}"}
 
     monkeypatch.setattr(api_main, "ThreatProfileGenerator", FailingGenerator)
@@ -792,7 +797,7 @@ def test_background_generation_maps_profile_to_storage_schema(monkeypatch):
     }
 
     class Generator:
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
+        def get_threat_intelligence(self, tool_name: str, progress_callback=None, **_context):
             if progress_callback:
                 progress_callback(
                     GenerationProgress(

@@ -13,7 +13,6 @@ from typing import Annotated, List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 
-# Load environment variables
 load_dotenv()
 
 from src.storage.report_service import (
@@ -51,7 +50,6 @@ from src.core.source_ledger import (
 )
 from src.core.research_plan import DEFAULT_RESEARCH, ResearchOptions
 from src.core.workspace_context import (
-    PriorWorkspaceContext,
     serialize_sibling_seed_bundle,
     validate_sibling_seed_context,
 )
@@ -135,11 +133,10 @@ class MonotonicStageProgressRecorder:
         report_id: str,
         *,
         generation_lease: GenerationLease | None = None,
-        initial_stage: GenerationStage = GenerationStage.QUEUED,
     ) -> None:
         self._report_id = report_id
         self._generation_lease = generation_lease
-        self.current_stage: GenerationStage = initial_stage
+        self.current_stage: GenerationStage = GenerationStage.QUEUED
 
     def record(self, update: GenerationProgress) -> bool:
         next_stage = next_monotonic_generation_stage(self.current_stage, update.stage)
@@ -210,7 +207,6 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-# Initialize FastAPI app
 app = FastAPI(
     title="SentrySearch API",
     description="Threat Intelligence Platform API",
@@ -220,7 +216,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS middleware for frontend integration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -241,7 +236,6 @@ app.add_middleware(
 )
 
 
-# Helper functions
 def get_pagination_params(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
@@ -399,14 +393,6 @@ def _optional_response(response: Response) -> Response:
     return response
 
 
-def reader_threat_distribution(user_id: Optional[str] = None) -> Dict[str, int]:
-    """Keep prohibited free-text labels out of aggregate reader surfaces."""
-    return scoped_threat_distribution(report_service, user_id=user_id)
-
-
-# API Routes
-
-
 @app.get("/")
 async def root():
     """Health check endpoint"""
@@ -451,9 +437,6 @@ async def readiness_check():
         database_connected=db_connected,
         schema_compatible=schema_compatible,
     ).to_response()
-
-
-# Report Management Endpoints
 
 
 @app.get("/api/reports", response_model=Dict[str, Any])
@@ -853,29 +836,16 @@ async def append_report_disposition(
             response.headers[IDEMPOTENCY_REPLAYED_HEADER] = "true" if replayed else "false"
 
     def _call_append_disposition() -> tuple[Dict[str, Any] | None, bool]:
-        if normalized_key is not None:
-            raw_result = report_service.append_report_disposition(
-                report_id,
-                disposition=request.disposition,
-                note=request.note,
-                reviewer_user_id=user.id,
-                owner_user_id=access_scope,
-                idempotency_key=normalized_key,
-                return_replayed=True,
-            )
-            if raw_result is None:
-                return None, False
-            if isinstance(raw_result, tuple):
-                return raw_result
-            return raw_result, False
-        raw_result = report_service.append_report_disposition(
+        result = report_service.append_report_disposition(
             report_id,
             disposition=request.disposition,
             note=request.note,
             reviewer_user_id=user.id,
             owner_user_id=access_scope,
+            idempotency_key=normalized_key,
+            return_replayed=True,
         )
-        return raw_result, False
+        return (None, False) if result is None else result
 
     try:
         access_scope = get_report_access_scope(user)
@@ -1078,11 +1048,6 @@ def _seed_request_to_raw(item: SiblingSeedItemRequest) -> Dict[str, Any]:
     return payload
 
 
-def load_prior_workspace_context(tool_name: str, user_id: str) -> PriorWorkspaceContext:
-    """Load bounded, orientation-only prior workspace reports; degrade gracefully on error."""
-    return report_jobs.load_prior_workspace_context(report_service, tool_name, user_id)
-
-
 def generate_report_artifact(
     report_id: str,
     tool_name: str,
@@ -1099,7 +1064,7 @@ def generate_report_artifact(
     generator: ThreatProfileGenerator | None = None
     progress_recorder = MonotonicStageProgressRecorder(report_id, generation_lease=generation_lease)
     try:
-        prior_context = load_prior_workspace_context(tool_name, user_id)
+        prior_context = report_jobs.load_prior_workspace_context(report_service, tool_name, user_id)
         seed_bundle, options = report_jobs.load_pending_context(
             report_service,
             report_id,
@@ -1114,18 +1079,13 @@ def generate_report_artifact(
         # narrative and source ledger hostage.
         generator.enable_quality_control = False
 
-        gen_kwargs: Dict[str, Any] = {
-            "tool_name": tool_name,
-            "progress_callback": progress_recorder,
-        }
-        if options != DEFAULT_RESEARCH:
-            gen_kwargs["research_options"] = options
-        if prior_context.reports:
-            gen_kwargs["prior_workspace_context"] = prior_context
-        if seed_bundle is not None and seed_bundle.admitted:
-            gen_kwargs["sibling_seed_bundle"] = seed_bundle
-
-        raw_profile = generator.get_threat_intelligence(**gen_kwargs)
+        raw_profile = generator.get_threat_intelligence(
+            tool_name,
+            progress_recorder,
+            prior_workspace_context=prior_context,
+            sibling_seed_bundle=seed_bundle,
+            research_options=options,
+        )
 
         if not raw_profile or "error" in raw_profile:
             raise ProfileOutputError("Generation returned no usable result")
@@ -1135,7 +1095,6 @@ def generate_report_artifact(
         # get_threat_intelligence returns the raw profile; map it onto the storage
         # schema (narrative, structured extraction, quality, tags) the way the record
         # view expects, rather than persisting the bare profile.
-        quality_data: Dict[str, Any] = {}
         elapsed_ms = profile.get("_processing_time_ms") or int((time.monotonic() - start) * 1000)
         category, threat_type = report_service.categorize_tool(tool_name, profile)
         threat_data = {
@@ -1145,16 +1104,16 @@ def generate_report_artifact(
         }
         preview = format_report_content_preview(threat_data)
         rendered_profile = dict(threat_data)
-        rendered_profile["_quality_assessment"] = quality_data
+        rendered_profile["_quality_assessment"] = {}
         report_data = {
             "id": report_id,
             "tool_name": tool_name,
             "category": category,
             "threat_type": threat_type,
-            "quality_score": quality_data.get("overall_score"),
+            "quality_score": None,
             "processing_time_ms": elapsed_ms,
             "threat_data": threat_data,
-            "quality_assessment": quality_data or None,
+            "quality_assessment": None,
             "generation_route": profile.get("_generation_route"),
             "research_route": profile.get("_research_route"),
             "synthesis_route": profile.get("_synthesis_route"),
@@ -1465,9 +1424,6 @@ async def delete_report(report_id: str, user: AuthenticatedUser = Depends(verify
         raise internal_server_error("Failed to delete report", e, report_id)
 
 
-# Search Endpoints
-
-
 @app.post("/api/search", response_model=Dict[str, Any])
 async def search_reports(
     filters: SearchFilters,
@@ -1598,9 +1554,6 @@ async def get_search_filters(user: AuthenticatedUser = Depends(verify_jwt_token)
         raise internal_server_error("Failed to get filters", e)
 
 
-# Admin Endpoints
-
-
 @app.post("/api/admin/update-categorizations")
 async def update_categorizations(user: AuthenticatedUser = Depends(verify_jwt_token)):
     """Admin endpoint to update report categorizations"""
@@ -1611,7 +1564,7 @@ async def update_categorizations(user: AuthenticatedUser = Depends(verify_jwt_to
 
         def _update_categorizations_sync() -> tuple[int, Dict[str, int]]:
             updated_count = report_service.update_existing_categorizations()
-            threat_stats = reader_threat_distribution()
+            threat_stats = scoped_threat_distribution(report_service)
             return updated_count, threat_stats
 
         updated_count, threat_stats = await run_in_threadpool(_update_categorizations_sync)
@@ -1624,9 +1577,6 @@ async def update_categorizations(user: AuthenticatedUser = Depends(verify_jwt_to
 
     except Exception as e:
         raise internal_server_error("Failed to update categorizations", e)
-
-
-# Analytics Endpoints
 
 
 @app.get("/api/analytics")

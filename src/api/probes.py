@@ -2,25 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import StrEnum
 from typing import Any, Dict
 
 from fastapi.responses import JSONResponse
-
-
-class ServiceHealthState(StrEnum):
-    """Explicit liveness states reported by /api/health."""
-
-    HEALTHY = "healthy"
-    DEGRADED = "degraded"
-    UNHEALTHY = "unhealthy"
-
-
-class ServiceReadinessState(StrEnum):
-    """Explicit deployment-readiness states reported by /api/ready."""
-
-    READY = "ready"
-    UNREADY = "unready"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,16 +31,15 @@ def derive_health_probe(
         return ServiceProbeResult(
             status_code=503,
             payload={
-                "status": ServiceHealthState.UNHEALTHY.value,
+                "status": "unhealthy",
                 "error": "Health check failed",
             },
         )
-    state = ServiceHealthState.HEALTHY if database_connected else ServiceHealthState.DEGRADED
     probe_time = (timestamp or datetime.now(timezone.utc)).isoformat()
     return ServiceProbeResult(
         status_code=200,
         payload={
-            "status": state.value,
+            "status": "healthy" if database_connected else "degraded",
             "database": "connected" if database_connected else "disconnected",
             "timestamp": probe_time,
         },
@@ -74,7 +57,7 @@ def derive_readiness_probe(
         return ServiceProbeResult(
             status_code=503,
             payload={
-                "status": ServiceReadinessState.UNREADY.value,
+                "status": "unready",
                 "error": "Readiness check failed",
             },
         )
@@ -82,7 +65,7 @@ def derive_readiness_probe(
         return ServiceProbeResult(
             status_code=503,
             payload={
-                "status": ServiceReadinessState.UNREADY.value,
+                "status": "unready",
                 "database": "disconnected",
             },
         )
@@ -90,14 +73,14 @@ def derive_readiness_probe(
         return ServiceProbeResult(
             status_code=503,
             payload={
-                "status": ServiceReadinessState.UNREADY.value,
+                "status": "unready",
                 "schema": "incompatible",
             },
         )
     return ServiceProbeResult(
         status_code=200,
         payload={
-            "status": ServiceReadinessState.READY.value,
+            "status": "ready",
             "database": "connected",
             "schema": "compatible",
         },

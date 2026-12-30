@@ -938,7 +938,7 @@ def test_generate_report_artifact_closes_generator_on_exit(monkeypatch, should_f
     class ClosingGenerator:
         enable_quality_control = True
 
-        def get_threat_intelligence(self, tool_name: str, progress_callback=None):
+        def get_threat_intelligence(self, tool_name: str, progress_callback=None, **_context):
             if should_fail:
                 return {"error": "synthetic failure"}
             return {

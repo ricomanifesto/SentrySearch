@@ -495,14 +495,17 @@ def test_disposition_note_admission_preserves_clean_report(monkeypatch, note):
     row = {**collection_report("retained"), "user_id": "reader"}
     original = deepcopy(row)
     service.get_report.return_value = row
-    service.append_report_disposition.return_value = {
-        "id": "event",
-        "disposition": "needs_revision",
-        "note": note,
-        "evaluation_attempt": 1,
-        "created_at": "2026-09-09T00:00:00Z",
-        "is_current": True,
-    }
+    service.append_report_disposition.return_value = (
+        {
+            "id": "event",
+            "disposition": "needs_revision",
+            "note": note,
+            "evaluation_attempt": 1,
+            "created_at": "2026-09-09T00:00:00Z",
+            "is_current": True,
+        },
+        False,
+    )
     monkeypatch.setattr(api, "report_service", service)
     user = AuthenticatedUser(user_id="reader", email="reader@example.com", metadata={})
     request = api.AnalystDispositionCreate(disposition="needs_revision", note=note)
