@@ -1014,3 +1014,62 @@ def test_reserve_report_creation_locks_via_do_update_before_for_update_and_clock
     assert "DO NOTHING" not in trace[0]
     assert trace[1] == "with_for_update"
     assert "clock_timestamp()" in trace[2]
+
+
+def test_release_backfill_reads_reports_together_and_writes_them_in_small_groups(
+    sqlite_manager, threat_profile_data
+):
+    """Writers are stopped during a release, so each extra trip per report is downtime."""
+    service = ReportStorageService.__new__(ReportStorageService)
+    service.db_manager = sqlite_manager
+    profile, sources = canonicalize_profile_sources(threat_profile_data)
+
+    def backfill(new_reports: int) -> tuple[int, int, dict[str, int]]:
+        with sqlite_manager.get_session() as session:
+            for _ in range(new_reports):
+                report = Report(
+                    id=str(uuid.uuid4()),
+                    tool_name="Example",
+                    category="malware",
+                    threat_type="loader",
+                    status="completed",
+                    evaluation_attempts=1,
+                    threat_data=profile,
+                    web_sources=sources,
+                    created_at=datetime.now(timezone.utc),
+                )
+                report.disposition_events.append(
+                    ReportDispositionEvent(
+                        id=str(uuid.uuid4()),
+                        evaluation_attempt=1,
+                        disposition="accepted",
+                        reviewer_user_id=ANALYST.id,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+                session.add(report)
+        reads: list[str] = []
+        saved_together: list[int] = []
+
+        def record(*args: Any) -> None:
+            _connection, _cursor, sql, parameters, _context, many = args
+            if sql.lstrip().startswith("SELECT"):
+                reads.append(sql)
+            elif sql.startswith("UPDATE reports"):
+                saved_together.append(len(parameters) if many else 1)
+
+        event.listen(sqlite_manager.engine, "before_cursor_execute", record)
+        try:
+            with sqlite_manager.get_session() as session:
+                summary = service.reconcile_reader_state(session=session, read_artifacts=False)
+        finally:
+            event.remove(sqlite_manager.engine, "before_cursor_execute", record)
+        return len(reads), max(saved_together), summary
+
+    few, _, first = backfill(2)
+    many, largest_write, second = backfill(25)
+
+    assert first["profile_row_updates"] == 2
+    assert second["profile_row_updates"] == 25
+    assert many == few
+    assert largest_write <= 10  # One flush of many large rows can take minutes to send.

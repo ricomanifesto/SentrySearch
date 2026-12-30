@@ -51,6 +51,17 @@ from .s3_manager import S3StorageManager
 
 logger = logging.getLogger(__name__)
 
+# Every collection a repair can rewrite. Artifacts already load this way by default.
+_WRITE_COLLECTIONS = (
+    selectinload(Report.profile_sources),
+    selectinload(Report.profile_claims),
+    selectinload(Report.claim_support),
+    selectinload(Report.indicator_observations),
+    selectinload(Report.source_observations),
+    selectinload(Report.findings),
+    selectinload(Report.tags),
+)
+
 
 class ReaderStateMaintenance:
     """Refresh projections on their writer transaction or reconcile existing reports."""
@@ -697,7 +708,12 @@ class ReaderStateMaintenance:
         self, session: Session, summary: Dict[str, int], *, read_artifacts: bool
     ) -> None:
         # The release transaction owns backfill and version publication.
-        reports = session.query(Report).yield_per(250)
+        # Load each batch's collections together: writers wait for every trip here.
+        reports = (
+            session.query(Report)
+            .options(*_WRITE_COLLECTIONS, selectinload(Report.disposition_events))
+            .yield_per(250)
+        )
         for row_number, row in enumerate(reports, start=1):
             # Legacy declarative models expose Column types to static
             # checkers; ORM instances carry the corresponding values.
@@ -706,7 +722,8 @@ class ReaderStateMaintenance:
             summary["artifact_policy_updates"] += self._reconcile_artifacts(
                 report, self._read_artifact_policy(report, read_artifacts=read_artifacts)
             )
-            if row_number % 250 == 0:
+            # Small flushes: one with many large rows takes the driver minutes to send.
+            if row_number % 10 == 0:
                 session.flush()
         session.flush()
 
@@ -800,13 +817,5 @@ class ReaderStateMaintenance:
         # Legacy Column-based models are dynamically typed at the ORM boundary.
         query = session.query(Report)
         if load_write_collections and callable(getattr(query, "options", None)):
-            query = query.options(
-                selectinload(Report.profile_sources),
-                selectinload(Report.profile_claims),
-                selectinload(Report.claim_support),
-                selectinload(Report.indicator_observations),
-                selectinload(Report.source_observations),
-                selectinload(Report.findings),
-                selectinload(Report.tags),
-            )
+            query = query.options(*_WRITE_COLLECTIONS)
         return query.filter(Report.id == report_id).with_for_update().first()

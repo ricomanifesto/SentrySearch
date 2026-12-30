@@ -27,7 +27,8 @@ transaction. A failed step rolls back the release. A concurrent migrator fails i
 database lock waits are limited to 3 seconds and individual statements to 60
 seconds. Re-running an applied revision checks it without repeating the backfill.
 
-Backfill reads in batches of 250 and flushes each batch, but commits once. The
+Backfill reads reports and their evidence rows in batches of 250 and flushes
+every 10 reports, but commits once. The
 transaction's WAL and total duration still scale with retained data. Statement
 limits are not a whole-release deadline; measure the dataset and use an operator
 deadline before a deployed migration. Never perform the release under live writers.
