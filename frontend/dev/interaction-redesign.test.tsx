@@ -8,6 +8,10 @@ import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
 import Landing from '../src/app/page';
+import Dashboard from '../src/app/dashboard/page';
+import ExportPage from '../src/app/export/page';
+import GeneratePage from '../src/app/generate/page';
+import Settings from '../src/app/settings/page';
 import SampleReport from '../src/app/sample/page';
 import ReportsPage from '../src/app/reports/page';
 import { AuthContext, type AuthContextType } from '../src/contexts/auth-context';
@@ -85,6 +89,100 @@ test('landing findings link directly to sample sources', () => {
   // Native fragment anchors from landing findings to sample sources remain direct <a> tags.
   assert.match(html, /<a\b[^>]*href="\/sample#source-S1"[^>]*>cobaltstrike\.com/);
   assert.match(html, /<a\b[^>]*href="\/sample#source-S3"[^>]*>cisa\.gov/);
+});
+
+test('landing hero and workspace headers lead with h1 without redundant eyebrows, and landing preview stays framed', () => {
+  const router = {
+    back() {},
+    forward() {},
+    refresh() {},
+    push() {},
+    replace() {},
+    prefetch() {},
+    bfcacheId: 'test',
+  };
+
+  const landingHtml = renderToStaticMarkup(
+    <AppRouterContext.Provider value={router}>
+      <AuthContext.Provider value={makeAuthValue()}>
+        <Landing />
+      </AuthContext.Provider>
+    </AppRouterContext.Provider>,
+  );
+
+  // Landing hero leads directly with <h1> and folds source-backed framing into the lead copy below.
+  assert.match(landingHtml, /<div class="landing-intro[^"]*"><h1\b/);
+  assert.match(landingHtml, /<\/h1><p\b[^>]*>Source-backed threat intelligence:/);
+
+  // Landing sample report preview retains its bordered translucent sheet across desktop breakpoints.
+  const asideMatch = landingHtml.match(/<aside\b[^>]*aria-label="Sample report preview"[^>]*>[\s\S]*?<\/aside>/);
+  assert.ok(asideMatch, 'Expected landing sample report preview aside');
+  const asideHtml = asideMatch[0];
+  assert.match(asideHtml, /rounded-lg/);
+  assert.match(asideHtml, /border-\[var\(--sheet-border\)\]/);
+  assert.match(asideHtml, /bg-\[var\(--sheet-bg\)\]/);
+  assert.match(asideHtml, /shadow-xs/);
+  assert.match(asideHtml, /backdrop-blur-xs/);
+  assert.doesNotMatch(
+    asideHtml,
+    /lg:border-0|lg:bg-transparent|lg:rounded-none|lg:backdrop-blur-none|lg:border-t|lg:px-0|lg:pl-3|lg:pr-0/,
+  );
+
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { staleTime: Infinity, retry: false, retryOnMount: false, refetchOnMount: false },
+    },
+  });
+  const authenticated = makeAuthValue({
+    user: {
+      id: 'analyst-1',
+      app_metadata: {},
+      aud: 'authenticated',
+      created_at: '2026-08-13T00:00:00Z',
+      email: 'analyst@example.com',
+      user_metadata: { name: 'Analyst' },
+    },
+  });
+
+  const renderAuthenticatedRoute = (pathname: string, element: React.ReactElement) =>
+    renderToStaticMarkup(
+      <AppRouterContext.Provider value={router}>
+        <PathnameContext.Provider value={pathname}>
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <AuthContext.Provider value={authenticated}>
+              <QueryClientProvider client={client}>{element}</QueryClientProvider>
+            </AuthContext.Provider>
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>,
+    );
+
+  try {
+    const routes = [
+      { pathname: '/dashboard', element: <Dashboard />, heading: 'Your intelligence workspace', removedEyebrow: 'Briefing' },
+      { pathname: '/export', element: <ExportPage />, heading: 'Intelligence handoff package', removedEyebrow: 'Analyst handoff' },
+      { pathname: '/generate', element: <GeneratePage />, heading: 'Generate a threat intelligence report', removedEyebrow: 'New investigation' },
+      { pathname: '/settings', element: <Settings />, heading: 'Account access', removedEyebrow: 'Session settings' },
+    ] as const;
+
+    for (const route of routes) {
+      const html = renderAuthenticatedRoute(route.pathname, route.element);
+      const headerMatch = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/);
+      assert.ok(headerMatch, `Expected <header> on ${route.pathname}`);
+      assert.match(
+        headerMatch[0],
+        new RegExp(`<header\\b[^>]*><h1\\b[^>]*>${route.heading}<\\/h1>`),
+        `Expected ${route.pathname} header to lead directly with <h1>`,
+      );
+      assert.doesNotMatch(
+        headerMatch[0],
+        new RegExp(`>${route.removedEyebrow}<`),
+        `Expected ${route.pathname} header to omit duplicate "${route.removedEyebrow}" eyebrow`,
+      );
+    }
+  } finally {
+    client.clear();
+  }
 });
 
 test('auth and generate fields use the shared field border and placeholder tokens', () => {
