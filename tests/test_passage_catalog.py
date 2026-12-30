@@ -1574,3 +1574,32 @@ def test_ambiguous_labels_and_unrecognized_instructions_get_no_field_suggestion(
 )
 def test_explicit_directives_and_observations_still_get_field_suggestions(passage, field):
     assert ledger.passage_field_cues(passage) == (field,)
+
+
+def test_a_page_is_split_into_passages_once(monkeypatch):
+    """Offering and checking passages asks about the same captured page over and over."""
+    pages = [
+        " ".join(f"Page {page} record {i} appeared on the host." for i in range(120))
+        for page in range(12)
+    ]
+    scans = []
+    sentence_break = ledger._SENTENCE_BREAK
+
+    class CountedBreak:
+        split = staticmethod(sentence_break.split)
+
+        @staticmethod
+        def finditer(text):
+            scans.append(text)
+            return sentence_break.finditer(text)
+
+    monkeypatch.setattr(ledger, "_SENTENCE_BREAK", CountedBreak)
+    ledger._passage_boundaries.cache_clear()
+    sources = [_source(text, f"S{index}") for index, text in enumerate(pages, 1)]
+    catalog = ledger.passage_catalog(sources)
+    for index, text in enumerate(pages, 1):
+        assert catalog[f"S{index}"]
+        for passage in catalog[f"S{index}"].values():
+            # A capture is read back as a new string, so identity must not matter.
+            assert ledger.source_passage("".join(list(text)), passage) == passage
+    assert sorted(scans) == sorted(pages)

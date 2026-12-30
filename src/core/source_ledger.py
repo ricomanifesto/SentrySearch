@@ -8,6 +8,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from enum import StrEnum
+from functools import lru_cache
 from hashlib import sha256
 import json
 import logging
@@ -561,7 +562,7 @@ def introduces_qualified_section(block: str) -> bool:
     return (last.endswith(":") and has_heading_qualifier(last)) or _qualified_list_heading(last)
 
 
-def _list_heading_start(snapshot: str, boundaries: list[int], left: int) -> int:
+def _list_heading_start(snapshot: str, boundaries: tuple[int, ...], left: int) -> int:
     """Walk back over consecutive numbered or bulleted items to their heading."""
     marked = _LIST_MARKER.match(snapshot, boundaries[left])
     heading = left
@@ -594,7 +595,10 @@ def _bounded_support_excerpt(
     return sentences.pop()
 
 
-def _passage_boundaries(snapshot: str) -> list[int]:
+# Every passage offered or checked needs the boundaries of its page, up to a thousand
+# times per report. The limit covers the pages of a few reports at once, 12,000 characters each.
+@lru_cache(maxsize=64)
+def _passage_boundaries(snapshot: str) -> tuple[int, ...]:
     # In flattened lists, a numbered marker may follow arbitrary delimiters
     # or only whitespace. Its period belongs to the item, never a sentence end.
     boundaries = [0]
@@ -646,7 +650,7 @@ def _passage_boundaries(snapshot: str) -> list[int]:
                 continue
         boundaries.append(match.end())
     boundaries.append(len(snapshot))
-    return boundaries
+    return tuple(boundaries)
 
 
 def source_passage(snapshot: str, excerpt: str) -> str | None:
