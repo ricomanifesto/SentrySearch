@@ -20,7 +20,16 @@ ALL_OPERATORS: frozenset[str] = LEAF_OPERATORS | COMBINATOR_OPERATORS
 
 VALID_PARENT_CONTEXTS: frozenset[str] = frozenset({"iis_w3wp", "windows_service", "linux_server"})
 
-_REGEX_ANCHOR_RE = re.compile(r"\\b|\\B|\^|\$|\(\?<[!=]|\(\?[!=]")
+# Regex syntax that is not literal text: character classes, escapes such as \b or
+# \x41, group openings, counted repeats and repeated wildcards.
+_REGEX_SYNTAX_RE = re.compile(
+    r"\[\^?\]?(?:\\.|[^\]\\])*\]"
+    r"|\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[A-Za-z0-9])"
+    r"|\(\?(?:P?<\w+>|P=\w+|<?[=!]|>|[A-Za-z-]*[:)])"
+    r"|\{[0-9]*,?[0-9]*\}"
+    r"|\.(?=[*+?{])"
+    r"|\\(?P<literal>.)"
+)
 _REGEX_LITERAL_SEGMENT_RE = re.compile(r"[A-Za-z0-9._:/-]{2,}")
 _SLUG_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -532,6 +541,25 @@ class _PositiveLeafToken:
     token: str
     case_sensitive: bool
     op: str
+    leaf: DetectionPredicate
+
+    def matches_inside_words(self) -> bool:
+        """Return whether the leaf still matches its token as part of a longer word.
+
+        A bounded regex such as ``\\btoken\\b`` does not. Punctuation at the edge of
+        a token already ends a word, so only word characters are extended.
+        """
+
+        first, last = self.token[0], self.token[-1]
+        probes = [f"x{self.token}"] if first.isalnum() or first == "_" else []
+        if last.isalnum() or last == "_":
+            probes.append(f"{self.token}x")
+        return any(self.leaf.matches({self.field: probe}) for probe in probes)
+
+
+def _regex_literal_segments(pattern: str) -> list[str]:
+    text = _REGEX_SYNTAX_RE.sub(lambda match: match["literal"] or " ", pattern)
+    return _REGEX_LITERAL_SEGMENT_RE.findall(text)
 
 
 def _collect_positive_tokens(predicate: DetectionPredicate) -> list[_PositiveLeafToken]:
@@ -553,21 +581,21 @@ def _collect_positive_tokens(predicate: DetectionPredicate) -> list[_PositiveLea
                     token=predicate.value,
                     case_sensitive=predicate.case_sensitive,
                     op=predicate.op,
+                    leaf=predicate,
                 )
             ]
         return []
 
     if predicate.op == "regex":
-        if _REGEX_ANCHOR_RE.search(predicate.value):
-            return []
         tokens: list[_PositiveLeafToken] = []
-        for segment in _REGEX_LITERAL_SEGMENT_RE.findall(predicate.value):
+        for segment in _regex_literal_segments(predicate.value):
             tokens.append(
                 _PositiveLeafToken(
                     field=predicate.field,
                     token=segment,
                     case_sensitive=predicate.case_sensitive,
                     op=predicate.op,
+                    leaf=predicate,
                 )
             )
         return tokens
@@ -579,6 +607,7 @@ def _collect_positive_tokens(predicate: DetectionPredicate) -> list[_PositiveLea
                 token=predicate.value,
                 case_sensitive=predicate.case_sensitive,
                 op=predicate.op,
+                leaf=predicate,
             )
         ]
     return []
@@ -649,6 +678,7 @@ def generate_fp_traps(
     default_parent = _default_parent_for_rule(rule, parent_context)
     non_target_parent = _non_target_parent(parent_context)
     traps: list[CorpusSample] = []
+    candidates: list[CorpusSample] = []
     seen_ids: set[str] = set()
 
     def _add_trap(
@@ -657,10 +687,7 @@ def generate_fp_traps(
         event: dict[str, str],
         trap_reason: str,
     ) -> None:
-        if sample_id in seen_ids:
-            return
-        seen_ids.add(sample_id)
-        traps.append(
+        candidates.append(
             CorpusSample(
                 sample_id=sample_id,
                 label=label,
@@ -672,6 +699,10 @@ def generate_fp_traps(
         )
 
     for leaf in tokens:
+        candidates.clear()
+        # The generic traps set the token between hyphens or on its own. A bounded
+        # regex is meant to match it there, so they would not show a real collision.
+        bounded = leaf.op == "regex" and not leaf.matches_inside_words()
         lower = leaf.token.casefold()
         slug = _slugify(leaf.token)
         matched_known = False
@@ -844,7 +875,7 @@ def generate_fp_traps(
             )
 
         # General morphological affix & case-collision traps for positive contains / unanchored regex
-        if leaf.op in {"contains", "regex"} and not matched_known:
+        if leaf.op in {"contains", "regex"} and not matched_known and not bounded:
             token_title = (
                 f"{leaf.token[0].upper()}{leaf.token[1:]}"
                 if len(leaf.token) > 1
@@ -887,7 +918,7 @@ def generate_fp_traps(
                 )
 
         # Parent-process isolation trap whenever the rule omits required_parent_images
-        if not rule.required_parent_images:
+        if not rule.required_parent_images and not bounded:
             _add_trap(
                 f"trap-{rule.rule_id}-parent-isolation-{slug}",
                 f"Benign administrative process under {non_target_parent} referencing '{leaf.token}'",
@@ -899,6 +930,14 @@ def generate_fp_traps(
                 ),
                 f"parent_isolation:missing_required_parent:{slug}",
             )
+
+        # Only real matching can tell whether a regex collides with any of these.
+        if leaf.op == "regex" and not any(leaf.leaf.matches(trap.event) for trap in candidates):
+            continue
+        for trap in candidates:
+            if trap.sample_id not in seen_ids:
+                seen_ids.add(trap.sample_id)
+                traps.append(trap)
 
     return tuple(traps)
 
@@ -998,7 +1037,9 @@ def _build_hardening_recommendations(
     ):
         recommendations.append(
             "Replace broad substring contains/unanchored regex matching with word-boundary "
-            r"(\b) or anchored regex predicates and enable case_sensitive=true where token casing is fixed."
+            r"(\b) or anchored regex predicates and enable case_sensitive=true where token casing is fixed. "
+            r"A hyphen also counts as a word boundary, so require whitespace, such as (?:^|\s), around "
+            "a token that appears inside option names."
         )
 
     if any(

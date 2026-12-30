@@ -387,3 +387,86 @@ def test_offline_cli_reports_a_leaf_without_a_value(tmp_path: Path):
     assert result.stderr == (
         "Error: Leaf operator 'contains' on 'command_line' requires a string 'value'\n"
     )
+
+
+def _regex_hits(pattern: str, *, case_sensitive: bool = False) -> set[str]:
+    rule = DetectionRule(
+        rule_id="regex-rule",
+        title="Regex rule",
+        predicate=DetectionPredicate(
+            op="regex", field="command_line", value=pattern, case_sensitive=case_sensitive
+        ),
+        required_parent_images=("w3wp.exe",),
+    )
+    result = evaluate_rule_suite([rule], parent_context="iis_w3wp").results[0]
+    return {str(hit.trap_reason).rsplit(":", 1)[0] for hit in result.false_positive_hits}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reason"),
+    [
+        (r"RCE:[^.]*", "substring_collision"),
+        (r"^.*RCE:", "substring_collision"),
+        (r"iwr[^.]*", "substring_collision"),
+        (r"cmd.*$", "substring_collision"),
+        (r"-enc[^ ]", "substring_collision"),
+        (r"(?!safe)eval", "morphological_affix:identifier"),
+        (r"eval[^.]*", "morphological_affix:identifier"),
+        (r"eval\b", "morphological_affix:cli_option"),
+        (r"\beval", "morphological_affix:cli_option"),
+        (r"mimikatz|\blsass\b", "morphological_affix:identifier"),
+        (r"loader\.exe[^/]*", "morphological_affix:cli_option"),
+        # A hyphen is a word boundary, so this one really matches --whoami-context.
+        (r"\bwhoami\b", "substring_collision"),
+    ],
+)
+def test_an_anchor_elsewhere_in_a_broad_regex_does_not_hide_its_collisions(pattern, reason):
+    assert reason in _regex_hits(pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\bRCE:",
+        r"(?:^|\s)RCE:",
+        r"(?:^|\s)whoami(?:\s|$)",
+        r"(?:^|\s)-enc(?:\s|$)",
+        r"\beval\b",
+        r"\beval:",
+        r"(?<!\w)eval(?!\w)",
+        r"\bloader\.exe\b",
+        r"^eval\s",
+    ],
+)
+@pytest.mark.parametrize("case_sensitive", [True, False])
+def test_a_bounded_regex_has_no_false_alarms(pattern, case_sensitive):
+    assert _regex_hits(pattern, case_sensitive=case_sensitive) == set()
+
+
+def test_a_bounded_regex_needs_no_parent_scope_but_a_broad_one_does():
+    def reasons(pattern: str) -> list[str]:
+        predicate = DetectionPredicate(op="regex", field="command_line", value=pattern)
+        rule = DetectionRule(rule_id="unscoped", title="Unscoped", predicate=predicate)
+        return [str(trap.trap_reason) for trap in generate_fp_traps(rule)]
+
+    assert reasons(r"\beval\b") == []
+    assert "parent_isolation:missing_required_parent:eval" in reasons(r"eval[^.]*")
+
+
+def test_a_bounded_regex_does_not_hide_a_broad_match_in_another_field():
+    rule = DetectionRule(
+        rule_id="mixed",
+        title="Bounded command line with a broad script block",
+        predicate=DetectionPredicate(
+            op="any_of",
+            children=(
+                DetectionPredicate(op="regex", field="command_line", value=r"(?:^|\s)cmd(?:\s|$)"),
+                DetectionPredicate(op="contains", field="script_block", value="cmd"),
+            ),
+        ),
+        required_parent_images=("w3wp.exe",),
+    )
+
+    hits = evaluate_rule_suite([rule]).results[0].false_positive_hits
+
+    assert "substring_collision:cmd_vs_sqlcmd" in {hit.trap_reason for hit in hits}
