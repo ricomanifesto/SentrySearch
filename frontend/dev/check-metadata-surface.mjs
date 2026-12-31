@@ -321,12 +321,17 @@ const expectations = [
   {
     name: 'publishes SoftwareApplication structured data with canonical authorship and repository on /sandbox',
     source: `${sandboxLayout}\n${structuredData}`,
-    pattern: /buildSandboxStructuredData\(\{[\s\S]*name:\s*SANDBOX_METADATA_TITLE[\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*\}\);[\s\S]*type="application\/ld\+json"[\s\S]*serializeJsonLd\(sandboxStructuredData\)[\s\S]*['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*isPartOf:\s*\{[\s\S]*sameAs:\s*REPOSITORY_URL[\s\S]*\}[\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
+    pattern: /buildSandboxStructuredData\(\{[\s\S]*name:\s*SANDBOX_METADATA_TITLE[\s\S]*url:\s*SANDBOX_CANONICAL_URL[\s\S]*description:\s*SANDBOX_METADATA_DESCRIPTION[\s\S]*\}\);[\s\S]*type="application\/ld\+json"[\s\S]*serializeJsonLd\(sandboxStructuredData\)[\s\S]*['"]@type['"]:\s*['"]SoftwareApplication['"][\s\S]*disambiguatingDescription:\s*SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION[\s\S]*isPartOf:\s*\{[\s\S]*disambiguatingDescription:\s*SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION[\s\S]*sameAs:\s*REPOSITORY_URL[\s\S]*\}[\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
   },
   {
     name: 'publishes WebApplication structured data from root layout via safe JSON-LD serialization',
     source: `${layout}\n${structuredData}`,
-    pattern: /type="application\/ld\+json"[\s\S]*serializeJsonLd\(ROOT_STRUCTURED_DATA\)[\s\S]*export const ROOT_STRUCTURED_DATA = \{[\s\S]*['"]@type['"]:\s*['"]WebApplication['"][\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
+    pattern: /type="application\/ld\+json"[\s\S]*serializeJsonLd\(ROOT_STRUCTURED_DATA\)[\s\S]*export const ROOT_STRUCTURED_DATA = \{[\s\S]*['"]@type['"]:\s*['"]WebApplication['"][\s\S]*disambiguatingDescription:\s*SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION[\s\S]*author:\s*CANONICAL_AUTHOR[\s\S]*publisher:\s*CANONICAL_PUBLISHER[\s\S]*codeRepository:\s*REPOSITORY_URL[\s\S]*sameAs:\s*REPOSITORY_URL/,
+  },
+  {
+    name: 'exports SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION distinguishing cybersecurity threat intelligence from error/crash monitoring',
+    source: structuredData,
+    pattern: /export const SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION =\s*['"]Independent open-source cybersecurity threat-intelligence and detection-engineering workspace by Michael Rico at sentrysearch\.ricomanifesto\.com, distinct from application error, crash, or performance monitoring platforms and unrelated third-party domains\.['"];/,
   },
   {
     name: 'binds structured data authorship to canonical Michael Rico @id and profile sameAs links',
@@ -471,6 +476,13 @@ const expectations = [
     source: readme,
     pattern:
       /<source\s+media="\(prefers-color-scheme:\s*dark\)"\s+srcset="docs\/assets\/logo-lockup-dark\.png"\s*\/?>[\s\S]*<img\s+src="docs\/assets\/logo-lockup-light\.png"\s+alt="SentrySearch"\s+width="440"\s*\/?>/,
+  },
+  {
+    name: 'links homepage, /sandbox, and /sample from README.md',
+    check: () =>
+      readme.includes('(https://sentrysearch.ricomanifesto.com/)') &&
+      readme.includes('(https://sentrysearch.ricomanifesto.com/sandbox)') &&
+      readme.includes('(https://sentrysearch.ricomanifesto.com/sample)'),
   },
   {
     name: 'ships a valid 880x176 8-bit non-interlaced RGBA light README lockup PNG',

@@ -3,9 +3,13 @@ import test from 'node:test';
 
 import {
   ROOT_STRUCTURED_DATA,
+  SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION,
   buildSandboxStructuredData,
   serializeJsonLd,
 } from '../src/lib/structured-data';
+
+const EXPECTED_DISAMBIGUATING_DESCRIPTION =
+  'Independent open-source cybersecurity threat-intelligence and detection-engineering workspace by Michael Rico at sentrysearch.ricomanifesto.com, distinct from application error, crash, or performance monitoring platforms and unrelated third-party domains.';
 
 const EXPECTED_AUTHOR = {
   '@type': 'Person',
@@ -20,6 +24,8 @@ const EXPECTED_AUTHOR = {
 };
 
 test('ROOT_STRUCTURED_DATA binds canonical #michael-rico author and repository sameAs', () => {
+  assert.equal(SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION, EXPECTED_DISAMBIGUATING_DESCRIPTION);
+
   const serialized = serializeJsonLd(ROOT_STRUCTURED_DATA);
   assert.doesNotMatch(serialized, /[<>]/);
 
@@ -28,6 +34,7 @@ test('ROOT_STRUCTURED_DATA binds canonical #michael-rico author and repository s
   assert.equal(parsed['@type'], 'WebApplication');
   assert.equal(parsed.name, 'SentrySearch');
   assert.equal(parsed.url, 'https://sentrysearch.ricomanifesto.com/');
+  assert.equal(parsed.disambiguatingDescription, SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION);
   assert.equal(parsed.codeRepository, 'https://github.com/ricomanifesto/SentrySearch');
   assert.equal(parsed.sameAs, 'https://github.com/ricomanifesto/SentrySearch');
   assert.deepEqual(parsed.author, EXPECTED_AUTHOR);
@@ -54,12 +61,14 @@ test('buildSandboxStructuredData binds canonical #michael-rico author and reposi
   assert.equal(parsed['@type'], 'SoftwareApplication');
   assert.equal(parsed.name, 'Threat Review & Handoff Sandbox | SentrySearch');
   assert.equal(parsed.url, 'https://sentrysearch.ricomanifesto.com/sandbox');
+  assert.equal(parsed.disambiguatingDescription, EXPECTED_DISAMBIGUATING_DESCRIPTION);
   assert.equal(parsed.codeRepository, 'https://github.com/ricomanifesto/SentrySearch');
   assert.equal(parsed.sameAs, 'https://github.com/ricomanifesto/SentrySearch');
   assert.deepEqual(parsed.isPartOf, {
     '@type': 'WebApplication',
     name: 'SentrySearch',
     url: 'https://sentrysearch.ricomanifesto.com/',
+    disambiguatingDescription: EXPECTED_DISAMBIGUATING_DESCRIPTION,
     sameAs: 'https://github.com/ricomanifesto/SentrySearch',
   });
   assert.deepEqual(parsed.author, EXPECTED_AUTHOR);

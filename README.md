@@ -7,9 +7,9 @@
   </picture>
 </div>
 
-SentrySearch researches a malware family, attack tool, or exposed technology and saves the result as a source-backed threat profile.
+SentrySearch is an independent open-source cybersecurity threat-intelligence and detection-engineering workspace that researches a malware family, attack tool, or exposed technology and saves the result as a source-backed threat profile.
 
-**[Open SentrySearch](https://sentrysearch.ricomanifesto.com)**
+**[Open SentrySearch](https://sentrysearch.ricomanifesto.com/)** · **[Interactive Review Sandbox](https://sentrysearch.ricomanifesto.com/sandbox)** · **[Public Sample Report](https://sentrysearch.ricomanifesto.com/sample)**
 
 ## What You Can Do
 

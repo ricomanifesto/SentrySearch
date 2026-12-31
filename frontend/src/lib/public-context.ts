@@ -1,6 +1,10 @@
 import { portableCitations } from './portable-markdown';
 import { SAMPLE_REPORT } from './sample-report';
-import { CANONICAL_AUTHOR, REPOSITORY_URL } from './structured-data';
+import {
+  CANONICAL_AUTHOR,
+  REPOSITORY_URL,
+  SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION,
+} from './structured-data';
 
 export const SITE_ORIGIN = 'https://sentrysearch.ricomanifesto.com';
 export const NEWSLETTER_URL = 'https://newsletter.ricomanifesto.com/';
@@ -50,6 +54,8 @@ export function buildLlmsTxt(): string {
     '# SentrySearch',
     '',
     '> Source-backed threat intelligence profiles for malware, attack tools, and targeted technologies, with structured detection guidance, forensic artifacts, mitigations, and inspectable source evidence.',
+    '',
+    '> Scope and authorship: Independent open-source cybersecurity threat-intelligence and detection-engineering workspace by Michael Rico (https://ricomanifesto.com/), hosted at https://sentrysearch.ricomanifesto.com/ with source code at https://github.com/ricomanifesto/SentrySearch. Distinct from application error, crash, or performance monitoring platforms and unrelated third-party domains.',
     '',
     '## Public Surfaces',
     '',
@@ -106,6 +112,7 @@ export function buildSampleReportMarkdown(): string {
     '',
     `- author: [${CANONICAL_AUTHOR.name}](${CANONICAL_AUTHOR.url})`,
     `- source_repository: ${REPOSITORY_URL}`,
+    `- product_scope: ${SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION}`,
     `- canonical_html_url: ${SITE_ORIGIN}/sample`,
     `- canonical_markdown_url: ${SITE_ORIGIN}/sample.md`,
     `- report_id: ${report.id}`,

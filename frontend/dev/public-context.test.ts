@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import nextConfig from '../next.config';
 import { buildLlmsTxt, buildSampleReportMarkdown } from '../src/lib/public-context';
+import { SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION } from '../src/lib/structured-data';
 import {
   GET as getLlmsTxt,
   dynamic as llmsDynamic,
@@ -59,6 +60,29 @@ test('buildLlmsTxt publishes canonical links, evidence boundaries, and workspace
   assert.match(text, /binary criterion/i);
   assert.ok(
     text.includes(
+      [
+        '# SentrySearch',
+        '',
+        '> Source-backed threat intelligence profiles for malware, attack tools, and targeted technologies, with structured detection guidance, forensic artifacts, mitigations, and inspectable source evidence.',
+        '',
+        '> Scope and authorship: Independent open-source cybersecurity threat-intelligence and detection-engineering workspace by Michael Rico (https://ricomanifesto.com/), hosted at https://sentrysearch.ricomanifesto.com/ with source code at https://github.com/ricomanifesto/SentrySearch. Distinct from application error, crash, or performance monitoring platforms and unrelated third-party domains.',
+      ].join('\n'),
+    ),
+    'Expected llms.txt to include plain-ASCII scope and authorship disclosure under the opening blockquote',
+  );
+  assert.match(text, /cybersecurity threat-intelligence and detection-engineering workspace/i);
+  assert.match(
+    text,
+    /distinct from application error, crash, or performance monitoring platforms/i,
+  );
+  assert.ok(!text.includes('\u2014'), 'Expected llms.txt to omit em-dashes');
+  assert.equal(
+    Array.from(text).some((ch) => ch.charCodeAt(0) > 0x7f),
+    false,
+    'Expected llms.txt to use plain ASCII characters only',
+  );
+  assert.ok(
+    text.includes(
       '- Only `/`, `/sample`, `/sample.md`, `/sandbox`, `/llms.txt`, `/robots.txt`, and `/sitemap.xml` are exposed without authentication.',
     ),
     'Expected llms.txt Workspace Isolation to include /sandbox',
@@ -93,11 +117,23 @@ test('buildSampleReportMarkdown emits portable citations and truthful abridged f
         '',
         '- author: [Michael Rico](https://ricomanifesto.com/)',
         '- source_repository: https://github.com/ricomanifesto/SentrySearch',
+        `- product_scope: ${SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION}`,
         '- canonical_html_url: https://sentrysearch.ricomanifesto.com/sample',
         '- canonical_markdown_url: https://sentrysearch.ricomanifesto.com/sample.md',
       ].join('\n'),
     ),
-    'Expected Sample Record Metadata to open with author, source_repository, and canonical URLs',
+    'Expected Sample Record Metadata to open with author, source_repository, product_scope, and canonical URLs',
+  );
+  assert.match(markdown, /cybersecurity threat-intelligence and detection-engineering workspace/i);
+  assert.match(
+    markdown,
+    /distinct from application error, crash, or performance monitoring platforms/i,
+  );
+  assert.ok(!markdown.includes('\u2014'), 'Expected sample.md to omit em-dashes');
+  assert.equal(
+    Array.from(markdown).some((ch) => ch.charCodeAt(0) > 0x7f),
+    false,
+    'Expected sample.md to use plain ASCII characters only',
   );
   assert.equal(markdown.match(/^# Cobalt Strike$/gm)?.length, 1);
 });

@@ -1,5 +1,7 @@
 export const CANONICAL_AUTHOR_ID = 'https://ricomanifesto.com/#michael-rico';
 export const REPOSITORY_URL = 'https://github.com/ricomanifesto/SentrySearch';
+export const SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION =
+  'Independent open-source cybersecurity threat-intelligence and detection-engineering workspace by Michael Rico at sentrysearch.ricomanifesto.com, distinct from application error, crash, or performance monitoring platforms and unrelated third-party domains.';
 
 export const CANONICAL_AUTHOR_SAME_AS = [
   'https://github.com/ricomanifesto',
@@ -28,6 +30,7 @@ export const ROOT_STRUCTURED_DATA = {
   url: 'https://sentrysearch.ricomanifesto.com/',
   description:
     'SentrySearch turns scattered threat research into source-backed security profiles for malware, attack tools, and targeted technologies, with persistent reports, report-library search, and detection guidance in one workspace.',
+  disambiguatingDescription: SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION,
   applicationCategory: 'SecurityApplication',
   operatingSystem: 'Web',
   author: CANONICAL_AUTHOR,
@@ -47,6 +50,7 @@ export function buildSandboxStructuredData(params: {
     name: params.name,
     url: params.url,
     description: params.description,
+    disambiguatingDescription: SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION,
     applicationCategory: 'SecurityApplication',
     operatingSystem: 'Web',
     isAccessibleForFree: true,
@@ -54,6 +58,7 @@ export function buildSandboxStructuredData(params: {
       '@type': 'WebApplication',
       name: 'SentrySearch',
       url: 'https://sentrysearch.ricomanifesto.com/',
+      disambiguatingDescription: SENTRYSEARCH_DISAMBIGUATING_DESCRIPTION,
       sameAs: REPOSITORY_URL,
     },
     author: CANONICAL_AUTHOR,
