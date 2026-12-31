@@ -17,6 +17,8 @@ const iconSvgPath = resolve(here, '../src/app/icon.svg');
 const appleIconPath = resolve(here, '../src/app/apple-icon.png');
 const faviconPath = resolve(here, '../src/app/favicon.ico');
 const readmePath = resolve(here, '../../README.md');
+const securityPolicyPath = resolve(here, '../../SECURITY.md');
+const securityTxtPath = resolve(here, '../public/.well-known/security.txt');
 const lockupLightPath = resolve(here, '../../docs/assets/logo-lockup-light.png');
 const lockupDarkPath = resolve(here, '../../docs/assets/logo-lockup-dark.png');
 const [
@@ -31,6 +33,8 @@ const [
   appleIconBuffer,
   faviconBuffer,
   readme,
+  securityPolicy,
+  securityTxt,
   lockupLightBuffer,
   lockupDarkBuffer,
 ] = await Promise.all([
@@ -45,6 +49,8 @@ const [
   readFile(appleIconPath),
   readFile(faviconPath),
   readFile(readmePath, 'utf8'),
+  readFile(securityPolicyPath, 'utf8'),
+  readFile(securityTxtPath, 'utf8'),
   readFile(lockupLightPath),
   readFile(lockupDarkPath),
 ]);
@@ -240,6 +246,70 @@ function isValidLockupPng(decoded) {
     decoded.parsed.interlaceMethod === 0
   );
 }
+
+const SECURITY_TXT_EXPIRES_MIN_MS = Date.parse('2027-01-01T00:00:00.000Z');
+const SECURITY_TXT_EXPIRES_MAX_MS = Date.parse('2027-12-30T23:59:59.999Z');
+const ALLOWED_SECURITY_RICOMANIFESTO_HOSTS = new Set([
+  'sentrysearch.ricomanifesto.com',
+  'ricomanifesto.com',
+]);
+
+function hasOnlyAllowedSecurityEndpoints(content) {
+  const hostMatches = content.match(/\b(?:[a-z0-9-]+\.)*ricomanifesto\.com\b/gi) ?? [];
+  const hostsOk = hostMatches.every((host) =>
+    ALLOWED_SECURITY_RICOMANIFESTO_HOSTS.has(host.toLowerCase()),
+  );
+  const emailMatches = content.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [];
+  const emailsOk =
+    emailMatches.length > 0 &&
+    emailMatches.every((email) => email.toLowerCase() === 'security@ricomanifesto.com');
+  const githubMatches = content.match(/https:\/\/github\.com\/[^\s)\]>]+/g) ?? [];
+  const githubOk =
+    githubMatches.length > 0 &&
+    githubMatches.every((url) => url.startsWith('https://github.com/ricomanifesto/SentrySearch/'));
+  return hostsOk && emailsOk && githubOk;
+}
+
+function parseSecurityTxt(content) {
+  if (!content.endsWith('\n') || content.includes('\r')) {
+    return null;
+  }
+
+  const directives = new Map();
+  for (const line of content.slice(0, -1).split('\n')) {
+    if (line.length === 0 || line.startsWith('#')) {
+      continue;
+    }
+    const separator = line.indexOf(': ');
+    if (separator <= 0) {
+      return null;
+    }
+    const key = line.slice(0, separator);
+    const value = line.slice(separator + 2);
+    if (!/^[A-Za-z-]+$/.test(key) || value.length === 0 || value.trim() !== value) {
+      return null;
+    }
+    const existing = directives.get(key) ?? [];
+    existing.push(value);
+    directives.set(key, existing);
+  }
+  return directives;
+}
+
+function isBoundedUtcSecurityTxtExpires(value) {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{3}))?Z$/.exec(value);
+  if (!match) {
+    return false;
+  }
+  const normalized = `${match[1]}.${match[2] ?? '000'}Z`;
+  const parsedMs = Date.parse(normalized);
+  if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString() !== normalized) {
+    return false;
+  }
+  return parsedMs >= SECURITY_TXT_EXPIRES_MIN_MS && parsedMs <= SECURITY_TXT_EXPIRES_MAX_MS;
+}
+
+const parsedSecurityTxt = parseSecurityTxt(securityTxt);
 
 const { parsed: parsedSocialPreview, error: socialPreviewDecodeError } =
   tryDecodePng(socialPreviewBuffer);
@@ -491,6 +561,71 @@ const expectations = [
   {
     name: 'ships a valid 880x176 8-bit non-interlaced RGBA dark README lockup PNG',
     check: () => isValidLockupPng(decodedLockupDark),
+  },
+  {
+    name: 'publishes SECURITY.md with canonical sections, private channels, safe-testing scope, and Issues link',
+    check: () =>
+      securityPolicy.includes('# Security Policy') &&
+      securityPolicy.includes('## Reporting a Vulnerability') &&
+      securityPolicy.includes('## Scope') &&
+      securityPolicy.includes('## What to Expect') &&
+      securityPolicy.includes('mailto:security@ricomanifesto.com') &&
+      securityPolicy.includes(
+        'https://github.com/ricomanifesto/SentrySearch/security/advisories/new',
+      ) &&
+      securityPolicy.includes('/sandbox') &&
+      securityPolicy.includes('https://github.com/ricomanifesto/SentrySearch/issues'),
+  },
+  {
+    name: 'forbids personal Gmail addresses and disabled Discussions links in SECURITY.md',
+    source: securityPolicy,
+    absentPattern: /@gmail\.com|\/discussions\b/i,
+  },
+  {
+    name: 'restricts SECURITY.md hosts, emails, and GitHub links to the SentrySearch public allowlist',
+    check: () => hasOnlyAllowedSecurityEndpoints(securityPolicy),
+  },
+  {
+    name: 'ships RFC 9116 /.well-known/security.txt with canonical contacts, policy, and bounded UTC Expires',
+    check: () => {
+      if (parsedSecurityTxt === null) {
+        return false;
+      }
+      const contacts = parsedSecurityTxt.get('Contact') ?? [];
+      const expires = parsedSecurityTxt.get('Expires') ?? [];
+      const languages = parsedSecurityTxt.get('Preferred-Languages') ?? [];
+      const canonical = parsedSecurityTxt.get('Canonical') ?? [];
+      const policy = parsedSecurityTxt.get('Policy') ?? [];
+      return (
+        contacts.length === 2 &&
+        contacts.includes('mailto:security@ricomanifesto.com') &&
+        contacts.includes(
+          'https://github.com/ricomanifesto/SentrySearch/security/advisories/new',
+        ) &&
+        expires.length === 1 &&
+        isBoundedUtcSecurityTxtExpires(expires[0]) &&
+        languages.length === 1 &&
+        languages[0] === 'en' &&
+        canonical.length === 1 &&
+        canonical[0] === 'https://sentrysearch.ricomanifesto.com/.well-known/security.txt' &&
+        policy.length === 1 &&
+        policy[0] === 'https://github.com/ricomanifesto/SentrySearch/blob/main/SECURITY.md'
+      );
+    },
+  },
+  {
+    name: 'forbids personal Gmail addresses and disabled Discussions links in /.well-known/security.txt',
+    source: securityTxt,
+    absentPattern: /@gmail\.com|\/discussions\b/i,
+  },
+  {
+    name: 'restricts /.well-known/security.txt hosts, emails, and GitHub links to the SentrySearch public allowlist',
+    check: () => hasOnlyAllowedSecurityEndpoints(securityTxt),
+  },
+  {
+    name: 'keeps /.well-known paths allowed in robots.ts',
+    source: robots,
+    absentPattern: /['"]\/\.well-known/i,
   },
 ];
 
