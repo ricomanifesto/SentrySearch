@@ -24,6 +24,7 @@ dev = [
     "black>=25.1.0",
     "coverage>=7.18",
     "mypy>=2.4",
+    "pip-audit>=2.9.0",
     "pytest>=8.0.0",
     "pytest-cov>=7.0",
     "pytest-xdist>=3.6",

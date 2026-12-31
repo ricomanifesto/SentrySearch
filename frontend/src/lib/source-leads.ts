@@ -239,7 +239,7 @@ function sanitizeEvidenceRole(rawRole: unknown): string | null {
   return CANONICAL_EVIDENCE_ROLES.has(normalized) ? normalized : null;
 }
 
-export function extractClaimsFreeSourcesFromReport(report: ReportDetail): SourceLeadEntry[] {
+function extractClaimsFreeSourcesFromReport(report: ReportDetail): SourceLeadEntry[] {
   const seen = new Set<string>();
   const leads: SourceLeadEntry[] = [];
 
@@ -267,7 +267,7 @@ export function extractClaimsFreeSourcesFromReport(report: ReportDetail): Source
   return leads;
 }
 
-export function buildFailedCheckRemediationsFromReport(
+function buildFailedCheckRemediationsFromReport(
   report: ReportDetail,
 ): FailedCheckRemediation[] {
   const items: FailedCheckRemediation[] = [];

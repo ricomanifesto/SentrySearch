@@ -270,13 +270,6 @@ export function parseSeedQueryParams(
   return seed;
 }
 
-export type GenerateSubmissionPhase =
-  | 'empty'
-  | 'ready'
-  | 'submitting'
-  | 'redirecting'
-  | 'failed';
-
 export type GenerateSubmissionState = {
   methodology: ResearchMethodology;
   depth: ResearchDepth;

@@ -28,7 +28,7 @@ export type HitstopTimerHandles = {
   release: ReturnType<typeof setTimeout> | null;
 };
 
-export function clearHitstopTimers(timers: HitstopTimerHandles): void {
+function clearHitstopTimers(timers: HitstopTimerHandles): void {
   if (timers.freeze !== null) {
     clearTimeout(timers.freeze);
     timers.freeze = null;
@@ -39,12 +39,12 @@ export function clearHitstopTimers(timers: HitstopTimerHandles): void {
   }
 }
 
-export function prefersReducedMotion(): boolean {
+function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined'
     && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 }
 
-export function triggerHitstopBeat(
+function triggerHitstopBeat(
   timers: HitstopTimerHandles,
   setPhase: (phase: HitstopPhase) => void,
 ): void {

@@ -20,7 +20,7 @@ export function resolveIndexedDbFactory(explicit?: IDBFactory | null): IDBFactor
   return null;
 }
 
-export function openIndexedDbStore(
+function openIndexedDbStore(
   factory: IDBFactory,
   config: IndexedDbStoreConfig,
 ): Promise<IDBDatabase> {

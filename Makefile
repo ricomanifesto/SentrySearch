@@ -41,6 +41,7 @@ check-frontend-static:
 	cd frontend && ./node_modules/.bin/tsc --noEmit
 	cd frontend && npm run deadcode
 	cd frontend && npm run duplicates
+	cd frontend && npm audit --audit-level=high
 
 check-frontend-build:
 	cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001 \

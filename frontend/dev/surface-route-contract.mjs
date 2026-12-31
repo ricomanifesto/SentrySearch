@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 
-export const defaultPageExtensions = ['tsx', 'ts', 'jsx', 'js'];
+const defaultPageExtensions = ['tsx', 'ts', 'jsx', 'js'];
 
-export const nextConfigFiles = [
+const nextConfigFiles = [
   'next.config.ts',
   'next.config.mjs',
   'next.config.js',
@@ -103,7 +103,7 @@ export const routeSurfaces = [
   },
 ];
 
-export function readNextConfig(projectRoot) {
+function readNextConfig(projectRoot) {
   for (const configFile of nextConfigFiles) {
     const configPath = resolve(projectRoot, configFile);
     if (existsSync(configPath)) {

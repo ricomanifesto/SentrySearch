@@ -102,7 +102,7 @@ function isValidDispositionEvent(value: unknown): value is AnalystDispositionEve
     && typeof candidate.created_at === 'string';
 }
 
-export function isValidSandboxOverlay(value: unknown): value is SandboxDispositionOverlay {
+function isValidSandboxOverlay(value: unknown): value is SandboxDispositionOverlay {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }

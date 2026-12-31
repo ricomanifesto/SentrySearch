@@ -37,7 +37,7 @@ export function resolveReportDetailViewState(
   return { kind: 'completed', report: input.report, pollError };
 }
 
-export const DEFAULT_DELETE_REPORT_ERROR =
+const DEFAULT_DELETE_REPORT_ERROR =
   'The report could not be deleted. The saved record is still available.';
 
 export type DeleteDialogState =

@@ -134,7 +134,7 @@ export function createSessionAbortReason(reason: SessionAbortReason): Error {
   return new DOMException(`${SESSION_ABORT_PREFIX}${reason}`, 'AbortError');
 }
 
-export function getSessionAbortReason(value: unknown): SessionAbortReason | null {
+function getSessionAbortReason(value: unknown): SessionAbortReason | null {
   if (value === 'signed_out' || value === 'account_changed' || value === 'session_bound') {
     return value;
   }

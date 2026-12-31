@@ -2,28 +2,28 @@
 
 import type { GENERATION_FAILURE_SCHEMA_VERSION } from './schema-versions';
 
-export type ReportStatus = 'generating' | 'completed' | 'failed';
+type ReportStatus = 'generating' | 'completed' | 'failed';
 export type EvaluationStatus = 'unrecorded' | 'pending' | 'completed' | 'failed';
 export type EvaluationVerdict = 'pass' | 'needs_enhancement' | 'fail' | 'legacy_likert' | 'unrecorded';
 export type ReviewStatus = 'generating' | 'generation_failed' | 'evaluation_pending' | 'needs_evaluation' | 'needs_attention' | 'reviewable';
 export type AnalystDisposition = 'unreviewed' | 'accepted' | 'needs_revision' | 'rejected';
 export type StoredAnalystDisposition = Exclude<AnalystDisposition, 'unreviewed'>;
-export type ClassificationStatus = 'recorded' | 'reconciled' | 'unmapped' | 'unrecorded';
+type ClassificationStatus = 'recorded' | 'reconciled' | 'unmapped' | 'unrecorded';
 export type ClaimAttributionStatus = 'attributed' | 'unattributed' | 'legacy';
 export type EvidenceAdmissibilityStatus = 'unassessed' | 'passed' | 'blocked';
 export type GenerationErrorCode = 'provider_rate_limited' | 'provider_unavailable' | 'provider_timeout' | 'model_request_rejected' | 'model_output_invalid' | 'evidence_unavailable' | 'evidence_unattested' | 'evidence_incomplete' | 'evidence_inadmissible' | 'persistence_failed' | 'unknown';
 export type GenerationStage = 'queued' | 'researching' | 'synthesizing' | 'validating' | 'finalizing' | 'completed' | 'failed';
-export type GenerationRouteScope = 'synthesis' | 'legacy_aggregate' | 'unrecorded';
+type GenerationRouteScope = 'synthesis' | 'legacy_aggregate' | 'unrecorded';
 export type ReportSortField = 'created_at' | 'evaluation_verdict' | 'quality_score' | 'tool_name' | 'processing_time_ms';
 export type SortOrder = 'asc' | 'desc';
 
-export interface UnverifiedEvaluatorSuggestion {
+interface UnverifiedEvaluatorSuggestion {
   recommendation: string;
   reason?: string | null;
   section?: string | null;
 }
 
-export interface CriterionCheck {
+interface CriterionCheck {
   check_id: string;
   label: string;
   severity: 'blocking' | 'advisory';
@@ -32,7 +32,7 @@ export interface CriterionCheck {
   finding?: string | null;
 }
 
-export interface QualitySectionValidation {
+interface QualitySectionValidation {
   section?: string;
   is_critical?: boolean;
   was_evaluated?: boolean;
@@ -49,7 +49,7 @@ export interface QualitySectionValidation {
   improvement_suggestions?: string[];
 }
 
-export interface QualityConsistency {
+interface QualityConsistency {
   was_evaluated?: boolean;
   passed?: boolean;
   checks_passed?: number;
@@ -64,7 +64,7 @@ export interface QualityConsistency {
   unverified_recommendations?: UnverifiedEvaluatorSuggestion[];
 }
 
-export interface QualitySummary {
+interface QualitySummary {
   total_sections?: number;
   evaluated_sections?: number;
   passed_sections?: number;
@@ -192,7 +192,7 @@ export interface AnalystDispositionEvent {
   is_current: boolean;
 }
 
-export interface GenerationFailureObservation {
+interface GenerationFailureObservation {
   schema_version: typeof GENERATION_FAILURE_SCHEMA_VERSION;
   error_code: GenerationErrorCode;
   retryable: boolean;
@@ -202,7 +202,7 @@ export interface GenerationFailureObservation {
   evidence_admissibility?: EvidenceAdmissibility | null;
 }
 
-export interface ModelRouteAttempt {
+interface ModelRouteAttempt {
   requested_model: string;
   selected_model: string;
   actual_model?: string | null;
@@ -243,10 +243,10 @@ export interface ReportSource {
   evidence_page_age?: string | null;
 }
 
-export type SourcePurpose = 'operational' | 'context_only' | 'excluded_non_operational';
-export type EvidenceDisposition = 'admitted' | 'context_required' | 'excluded' | 'rejected';
+type SourcePurpose = 'operational' | 'context_only' | 'excluded_non_operational';
+type EvidenceDisposition = 'admitted' | 'context_required' | 'excluded' | 'rejected';
 
-export interface EvidenceSourceObservation {
+interface EvidenceSourceObservation {
   source_id?: string | null;
   title: string;
   url: string;
@@ -262,7 +262,7 @@ export interface EvidenceSourceObservation {
   page_age?: string | null;
 }
 
-export interface EvidenceIndicatorObservation {
+interface EvidenceIndicatorObservation {
   claim_field: string;
   claim_index: number;
   value: string;
@@ -369,7 +369,7 @@ export interface PaginatedResponse<T> {
   };
 }
 
-export interface JudgeCalibration {
+interface JudgeCalibration {
   calibrated_count: number;
   uncalibrated_evaluated_count: number;
   true_pass_count: number;
@@ -419,7 +419,7 @@ export interface AnalyticsDashboard {
   }>;
 }
 
-export type GenerationRoute = 'primary' | 'fallback' | 'legacy_aggregate' | 'unrecorded';
+type GenerationRoute = 'primary' | 'fallback' | 'legacy_aggregate' | 'unrecorded';
 
 export interface RoutePerformance {
   route: GenerationRoute;
@@ -442,7 +442,7 @@ export interface RoutePerformance {
   pass_rate_distinguishable_from?: GenerationRoute[];
 }
 
-export interface AnalyticsRecentActivity {
+interface AnalyticsRecentActivity {
   id: string;
   tool_name: string;
   quality_score: number | null;

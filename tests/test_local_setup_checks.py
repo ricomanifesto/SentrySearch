@@ -66,3 +66,62 @@ def test_backend_tests_run_the_whole_suite_and_its_coverage_limit(
     # An option here applies to that pytest command too, so it could also leave out tests.
     assert config["tool"]["pytest"]["ini_options"]["addopts"] == "-q -p no:cacheprovider"
     assert config["tool"]["coverage"]["report"]["fail_under"] > 0
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        },
+    )
+
+
+def test_large_file_growth_advisory_warns_only_on_net_growth_above_threshold(
+    tmp_path: Path,
+) -> None:
+    _git(tmp_path, "init", "--initial-branch=main")
+    big_py = tmp_path / "src_big.py"
+    shrink_py = tmp_path / "src_shrink.py"
+    rename_ts = tmp_path / "old_module.ts"
+    small_py = tmp_path / "small.py"
+    data_txt = tmp_path / "big.txt"
+
+    big_py.write_text("\n".join(f"x_{i} = {i}" for i in range(2005)) + "\n", encoding="utf-8")
+    shrink_py.write_text("\n".join(f"y_{i} = {i}" for i in range(2020)) + "\n", encoding="utf-8")
+    rename_ts.write_text(
+        "\n".join(f"const z_{i} = {i};" for i in range(2005)) + "\n", encoding="utf-8"
+    )
+    small_py.write_text("a = 1\n", encoding="utf-8")
+    data_txt.write_text("\n".join(f"row {i}" for i in range(2005)) + "\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "initial")
+
+    # Grow >2000 LOC .py file (+3 lines) -> MUST emit advisory ::warning
+    big_py.write_text(
+        big_py.read_text(encoding="utf-8") + "g1 = 1\ng2 = 2\ng3 = 3\n", encoding="utf-8"
+    )
+    # Shrink >2000 LOC .py file (-5 lines) -> must NOT warn
+    shrink_py.write_text(
+        "\n".join(shrink_py.read_text(encoding="utf-8").splitlines()[:-5]) + "\n",
+        encoding="utf-8",
+    )
+    # Pure rename of >2000 LOC .ts file (0 net growth under git diff -M) -> must NOT warn
+    _git(tmp_path, "mv", "old_module.ts", "renamed_module.ts")
+    # Grow small .py file -> must NOT warn
+    small_py.write_text("a = 1\nb = 2\n", encoding="utf-8")
+    # Grow >2000 LOC non-code .txt file -> must NOT warn
+    data_txt.write_text(data_txt.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
+
+    warnings = check_local_setup.report_large_file_growth(tmp_path, base_ref="HEAD")
+    assert len(warnings) == 1
+    assert warnings[0].startswith("::warning file=src_big.py::src_big.py grew by +3 lines")
+    assert "now 2008 LOC" in warnings[0]

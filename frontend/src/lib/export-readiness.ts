@@ -5,7 +5,7 @@ export class ExportHandoffEligibilityError extends Error {
   }
 }
 
-export type ExportPackagePhase =
+type ExportPackagePhase =
   | 'checking_scope'
   | 'scope_unavailable'
   | 'empty_scope'

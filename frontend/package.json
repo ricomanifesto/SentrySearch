@@ -26,7 +26,7 @@
     "format": "prettier --write \"dev/regressions/**/*.ts\" eslint.config.mjs package.json",
     "format:check": "prettier --check \"dev/regressions/**/*.ts\" eslint.config.mjs package.json",
     "typecheck": "tsc --noEmit",
-    "deadcode": "knip --files --dependencies --cycles",
+    "deadcode": "knip --files --dependencies --exports --cycles",
     "duplicates": "jscpd src --threshold 1.25 --reporters console"
   },
   "dependencies": {
@@ -66,9 +66,15 @@
   },
   "overrides": {
     "test-exclude": {
-      "glob": "14.0.9"
+      "glob": "15.0.20",
+      "minimatch": "11.0.31"
     },
-    "minimatch@10": "11.0.22"
+    "glob": "15.0.20",
+    "minimatch": "11.0.31",
+    "minimatch@10": "11.0.31",
+    "@isaacs/nonrecursive-glob-match": "1.1.15",
+    "semver@6": "6.3.2",
+    "zod": "4.6.7"
   },
   "prettier": {
     "singleQuote": true,
@@ -79,7 +85,8 @@
       "dev/check-surface-coverage.mjs",
       "dev/check-surface-coverage-regressions.mjs",
       "dev/workspace-browser.tsx",
-      "dev/**/*.test.{ts,tsx}"
+      "dev/**/*.test.{ts,tsx}",
+      "src/lib/structured-data.ts"
     ]
   }
 }

@@ -14,9 +14,9 @@ export const SENTRYDIGEST_CVE_SIGNALS_URL =
 export const SENTRYINSIGHT_CURRENT_FINDINGS_URL =
   'https://sentryinsight.ricomanifesto.com/current-findings.json';
 export const SENTRYDIGEST_HOME_URL = 'https://sentrydigest.ricomanifesto.com/';
-export const SENTRYINSIGHT_HOME_URL = 'https://sentryinsight.ricomanifesto.com/';
-export const PUBLIC_SIGNAL_FETCH_TIMEOUT_MS = 4000;
-export const ACTIVE_BRIEFING_SIGNAL_LIMIT = 5;
+const SENTRYINSIGHT_HOME_URL = 'https://sentryinsight.ricomanifesto.com/';
+const PUBLIC_SIGNAL_FETCH_TIMEOUT_MS = 4000;
+const ACTIVE_BRIEFING_SIGNAL_LIMIT = 5;
 export const MAX_GENERATE_TARGET_LENGTH = 255;
 
 export const CANONICAL_CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/;
@@ -105,7 +105,7 @@ function formatSeedDecimal(value: number): string {
     .replace(/\.0+$/, '');
 }
 
-export function buildCveGenerateHref(
+function buildCveGenerateHref(
   seed: ParsedDigestSignal & { tier: ActiveExploitationTier },
   methodology: ResearchMethodology = 'technology_risk',
 ): string {
@@ -164,14 +164,14 @@ export function buildCveGenerateHref(
   return `/generate?${params.toString()}`;
 }
 
-export type PublicJsonFetchFailureReason =
+type PublicJsonFetchFailureReason =
   | 'timeout'
   | 'network'
   | 'http_error'
   | 'invalid_json'
   | 'disallowed_url';
 
-export type PublicJsonFetchResult =
+type PublicJsonFetchResult =
   | { ok: true; data: unknown }
   | { ok: false; reason: PublicJsonFetchFailureReason; status?: number };
 
@@ -361,7 +361,7 @@ function parseUnitInterval(value: unknown): number | null {
     : null;
 }
 
-export type ParsedDigestSignal = {
+type ParsedDigestSignal = {
   cveId: string;
   tier: ExploitationSignalTier;
   cisaKevListed: boolean;
@@ -506,12 +506,12 @@ export type WorkspaceReportMatchCandidate = {
   search_tags?: readonly string[] | null;
 };
 
-export type WorkspaceReportMatch = {
+type WorkspaceReportMatch = {
   reportId: string;
   toolName: string;
 };
 
-export type ActiveBriefingSignalItem = {
+type ActiveBriefingSignalItem = {
   cveId: string;
   tier: ActiveExploitationTier;
   tierLabel: string;

@@ -90,6 +90,15 @@ RETRYABLE_ERROR_TYPES = {
     "server",
     "timeout",
 }
+POLICY_REFUSAL_FINISH_REASONS = frozenset(
+    {
+        "content_filter",
+        "safety",
+        "refusal",
+        "recitation",
+        "prohibited_content",
+    }
+)
 
 
 class ModelClientError(RuntimeError):
@@ -218,13 +227,7 @@ def _validate_completion_entry(entry: dict[str, Any]) -> None:
         reason = entry.get(field)
         if reason is None or reason in ("stop", "STOP"):
             continue
-        if str(reason).lower() in {
-            "content_filter",
-            "safety",
-            "blocked",
-            "prohibited_content",
-            "refusal",
-        }:
+        if str(reason).strip().lower() in (POLICY_REFUSAL_FINISH_REASONS | {"blocked"}):
             raise ModelAccessDeniedError()
         raise ModelOutputError("Incomplete OpenRouter completion")
     if entry.get("status") not in (None, "completed", "success"):
@@ -829,6 +832,7 @@ class ModelClient:
                     if paid and cost_usd is None:
                         raise ModelRequestRejectedError("Invalid OpenRouter backup receipt")
                     choice = self._first_choice(body)
+                    self._raise_choice_policy_refusal(choice)
                     finish_reason = str(choice.get("finish_reason") or "")
                     if finish_reason in {"cancelled", "error"}:
                         raise ModelOutputError(
@@ -1183,6 +1187,30 @@ class ModelClient:
             if isinstance(choice, dict):
                 return choice
         raise ModelOutputError("OpenRouter response did not include a completion choice")
+
+    @staticmethod
+    def _raise_choice_policy_refusal(choice: dict[str, Any]) -> None:
+        """Fail fast on deterministic policy/safety refusals instead of retrying empty output."""
+
+        entries: list[dict[str, Any]] = [choice]
+        message = choice.get("message")
+        if isinstance(message, dict):
+            entries.append(message)
+        for entry in entries:
+            refusal = entry.get("refusal")
+            if isinstance(refusal, str) and refusal.strip():
+                raise ModelRequestRejectedError(
+                    "OpenRouter response refused by provider policy: refusal"
+                )
+            for field in ("finish_reason", "native_finish_reason"):
+                raw_reason = entry.get(field)
+                if raw_reason is None:
+                    continue
+                normalized = str(raw_reason).strip().lower()
+                if normalized in POLICY_REFUSAL_FINISH_REASONS:
+                    raise ModelRequestRejectedError(
+                        f"OpenRouter response refused by provider policy: {normalized}"
+                    )
 
     @staticmethod
     def _extract_text(choice: dict[str, Any]) -> str:

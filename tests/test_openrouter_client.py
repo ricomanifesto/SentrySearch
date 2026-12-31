@@ -2150,3 +2150,78 @@ def test_the_spending_check_does_not_wait_for_a_reply_kept_open():
         assert client.spending_limit_exhausted() is None
     assert clock[0] <= 1_020
     assert bodies[0].closed
+
+
+@pytest.mark.parametrize(
+    ("field", "reason", "content"),
+    [
+        ("finish_reason", "content_filter", ""),
+        ("finish_reason", "CONTENT_FILTER", "I cannot assist with that."),
+        ("finish_reason", "safety", ""),
+        ("finish_reason", "SAFETY", ""),
+        ("finish_reason", "refusal", ""),
+        ("finish_reason", "recitation", ""),
+        ("finish_reason", "prohibited_content", ""),
+        ("native_finish_reason", "SAFETY", ""),
+        ("native_finish_reason", "PROHIBITED_CONTENT", ""),
+        ("native_finish_reason", "Recitation", ""),
+    ],
+)
+def test_policy_refusal_stop_reasons_fail_fast_without_retrying_empty_output(
+    field, reason, content
+):
+    from src.core.openrouter_client import EMPTY_RESPONSE_RETRIES
+
+    requests = []
+    sleeps = []
+    body = chat_response(content, finish_reason="stop" if field != "finish_reason" else reason)
+    if field != "finish_reason":
+        body["choices"][0][field] = reason
+
+    client = model_client(
+        [(200, body, {}) for _ in range(EMPTY_RESPONSE_RETRIES + 1)],
+        requests,
+        sleep=sleeps.append,
+    )
+    with client, pytest.raises(ModelRequestRejectedError) as caught:
+        client.messages.create(
+            model="example/custom-model",
+            fallback_models=["example/fallback-model"],
+            messages=[{"role": "user", "content": "Analyze sample"}],
+            route_purpose="evaluation",
+        )
+
+    assert caught.value.retryable is False
+    assert len(requests) == 1
+    assert sleeps == []
+    assert len(client.call_log) == 1
+    assert client.call_log[0].retryable is False
+
+
+@pytest.mark.parametrize("finish_reason", [None, "", "stop"])
+def test_empty_output_without_policy_refusal_remains_retryable(finish_reason):
+    from src.core.openrouter_client import EMPTY_RESPONSE_RETRIES, ModelOutputError
+
+    requests = []
+    sleeps = []
+    body = chat_response("")
+    if finish_reason is None:
+        body["choices"][0].pop("finish_reason", None)
+    else:
+        body["choices"][0]["finish_reason"] = finish_reason
+
+    client = model_client(
+        [(200, body, {}) for _ in range(EMPTY_RESPONSE_RETRIES)],
+        requests,
+        sleep=sleeps.append,
+    )
+    with client, pytest.raises(ModelOutputError) as caught:
+        client.messages.create(
+            model="example/custom-model",
+            messages=[{"role": "user", "content": "Analyze sample"}],
+            route_purpose="evaluation",
+        )
+
+    assert caught.value.retryable is True
+    assert len(requests) == EMPTY_RESPONSE_RETRIES
+    assert len(sleeps) == EMPTY_RESPONSE_RETRIES - 1

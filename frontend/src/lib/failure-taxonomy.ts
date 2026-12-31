@@ -1,6 +1,6 @@
 import type { AnalyticsData, GenerationErrorCode } from './api-contracts';
 
-export type FailureCategoryId =
+type FailureCategoryId =
   | 'evidence_gate'
   | 'rubric_blocking'
   | 'rubric_advisory'
@@ -9,7 +9,7 @@ export type FailureCategoryId =
   | 'provider_transport'
   | 'persistence_or_unrecorded';
 
-export type FailureCategoryBucket = {
+type FailureCategoryBucket = {
   id: FailureCategoryId;
   label: string;
   description: string;

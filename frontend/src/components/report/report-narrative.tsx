@@ -30,7 +30,7 @@ function stripLeadingTitleHeading(markdown: string): string {
 
 // TODO(retained-narrative-citations): Remove this fallback and claim-attribution.ts once all
 // retained reports have server-placed Markdown source anchors.
-export function narrativeMarkdown(
+function narrativeMarkdown(
   markdown: string,
   claimAttributions?: ClaimAttributionEntry[],
 ): string {
@@ -65,9 +65,9 @@ function headingText(children: ReactNode): string {
   return Array.isArray(children) ? children.join('') : String(children ?? '');
 }
 
-export const NARRATIVE_REMARK_PLUGINS = [remarkGfm];
+const NARRATIVE_REMARK_PLUGINS = [remarkGfm];
 
-export const NARRATIVE_MARKDOWN_COMPONENTS: Components = {
+const NARRATIVE_MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => (
     <h2 className="mt-10 border-b border-[var(--border)] pb-2.5 font-display text-2xl font-medium tracking-tight text-zinc-950 first:mt-0">
       {children}

@@ -85,7 +85,7 @@ export function reviewStatusesForState(value: string): ReviewStatus[] | undefine
     : undefined;
 }
 
-export function analystDispositionsForState(value: string): AnalystDisposition[] | undefined {
+function analystDispositionsForState(value: string): AnalystDisposition[] | undefined {
   return ['unreviewed', 'needs_revision', 'accepted', 'rejected'].includes(value)
     ? [value as AnalystDisposition]
     : undefined;
